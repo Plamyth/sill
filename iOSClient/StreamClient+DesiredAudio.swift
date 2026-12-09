@@ -12,6 +12,7 @@ extension StreamClient {
     }
 
     func desiredAudioSetConnection(_ connection: NWConnection?) {
+        guard !isSecondaryScene else { return }
         providerCallSetConnection(connection)
         configuredCraftSetConnection(connection)
         let peer = connection.map(ObjectIdentifier.init)
@@ -100,6 +101,7 @@ extension StreamClient {
 
     func setDesiredAudioSelection(_ selection: IPadDesiredAudio.Selection,
                                   confirming directions: [IPadDesiredAudio.Direction] = IPadDesiredAudio.Direction.allCases) {
+        guard !isSecondaryScene else { return }
         desiredAudioSelectionGeneration = UUID()
         if selection.microphone || selection.playback { audioForwardingStopDiagnostic = nil }
         refreshDesiredAudioIdentity()
@@ -135,6 +137,7 @@ extension StreamClient {
     }
 
     func reconcileDesiredAudio() {
+        guard !isSecondaryScene else { return }
         dispatchPrecondition(condition: .onQueue(.main))
         defer { observeAudioDiagnostics(); reconcileConfiguredCraftAction() }
         guard connected, let connection, desiredAudio.peer == ObjectIdentifier(connection) else { return }

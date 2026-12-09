@@ -9,6 +9,7 @@ struct ContentView: View {
     /// harness's `-SillLive 1` session, which runs on this same client.
     @StateObject private var statsReporter = ClientStatsReporter()
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.reportIPadPrimaryScene) private var reportPrimaryScene
 
     var body: some View {
         root
@@ -26,7 +27,8 @@ struct ContentView: View {
                 }
             }
             .sheet(isPresented: $client.appUpdatePresented) { IPadAppUpdateView(controller: appUpdate) }
-            .onAppear { statsReporter.attach(to: client) }
+            .onAppear { statsReporter.attach(to: client); reportPrimaryScene(client) }
+            .onDisappear { reportPrimaryScene(nil) }
             .onChange(of: scenePhase) { _, phase in if phase == .active { appUpdate.readback() } }
             .onChange(of: scenePhase, initial: true) { _, phase in client.sound.setSceneForeground(phase != .background) }
     }

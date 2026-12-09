@@ -6,6 +6,7 @@ import StreamProtocol
 
 extension StreamClient {
     private func ownerEnrollmentContext() -> (IPadEnrollmentProtocol.Binding, OwnerMacBootstrap, RemoteIdentity, ObjectIdentifier)? {
+        guard !isSecondaryScene else { return nil }
         guard appInForeground, connected, let connection, case .ready = connection.state, let id = session?.macID,
               let saved = savedMacs.first(where: { $0.macID == id }), saved.revoked != true, saved.newKey != true,
               saved.homeTLS == true, let pin = saved.fingerprintData,

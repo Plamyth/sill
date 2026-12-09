@@ -26,6 +26,7 @@ extension StreamClient {
     }
 
     func microphoneSetConnection(_ next: NWConnection?) {
+        guard !isSecondaryScene else { return }
         if microphonePolicy.peer != next.map(ObjectIdentifier.init) { sound.sessionEnded() }
         desiredAudioSetConnection(next)
         if microphonePolicy.peer != next.map(ObjectIdentifier.init) { audioRouteAuthorization = nil }
@@ -34,6 +35,7 @@ extension StreamClient {
     }
 
     func microphoneSourceWillChange() {
+        guard !isSecondaryScene else { return }
         sound.sessionEnded()
         suspendAudioForwarding()
         suspendDesiredAudio()

@@ -19,13 +19,15 @@ args = parser.parse_args()
 archive = json.loads(subprocess.check_output([
     "/Users/ambrion/.local/bin/storage-route", "path", "development-archive", "--project", "BT_CCR-ipad"], text=True))
 out = args.output.resolve()
-assert out.is_relative_to(Path(archive["path"]).resolve())
+output_route = json.loads(subprocess.check_output([
+    "/Users/ambrion/.local/bin/storage-route", "path", "development-output", "--project", "BT_CCR-ipad"], text=True))
+assert any(out.is_relative_to(Path(p).resolve()) for p in [archive["path"], output_route["path"]])
 out.mkdir(parents=True, exist_ok=True)
 env = dict(os.environ, DEVELOPER_DIR="/Applications/Xcode.app/Contents/Developer")
 inputs = [root / "iOSClient/SillApp.swift", root / "Scripts/ipad-source-identity.py",
           root / "iOSClient/CanvasBridge/CanvasModel.swift", root / "iOSClient/ContentView.swift",
           root / "iOSClient/Info.plist", root / "iOSClient/Info-Debug.plist",
-          root / "iOSClient/Sill.xcodeproj/project.pbxproj", *sorted(here.glob("*.*"))]
+          root / "iOSClient/Sill.xcodeproj/project.pbxproj", root / "iOSClient/IPadInteractivePolicy.swift", *sorted(here.glob("*.*"))]
 hashes = {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
 commands, cases, scene_cases = [], [], []
 passed = False
@@ -61,7 +63,7 @@ try:
                            declaration(model, "enum CanvasRuntime {") + "\n" +
                            declaration(model, "enum CanvasLocalFile {"))
         probe_app = work / "SillApp.swift"
-        probe_app.write_text(inputs[0].read_text().replace("import SwiftUI", "import EntryProbeUI", 1))
+        probe_app.write_text(inputs[0].read_text().replace("import SwiftUI", "import EntryProbeUI", 1).replace("#if os(iOS)", "#if os(iOS) || ENTRY_PROBE"))
         assert "@StateObject private var client = StreamClient()" in inputs[3].read_text()
         swift = ["/usr/bin/xcrun", "swiftc", "-swift-version", "5", "-module-cache-path", work / "modules"]
         mac_sdk = run("mac-sdk", ["/usr/bin/xcrun", "--sdk", "macosx", "--show-sdk-path"]).strip()
@@ -77,7 +79,7 @@ try:
             mode = "debug" if debug else "release"
             flags = ["-D", "DEBUG"] if debug else []
             run(mode + "-ios-sdk-typecheck", swift + flags + ["-sdk", ios_sdk, "-target", "arm64-apple-ios27.0",
-                "-parse-as-library", "-typecheck", inputs[0], runtime, here / "Dependencies.swift"])
+                "-parse-as-library", "-typecheck", inputs[0], runtime, root / "iOSClient/IPadInteractivePolicy.swift", here / "Dependencies.swift"])
             for name, bundle in bundles.items():
                 folder = work / (mode + "-" + name)
                 folder.mkdir()
@@ -89,7 +91,7 @@ try:
                 plist.write_bytes(plistlib.dumps(info))
                 binary = folder / "entry-check"
                 run(mode + "-" + name + "-compile", swift + flags + ["-D", "ENTRY_PROBE", "-sdk", mac_sdk,
-                    "-parse-as-library", "-I", work, probe_app, runtime, here / "Dependencies.swift",
+                    "-parse-as-library", "-I", work, probe_app, runtime, root / "iOSClient/IPadInteractivePolicy.swift", here / "Dependencies.swift",
                     work / "EntryProbeUI.o", "-Xlinker", "-sectcreate", "-Xlinker", "__TEXT",
                     "-Xlinker", "__info_plist", "-Xlinker", plist, "-o", binary])
                 for trigger in ["normal", "valid", "invalid", "duplicate", "missing-context"]:
@@ -126,6 +128,13 @@ try:
                     assert receipt.exists() == (expected == "isolated" and not receipt_error), label
                     cases.append(dict(label=label, expected=expected, observed=observed, sentinelUnchanged=True,
                                       receiptErrorExpected=receipt_error))
+                    secondary_expected = "secondary" if expected == "normal" else expected
+                    secondary_env = dict(case_env, ENTRY_INTERACTIVE="1", ENTRY_SCENE="secondary", ENTRY_EXPECTED=secondary_expected)
+                    observed = run(label + "-secondary-opt-in", [binary, *arguments], secondary_env).strip()
+                    assert all(p.read_bytes() == data for p, data in sentinels.items()), label
+                    assert receipt.exists() == (expected == "isolated" and not receipt_error), label
+                    cases.append(dict(label=label + "-secondary-opt-in", expected=secondary_expected, observed=observed,
+                                      sentinelUnchanged=True, receiptErrorExpected=receipt_error))
         if not args.entry_only:
             for configuration, base in [("Debug", "Info-Debug.plist"), ("Release", "Info.plist")]:
                 generated = work / (configuration + "-Info.plist")
@@ -156,6 +165,6 @@ finally:
     (out / "result.json").write_text(json.dumps(dict(passed=passed, commands=commands, cases=cases,
         sceneCases=scene_cases, sourceSHA256=hashes,
         sourceUnchanged=all(hashlib.sha256((root / n).read_bytes()).hexdigest() == h for n, h in hashes.items()),
-        scope="실제 App 소스의 import만 교체한 경계 실행. UI dependency는 계수용 대역. 실제 CanvasRuntime와 로컬 파일 경로. iOS SDK typecheck. 실 UI·실기·Host 연결 수용 아님."),
+        scope="실제 App 소스의 import와 iOS 조건부 분기를 probe에서 활성화한 경계 실행. UI dependency는 계수용 대역. 실제 CanvasRuntime와 로컬 파일 경로. iOS SDK typecheck. 실 UI·실기·Host 연결 수용 아님."),
         ensure_ascii=False, indent=2) + "\n")
 print(f"PASS {len(cases)}개 App 진입 경계, iOS SDK DEBUG/Release typecheck, 원본 sentinel 보존")

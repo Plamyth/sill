@@ -1,0 +1,120 @@
+#!/usr/bin/env python3
+"""No app/UI launch, network, Keychain or audio. Actual policy/link/registry/ACK source with inert dependencies."""
+import argparse, hashlib, json, os, plistlib, re, subprocess
+from pathlib import Path
+root = Path(__file__).resolve().parents[3]
+parser = argparse.ArgumentParser()
+parser.add_argument('output', type=Path)
+args = parser.parse_args()
+route = json.loads(subprocess.check_output(['/Users/ambrion/.local/bin/storage-route','path','development-output','--project','BT_CCR-ipad'], text=True))
+out = args.output.resolve()
+assert out.is_relative_to(Path(route['path']).resolve())
+out.mkdir(parents=True, exist_ok=True)
+env = dict(os.environ, DEVELOPER_DIR='/Applications/Xcode.app/Contents/Developer', PYTHONDONTWRITEBYTECODE='1')
+commands = []
+def run(label, command, env=env, success=True):
+    p = subprocess.run(list(map(str, command)), cwd=root, env=env, capture_output=True, text=True)
+    (out/(label+'.log')).write_text(p.stdout+p.stderr)
+    commands.append(dict(label=label, exitCode=p.returncode))
+    assert (p.returncode == 0) == success, label+'\n'+p.stdout+p.stderr
+    return p.stdout
+
+def block(text, signature):
+    a=text.index(signature); b=text.index('{',a); depth=1; i=b+1
+    while depth:
+        depth += (text[i]=='{')-(text[i]=='}'); i+=1
+    return text[a:i]
+
+names=['iOSClient/IPadInteractivePolicy.swift','iOSClient/IPadInteractiveScenes.swift','iOSClient/StreamClient.swift',
+       'iOSClient/SessionLink.swift','iOSClient/SillApp.swift','iOSClient/HEVCDisplayView.swift','Scripts/ipad-source-identity.py']
+hashes={n:hashlib.sha256((root/n).read_bytes()).hexdigest() for n in names}
+passed=False
+try:
+    policy=(root/names[0]).read_text(); ui=(root/names[1]).read_text(); client=(root/names[2]).read_text()
+    link=(root/names[3]).read_text().replace('import Network','')
+    stub='''import Foundation
+import Combine
+final class NWConnection {
+    enum Completion { case contentProcessed((Error?) -> Void) }
+    var sent: [Data] = []
+    func send(content: Data?, completion: Completion) { if let content { sent.append(content) } }
+}
+final class StreamClient: ObservableObject { @Published var interactivePrimaryTarget: IPadInteractiveTarget? }
+'''
+    registry=block(ui,'final class IPadInteractiveScenes:')
+    ack=block(client,'private func observeDisplaySelection(')
+    ack='func observeDisplaySelection(_ list: WindowList, peer: NWConnection) {\n'+ack[ack.index('        guard let pending = pendingDisplaySelection'):]
+    ack=ack.replace('#if os(iOS)','').replace('#endif','')
+    observer='''
+enum StreamSource { case desktop, none }
+enum Origin { case human, automatic }
+struct DisplayInfo { var id: UInt32; var role: String? = nil }
+struct VideoEpoch: Equatable { var id: UUID; var generation: String; var source = StreamSource.desktop; var isValid = true }
+struct Binding { var isConfirmed: Bool; var epoch: VideoEpoch? }
+struct WindowList {
+    var selectionRevision: String?; var launchID: String?; var displayInventoryID: UUID?
+    var activeDisplayID: UInt32?; var displays: [DisplayInfo]?
+    var videoEpoch: VideoEpoch?; var active = StreamSource.desktop; var inputGeneration: String? = "generation"
+}
+final class Observer {
+    struct RememberedDisplay { var macID: String; var launchID: String; var inventoryID: UUID; var displayID: UInt32 }
+    struct Pending { var display: RememberedDisplay; var origin: Origin; var peer: ObjectIdentifier; var intent: UInt64; var revision: String?; var epoch: UUID? }
+    static var rememberedDisplays: [String: RememberedDisplay] = [:]
+    var inventory = UUID(); var explicitSourceIntent: UInt64 = 1; var currentMac = "fixture-a"
+    var pendingDisplaySelection: Pending?; var isSecondaryScene = true; var preservesDisplayChoice = false
+    var secondarySelection: (peer: ObjectIdentifier, inventory: UUID, display: UInt32, epoch: UUID)?
+    var secondaryPendingAck: (list: WindowList, peer: NWConnection)?
+    var visionInputBinding = Binding(isConfirmed: false, epoch: nil)
+    var active = StreamSource.desktop; var activeDisplayID: UInt32? = 7; var displayInventoryID: UUID?
+    struct Session { var macID: String? = "fixture-a" }; var session: Session? = Session(); var allowed = true
+    func authenticatedDisplayMacID() -> String? { currentMac }
+    func secondaryPeerIsAllowed(_ peer: NWConnection, macID: String?) -> Bool { allowed }
+'''+ack+'\n}\n'
+    (out/'Dependencies.swift').write_text(stub+registry+observer)
+    (out/'SessionLink.swift').write_text(link)
+    swift=['/usr/bin/xcrun','swiftc','-swift-version','5','-module-cache-path',out/'modules']
+    run('compile',swift+[root/names[0],out/'Dependencies.swift',out/'SessionLink.swift',Path(__file__).with_name('main.swift'),'-o',out/'check'])
+    result=run('check',[out/'check']).strip()
+    # Assert immutable wire numbers are still the real enum's numbers (not renumbered fixtures).
+    kinds=dict((n,int(v)) for n,v in re.findall(r'case (\w+) = (\d+)',(root/'Sources/StreamProtocol/StreamMessage.swift').read_text()))
+    assert {kinds[n] for n in ['input','viewport','ping','clientStats','hello','keyframeRequest','selectDisplay','fetchCatalog']} == {8,9,10,12,23,44,211,212}
+    app=(root/'iOSClient/SillApp.swift').read_text()
+    gate=block(app,'private var interactiveEntryAllowed:')
+    assert 'guard isOfficialApp, IPadInteractiveSceneFeature.enabled' in gate and 'guard case .normal = CanvasRuntime.launch' in gate
+    assert 'if interactiveEntryAllowed' in app and 'WindowGroup("CCR Sill", id: "ipad-interactive", for: IPadSceneSlot.self)' in app
+    assert 'Menu("저장된 Mac"' not in ui and 'client.selectDisplay(display)' in ui
+    assert 'StreamView(client: client)' in ui and ui.count('InputOverlay(videoSize:') == 1
+    assert 'secondaryPeerIsAllowed' not in block(client,'private func handle(').split('switch header.kind')[0]
+    select=block(client,'func selectDisplay(')
+    assert select.index('link.setInputPermit(nil)') < select.index('noteSourceIntent()')
+    assert 'renewInputPresentation()' in select
+    renewal=block((root/names[5]).read_text(),'func renewInputPresentation()')
+    assert 'readPresentation(ticket)' in renewal and 'rebuildNativeLayer' not in renewal and 'invalidateNativeMedia' not in renewal
+    # Metadata unit fixture: a clean, isolated repository, never operational source identity.
+    repo=out/'identity-fixture'; repo.mkdir(exist_ok=True)
+    run('fixture-init',['git','-c','init.defaultBranch=fixture','init',repo])
+    (repo/'fixture').write_text('isolated metadata policy\n')
+    run('fixture-add',['git','-C',repo,'add','fixture'])
+    run('fixture-commit',['git','-C',repo,'-c','core.hooksPath=/dev/null','-c','commit.gpgsign=false','-c','user.name=Fixture','-c','user.email=fixture@invalid','commit','-m','fixture'])
+    base=out/'base.plist'; base.write_bytes(plistlib.dumps({'UIApplicationSceneManifest':{'UISceneConfigurations':{'preserved':[]}}}))
+    metadata=[]
+    for setting in [None,'YES','NO','1']:
+        generated=out/('metadata-'+str(setting)+'.plist')
+        e=dict(env); e.pop('CCR_INTERACTIVE_SCENES',None)
+        if setting is not None: e['CCR_INTERACTIVE_SCENES']=setting
+        run('metadata-'+str(setting),['python3','-B',root/names[6],'--repo',repo,'--base',base,'--output',generated,'--configuration','Release'],env=e)
+        info=plistlib.loads(generated.read_bytes()); enabled=setting=='YES'
+        assert info['UIApplicationSceneManifest']['UIApplicationSupportsMultipleScenes'] is enabled
+        assert info['CCRInteractiveScenesEnabled'] is enabled and info['CCRSourceIdentityVerified'] is True
+        assert info['UIApplicationSceneManifest']['UISceneConfigurations']=={'preserved':[]}
+        run('verify-'+str(setting),['python3','-B',root/names[6],'--repo',repo,'--verify-built',generated])
+        metadata.append(dict(setting=setting,multipleScenes=enabled,exactFixtureIdentity=True))
+    (repo/'fixture').write_text('dirty fixture\n')
+    run('dirty-release',['python3','-B',root/names[6],'--repo',repo,'--base',base,'--output',out/'denied.plist','--configuration','Release'],success=False)
+    passed=True
+finally:
+    unchanged=all(hashlib.sha256((root/n).read_bytes()).hexdigest()==h for n,h in hashes.items())
+    (out/'result.json').write_text(json.dumps(dict(passed=passed,sourceUnchanged=unchanged,sourceSHA256=hashes,commands=commands,
+        scope='실제 policy/SessionLink/scene registry/ACK 코드와 불활성 의존성. metadata는 격리 Git fixture. 실제 UI·Host·TLS·입력·오디오 수용 아님.'),ensure_ascii=False,indent=2)+'\n')
+assert unchanged
+print(result+'; metadata and entry source guards PASS')

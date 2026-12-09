@@ -7,6 +7,7 @@ import StreamProtocol
 extension StreamClient {
     /// 호출자는 최초 자격을 원시 저장 키 정리 전에 한 번만 확보한다.
     func armOwnerBootstrap() {
+        guard !isSecondaryScene else { return }
         ownerBootstrap.arm(savedKeyPresent: UserDefaults.standard.object(forKey: SavedMacs.defaultsKey) != nil,
                            preferredKeyPresent: UserDefaults.standard.object(forKey: Self.ownerPreferredKey) != nil,
                            hasRecords: !savedMacs.isEmpty || savedMacsSeeded,
@@ -32,6 +33,7 @@ extension StreamClient {
 
     /// 준비 단계에서만 기다린다. 실패 후에는 활성화 또는 재실행 전까지 재발행하지 않는다.
     func startOwnerBootstrap() {
+        guard !isSecondaryScene else { return }
         guard ownerBootstrap.phase == .ready, appInForeground, !connected, connection == nil, reconnect == nil,
               remoteDial == nil, pairing == .idle, pairingDial == nil, homeAsk == nil,
               overlayAskDialer == nil, overlayAskShown == nil, pendingLink == nil else { return }

@@ -2483,6 +2483,9 @@ enum IPadExtendedDisplaySelection {
 }
 
 struct MacDisplayChooser: View {
+    #if os(iOS)
+    @Environment(\.requestIPadSecondaryScene) private var requestSecondaryScene
+    #endif
     @ObservedObject var client: StreamClient
     var width: CGFloat
     var height: CGFloat
@@ -2562,6 +2565,12 @@ struct MacDisplayChooser: View {
 
     @ViewBuilder private var displayChoices: some View {
         Text("Mac 모니터 선택")
+        #if os(iOS)
+        if let requestSecondaryScene {
+            Button("보조 화면 열기", systemImage: "rectangle.on.rectangle") { requestSecondaryScene(client) }
+                .disabled(client.interactivePrimaryTarget == nil)
+        }
+        #endif
         if !client.supportsDisplaySelection {
             Button("Mac 데스크탑 전체 표시") {
                 client.select(.desktop)

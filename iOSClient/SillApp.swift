@@ -13,8 +13,33 @@ struct SillApp: App {
             .contains(Bundle.main.bundleIdentifier ?? "")
     }
 
+    #if os(iOS)
+    @StateObject private var interactiveScenes = IPadInteractiveScenes()
+    #endif
+
+    #if os(iOS)
+    private var interactiveEntryAllowed: Bool {
+        guard isOfficialApp, IPadInteractiveSceneFeature.enabled else { return false }
+        #if DEBUG
+        guard case .normal = CanvasRuntime.launch else { return false }
+        #endif
+        return true
+    }
+    #endif
+
     var body: some Scene {
-        WindowGroup {
+        #if os(iOS)
+        WindowGroup("CCR Sill", id: "ipad-interactive", for: IPadSceneSlot.self) { $slot in
+            if interactiveEntryAllowed {
+                IPadInteractiveSceneRoot(slot: slot ?? .primary, scenes: interactiveScenes) { primaryContent }
+            } else { primaryContent }
+        } defaultValue: { .primary }
+        #else
+        WindowGroup { primaryContent }
+        #endif
+    }
+
+    @ViewBuilder private var primaryContent: some View {
             #if DEBUG
             switch CanvasRuntime.launch {
             case .isolated:
@@ -60,6 +85,5 @@ struct SillApp: App {
                     .accessibilityIdentifier("sillAppIdentityError")
             }
             #endif
-        }
     }
 }

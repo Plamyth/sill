@@ -1,6 +1,7 @@
 @_exported import Foundation
 
 public enum EntryProbe {
+    public static var secondary = 0
     public static var content = 0
     public static var workspace = 0
     public static var errors: [String] = []
@@ -18,6 +19,12 @@ public struct ProbeView: View {}
 public protocol Scene {}
 public struct WindowGroup<V: View>: Scene {
     public init(@ViewBuilder content: () -> V) { _ = content() }
+    public init<D: Codable & Hashable>(_ title: String, id: String, for type: D.Type,
+        @ViewBuilder content: (Binding<D?>) -> V, defaultValue: () -> D) {
+        let name = ProcessInfo.processInfo.environment["ENTRY_SCENE"] ?? "primary"
+        let value = (try? JSONDecoder().decode(D.self, from: Data(("\"" + name + "\"").utf8))) ?? defaultValue()
+        _ = content(Binding(wrappedValue: value))
+    }
 }
 public protocol App {
     associatedtype Body: Scene
@@ -28,9 +35,9 @@ public extension App {
     static func main() {
         _ = Self().body
         let expected = ProcessInfo.processInfo.environment["ENTRY_EXPECTED"]!
-        let actual = EntryProbe.content == 1 ? "normal" : EntryProbe.workspace == 1 ? "isolated" : "blocked"
+        let actual = EntryProbe.secondary == 1 ? "secondary" : EntryProbe.content == 1 ? "normal" : EntryProbe.workspace == 1 ? "isolated" : "blocked"
         precondition(actual == expected, "expected \(expected), got \(actual)")
-        precondition(EntryProbe.content + EntryProbe.workspace <= 1, "multiple entry paths")
+        precondition(EntryProbe.content + EntryProbe.workspace + EntryProbe.secondary <= 1, "multiple entry paths")
         let receiptError = ProcessInfo.processInfo.environment["ENTRY_RECEIPT_ERROR"] == "1"
         precondition(EntryProbe.errors.contains("canvasTestRuntimeReceiptError") == receiptError,
                      "unexpected receipt result")
@@ -64,4 +71,15 @@ public extension View {
         _ = content()
         return self
     }
+}
+
+@propertyWrapper public struct Binding<Value> {
+    public var wrappedValue: Value
+    public var projectedValue: Self { self }
+    public init(wrappedValue: Value) { self.wrappedValue = wrappedValue }
+    public init(projectedValue: Self) { self = projectedValue }
+}
+@propertyWrapper public final class StateObject<Value> {
+    public var wrappedValue: Value
+    public init(wrappedValue: Value) { self.wrappedValue = wrappedValue }
 }

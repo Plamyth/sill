@@ -5,6 +5,7 @@ import StreamProtocol
 
 extension StreamClient {
     func sentryBinding(on peer: NWConnection) -> IPadSentryControl.Binding? {
+        guard !isSecondaryScene else { return nil }
         guard connection === peer, connected, let session, let id = session.macID,
               let saved = savedMacs.first(where: { $0.macID == id }),
               saved.revoked != true, saved.newKey != true,
@@ -17,6 +18,7 @@ extension StreamClient {
     }
 
     func observeIPadSentry(catalog: Data, from peer: NWConnection) {
+        guard !isSecondaryScene else { return }
         dispatchPrecondition(condition: .onQueue(.main))
         guard connection === peer else { return }
         let binding = sentryBinding(on: peer)
@@ -27,6 +29,7 @@ extension StreamClient {
     }
 
     func setIPadSentry(desired: Bool) {
+        guard !isSecondaryScene else { return }
         dispatchPrecondition(condition: .onQueue(.main))
         guard let peer = connection else { return }
         guard let packet = sentryControl.perform(desired: desired, binding: sentryBinding(on: peer),
@@ -35,6 +38,7 @@ extension StreamClient {
     }
 
     func queryIPadSentry() {
+        guard !isSecondaryScene else { return }
         dispatchPrecondition(condition: .onQueue(.main))
         guard let peer = connection else { return }
         guard let packet = sentryControl.query(binding: sentryBinding(on: peer),

@@ -128,6 +128,7 @@ extension StreamClient {
     /// Writes the list, except in a DEBUG run seeded with `-Sill.savedMacs` (for that run alone), and
     /// shows it.
     func persistSavedMacs() {
+        guard !isSecondaryScene else { return }
         storeSavedMacs()
         recomputeMacs()
         updateDiscovery()
@@ -135,6 +136,7 @@ extension StreamClient {
 
     /// Writes the list only (`recomputeMacs` itself writes what it learns of a Mac's door).
     func storeSavedMacs() {
+        guard !isSecondaryScene else { return }
         if !savedMacsSeeded { UserDefaults.standard.set(SavedMacs.encode(savedMacs), forKey: SavedMacs.defaultsKey) }
         pruneSavedPreviews()
         guard !savedMacsSeeded else { return }
@@ -173,6 +175,7 @@ extension StreamClient {
     }
 
     private func storeGroups(_ next: [String: String]) {
+        guard !isSecondaryScene else { return }
         guard next != macGroups else { return }
         macGroups = next
         if !macGroupsSeeded {
@@ -201,6 +204,7 @@ extension StreamClient {
     /// `style` is the one the shown pictures already follow, so a connect screen that comes back keeps
     /// pictures that landed meanwhile (and the harness's mock keeps its own).
     func syncPreviews(to style: ConnectionList.Style) {
+        guard !isSecondaryScene else { return }
         guard style != previewStyle else { return }
         previewStyle = style
         let dir = Self.previewsDirectory
@@ -231,6 +235,7 @@ extension StreamClient {
     /// locked. Sill reads it only at launch and when tiles come back, and writes it only for a session
     /// that ended in a window in front, a second at most later, so all happen while the device is unlocked.
     func savePreview(_ image: UIImage, for macID: String) {
+        guard !isSecondaryScene else { return }
         guard let name = ConnectionList.previewFileName(for: macID) else { return }
         macPreviews[macID] = image
         guard !savedMacsSeeded, let dir = Self.previewsDirectory,
@@ -246,12 +251,14 @@ extension StreamClient {
     }
 
     func removePreview(for macID: String) {
+        guard !isSecondaryScene else { return }
         macPreviews.removeValue(forKey: macID)
         guard let dir = Self.previewsDirectory, let name = ConnectionList.previewFileName(for: macID) else { return }
         try? FileManager.default.removeItem(at: dir.appendingPathComponent(name))
     }
 
     func pruneSavedPreviews() {
+        guard !isSecondaryScene else { return }
         let kept = Set(savedMacs.map(\.macID))
         if macPreviews.keys.contains(where: { !kept.contains($0) }) { macPreviews = macPreviews.filter { kept.contains($0.key) } }
         guard !savedMacsSeeded, let dir = Self.previewsDirectory,
@@ -287,6 +294,7 @@ extension StreamClient {
     /// (`confirmPendingLink`); `-SillDialSaved remotely` dials the first saved Mac as Connect
     /// Remotely does (a session that never moves home).
     func startRemote() {
+        guard !isSecondaryScene else { return }
         #if os(iOS)
         armOwnerBootstrap()
         #endif
@@ -382,6 +390,9 @@ extension StreamClient {
         cancelOwnerBootstrap()
         #endif
         guard let mac = savedMac(macID), let pin = mac.fingerprintData else { return }
+        #if os(iOS)
+        guard !isSecondaryScene || (secondaryTrustIsCurrent(macID) && mac.fingerprintData == secondaryTargetPin) else { return }
+        #endif
         if RemoteDialPolicy.ownerTailnetScope(mac), mac.revoked == true || mac.newKey == true {
             status = "소유 Mac의 기존 신뢰를 확인할 수 없습니다."
             return
@@ -414,7 +425,7 @@ extension StreamClient {
         // one machine, its newer record's key may answer for this one, and a handshake completed
         // with it retires this record (RemoteDialPolicy.successors, SavedMacs.superseding).
         var successors: [String: [Data]] = [:]
-        for c in candidates where !RemoteDialPolicy.ownerTailnetScope(mac) {
+        for c in candidates where !isSecondaryScene && !RemoteDialPolicy.ownerTailnetScope(mac) {
             let keys = RemoteDialPolicy.successors(of: mac, at: c, in: savedMacs, allowLoopback: Self.keepsLoopback)
                 .compactMap(\.fingerprintData)
             if !keys.isEmpty { successors[c.key] = keys }
@@ -493,6 +504,9 @@ extension StreamClient {
     /// The first attempt to reach `.ready`: the session connection, not yet `connected`: with TLS
     /// 1.3 the device is ready before the Mac has judged its key, so its first window list decides.
     private func remoteWinner(_ w: RemoteConnector.Winner, macID: String, why: DialReason) {
+        #if os(iOS)
+        guard !isSecondaryScene || secondaryPeerIsAllowed(w.connection, macID: macID) else { w.connection.cancel(); return }
+        #endif
         // Through a tunnel: the address's VPN service name when it has one ("Tailscale"), else "your
         // VPN" (a LAN address reached through a VPN into the home network, an unnamed tunnel).
         let c0 = w.candidate
@@ -1000,6 +1014,7 @@ extension StreamClient {
             homeInfo.remote(info.issuedAt)
             if first { moveHomeIfListed() }
         }
+        if isSecondaryScene { return }
         // A list that lacks a VPN address the last one had keeps it remembered (SavedMacs.remembering).
         var mac = SavedMacs.refreshed(savedMacs[i], info: info, fingerprint: fingerprint, allowLoopback: Self.keepsLoopback,
                                       now: Date().timeIntervalSince1970) ?? savedMacs[i]
@@ -1029,6 +1044,7 @@ extension StreamClient {
     /// the overlay then says (StreamClient+Home's `askOverStream`); over a plain one, kind 21, for
     /// which a plain door always opens a window. `mac`: what the overlay calls the Mac.
     func requestPairingCode(mac: String? = nil) {
+        guard !isSecondaryScene else { return }
         guard Self.manualPairingEnabled else { return }
         #if os(iOS)
         cancelOwnerBootstrap()
@@ -1162,6 +1178,7 @@ extension StreamClient {
     private func startPairing(candidates: [RemoteDialPolicy.Candidate], pin: Data?, key: @escaping (Data) -> SymmetricKey?,
                               method: String, macName: String?, port: Int, addresses: [MacAddress], typed: MacAddress?,
                               overlay: Bool, scannedSecret: Data?, busyRetried: Bool) {
+        guard !isSecondaryScene else { return }
         guard Self.manualPairingEnabled else { return }
         #if os(iOS)
         cancelOwnerBootstrap()

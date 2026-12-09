@@ -109,6 +109,10 @@ final class SessionLink {
     }
 
     private let lock = NSLock()
+    private let allowsMessage: (Data) -> Bool
+
+    init(allowsMessage: @escaping (Data) -> Bool = { _ in true }) { self.allowsMessage = allowsMessage }
+
     private var current: NWConnection?
     /// Hand-overs whose fence is still up, oldest first.
     private var fences: [Fence] = []
@@ -188,6 +192,7 @@ final class SessionLink {
     /// One message to the Mac: on the session's connection, or kept, in order, while a fence or a
     /// hold stands.
     func send(_ data: Data) {
+        guard allowsMessage(data) else { return }
         lock.lock(); defer { lock.unlock() }
         if !fences.isEmpty || holding != nil {
             waiting.append(Waiting(data: data, didSend: nil, peer: nil, permit: nil))
@@ -202,6 +207,7 @@ final class SessionLink {
     func send(_ data: Data, onlyOn expected: NWConnection, permit: UUID? = nil, submission: Submission? = nil,
               admit: (() -> Bool)? = nil, didSend: (() -> Void)? = nil) -> Bool {
         lock.lock(); defer { lock.unlock() }
+        guard allowsMessage(data) else { submission?.cancel(); return false }
         if let submission, !submission.claim() { return false }
         guard current === expected else { submission?.cancel(); return false }
         guard permit == nil || permit == inputPermit else { submission?.cancel(); return false }

@@ -58,6 +58,7 @@ extension StreamClient {
         }
     }
     private func cancelIPadSentryReturnWork() {
+        guard !isSecondaryScene else { return }
         sentryReturnDeviceIntent = nil
         sentryReturnKeyCompletion = nil
         sentryReturnKeyOperation?.cancel(); sentryReturnKeyOperation = nil
@@ -66,6 +67,7 @@ extension StreamClient {
         sentryReturnSubmissions.removeAll()
     }
     func observeIPadSentryReturn(catalog: Data, from peer: NWConnection) {
+        guard !isSecondaryScene else { return }
         dispatchPrecondition(condition: .onQueue(.main))
         guard connection === peer else { return }
         let before = sentryReturn.context
@@ -128,6 +130,7 @@ extension StreamClient {
         }
     }
     func manageIPadSentryReturnKey(_ action: SentryReturnKeyEnrollment.Action) {
+        guard !isSecondaryScene else { return }
         dispatchPrecondition(condition: .onQueue(.main))
         guard appInForeground, sentryReturnIsActive, canManageIPadSentryReturnKey(action),
               let peer = connection, let binding = sentryBinding(on: peer), sentryReturnKeyOperation == nil else { return }

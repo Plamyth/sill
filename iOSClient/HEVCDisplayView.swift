@@ -856,6 +856,14 @@ final class HEVCDisplayView: UIView {
         else if let idr = pendingNativeIDR { pendingNativeIDR = nil; enqueueSample(idr, isKeyframe: true) }
     }
 
+    /// Retire input tokens without replacing the picture, decoder or native layer. The existing
+    /// readiness/health/foreground checks are the only way a fresh input ticket can be issued.
+    func renewInputPresentation() {
+        inputPresentation = nil
+        onPresentation?(nil)
+        if let ticket = presentation.ticket { readPresentation(ticket) }
+    }
+
     private func readPresentation(_ ticket: VisionPresentation.Ticket) {
         guard presentation.ticket == ticket, let child = nativeLayer, ObjectIdentifier(child) == ticket.layer else { return }
         guard !replayingNativeGOP else { return }

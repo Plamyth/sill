@@ -273,6 +273,10 @@
 		B10500000000000000000200 /* OwnerWiredPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10500000000000000000000 /* OwnerWiredPolicy.swift */; };
 		B10500000000000000000101 /* OwnerWiredResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10500000000000000000001 /* OwnerWiredResolver.swift */; };
 		B10500000000000000000201 /* OwnerWiredResolver.swift in Sources */ = {isa = PBXBuildFile; fileRef = B10500000000000000000001 /* OwnerWiredResolver.swift */; };
+		E91209000000000000000A01 /* IPadInteractivePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = E91209000000000000000F01 /* IPadInteractivePolicy.swift */; };
+		E91209000000000000000B01 /* IPadInteractivePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = E91209000000000000000F01 /* IPadInteractivePolicy.swift */; };
+		E91209000000000000000A02 /* IPadInteractiveScenes.swift in Sources */ = {isa = PBXBuildFile; fileRef = E91209000000000000000F02 /* IPadInteractiveScenes.swift */; };
+		E91209000000000000000B02 /* IPadInteractiveScenes.swift in Sources */ = {isa = PBXBuildFile; fileRef = E91209000000000000000F02 /* IPadInteractiveScenes.swift */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
@@ -421,6 +425,8 @@
 		09840B3D09FEA6AA487A97C0 /* VaultPDFViewState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultPDFViewState.swift; sourceTree = "<group>"; };
 		B10500000000000000000000 /* OwnerWiredPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OwnerWiredPolicy.swift; sourceTree = "<group>"; };
 		B10500000000000000000001 /* OwnerWiredResolver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OwnerWiredResolver.swift; sourceTree = "<group>"; };
+		E91209000000000000000F01 /* IPadInteractivePolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IPadInteractivePolicy.swift; sourceTree = "<group>"; };
+		E91209000000000000000F02 /* IPadInteractiveScenes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = IPadInteractiveScenes.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -490,6 +496,8 @@
 				D7250001000000000000F001 /* IPadSentryObservation.swift */,
 				D7250001000000000000F002 /* IPadSentryControl.swift */,
 				D7250001000000000000F003 /* StreamClient+Sentry.swift */,
+				E91209000000000000000F02 /* IPadInteractiveScenes.swift */,
+				E91209000000000000000F01 /* IPadInteractivePolicy.swift */,
 				D7250001000000000000F006 /* StreamClient+SentryReturn.swift */,
 				D7250001000000000000F005 /* IPadSentryReturnKeys.swift */,
 				D7250001000000000000F004 /* IPadSentryReturn.swift */,
@@ -868,6 +876,8 @@
 				D7250001000000000000A001 /* IPadSentryObservation.swift in Sources */,
 				D7250001000000000000A002 /* IPadSentryControl.swift in Sources */,
 				D7250001000000000000A003 /* StreamClient+Sentry.swift in Sources */,
+				E91209000000000000000A02 /* IPadInteractiveScenes.swift in Sources */,
+				E91209000000000000000A01 /* IPadInteractivePolicy.swift in Sources */,
 				D7250001000000000000A006 /* StreamClient+SentryReturn.swift in Sources */,
 				D7250001000000000000A005 /* IPadSentryReturnKeys.swift in Sources */,
 				D7250001000000000000A004 /* IPadSentryReturn.swift in Sources */,
@@ -1000,6 +1010,8 @@
 				D7250001000000000000B001 /* IPadSentryObservation.swift in Sources */,
 				D7250001000000000000B002 /* IPadSentryControl.swift in Sources */,
 				D7250001000000000000B003 /* StreamClient+Sentry.swift in Sources */,
+				E91209000000000000000B02 /* IPadInteractiveScenes.swift in Sources */,
+				E91209000000000000000B01 /* IPadInteractivePolicy.swift in Sources */,
 				D7250001000000000000B006 /* StreamClient+SentryReturn.swift in Sources */,
 				D7250001000000000000B005 /* IPadSentryReturnKeys.swift in Sources */,
 				D7250001000000000000B004 /* IPadSentryReturn.swift in Sources */,
@@ -1202,6 +1214,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				CCR_SOURCE_GIT_COMMON_DIR = "$(SRCROOT)/../.git";
 				CCR_SOURCE_EXTERNAL_INFO_FILE = "$(SRCROOT)/Info-Debug.plist";
+				CCR_INTERACTIVE_SCENES = NO;
 				CCR_SOURCE_BASE_INFOPLIST_FILE = "Info-Debug.plist";
 				INFOPLIST_FILE = "$(DERIVED_FILE_DIR)/CCR-Source-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "CCR Sill";
@@ -1238,6 +1251,7 @@
 				GENERATE_INFOPLIST_FILE = YES;
 				CCR_SOURCE_GIT_COMMON_DIR = "$(SRCROOT)/../.git";
 				CCR_SOURCE_EXTERNAL_INFO_FILE = "$(SRCROOT)/Info.plist";
+				CCR_INTERACTIVE_SCENES = NO;
 				CCR_SOURCE_BASE_INFOPLIST_FILE = "Info.plist";
 				INFOPLIST_FILE = "$(DERIVED_FILE_DIR)/CCR-Source-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "CCR Sill";

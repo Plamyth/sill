@@ -67,7 +67,9 @@ def main():
         if identity(args.repo) != expected:
             raise ValueError("소스 식별값 작성 중 Git 소스가 바뀌었습니다.")
     # Only the iPad target uses this generator; the iPhone shares the base plists.
-    info.setdefault("UIApplicationSceneManifest", {})["UIApplicationSupportsMultipleScenes"] = False
+    interactive = os.environ.get("CCR_INTERACTIVE_SCENES") == "YES"
+    info.setdefault("UIApplicationSceneManifest", {})["UIApplicationSupportsMultipleScenes"] = interactive
+    info["CCRInteractiveScenesEnabled"] = interactive
     args.output.parent.mkdir(parents=True, exist_ok=True)
     temporary = args.output.with_suffix(".pending.plist")
     with temporary.open("wb") as stream:

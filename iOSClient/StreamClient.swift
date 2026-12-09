@@ -187,6 +187,7 @@ final class StreamClient: ObservableObject {
     }
     #if os(iOS)
     func observeAudioDiagnostics() {
+        guard !isSecondaryScene else { return }
         dispatchPrecondition(condition: .onQueue(.main))
         let scope = desiredAudio.scope
         let kind: String?
@@ -666,6 +667,7 @@ final class StreamClient: ObservableObject {
     }
 
     func selectIPadExtendedDesktop(recovering: Bool = false) {
+        guard !isSecondaryScene else { return }
         guard !extendedDesktopRequestPending else { return }
         if !recovering {
             let alreadySelected = extendedDesktopRequestReady && pendingDisplaySelection == nil &&
@@ -1523,6 +1525,7 @@ final class StreamClient: ObservableObject {
     }
 
     private func automaticTicketIsCurrent(_ ticket: AutomaticSourceTicket) -> Bool {
+        guard !isSecondaryScene else { return false }
         guard let peer = connection, ObjectIdentifier(peer) == ticket.peer,
               explicitSourceIntent == ticket.intent,
               sessionHost == ticket.host, selectionRevision == ticket.revision,
@@ -1582,18 +1585,37 @@ final class StreamClient: ObservableObject {
               list.active == .desktop, list.activeDisplayID == pending.display.displayID,
               list.displays?.contains(where: { $0.id == pending.display.displayID }) == true,
               let epoch = list.videoEpoch, epoch.isValid, epoch.source == .desktop,
-              epoch.generation == list.inputGeneration,
-              epoch.id != pending.epoch else { return }
+              epoch.generation == list.inputGeneration else { return }
+        var epochConfirmed = epoch.id != pending.epoch
+        #if os(iOS)
+        if isSecondaryScene, !epochConfirmed {
+            epochConfirmed = pending.origin == .human &&
+                visionInputBinding.isConfirmed && visionInputBinding.epoch == epoch &&
+                active == .desktop && activeDisplayID == pending.display.displayID &&
+                displayInventoryID == pending.display.inventoryID &&
+                list.displays?.filter { $0.id == pending.display.displayID && $0.role == nil }.count == 1 &&
+                secondaryPeerIsAllowed(peer, macID: session?.macID)
+            if !epochConfirmed { secondaryPendingAck = (list, peer) }
+        }
+        #endif
+        guard epochConfirmed else { return }
+        #if os(iOS)
+        if isSecondaryScene { secondaryPendingAck = nil }
+        #endif
         if pending.origin == .human {
             #if os(iOS)
+            if isSecondaryScene, let epoch = list.videoEpoch {
+                secondarySelection = (ObjectIdentifier(peer), pending.display.inventoryID, pending.display.displayID, epoch.id)
+            }
             preservesDisplayChoice = true
             #endif
-            Self.rememberedDisplays[pending.display.macID] = pending.display
+            if !isSecondaryScene { Self.rememberedDisplays[pending.display.macID] = pending.display }
         }
         pendingDisplaySelection = nil
     }
 
     private func requestInitialDisplay(_ list: WindowList, peer: NWConnection) {
+        guard !isSecondaryScene else { return }
         #if os(iOS)
         if wantsExtendedDesktop { return }
         #endif
@@ -1640,6 +1662,7 @@ final class StreamClient: ObservableObject {
     }
 
     private func requestAutomaticDisplay(ticket: AutomaticSourceTicket) -> Bool {
+        guard !isSecondaryScene else { return false }
         #if os(iOS)
         if wantsExtendedDesktop { return false }
         #endif
@@ -1679,6 +1702,7 @@ final class StreamClient: ObservableObject {
             "fps": String(stats.fps)])
     }
     private func recordStartupDiagnostic(_ fields: [String: String]) {
+        guard !isSecondaryScene else { return }
         guard let directory = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first else { return }
         let url = directory.appendingPathComponent("CCRStartupDiagnostics.jsonl")
         var record = fields
@@ -1763,6 +1787,7 @@ final class StreamClient: ObservableObject {
     }
 
     private func beginAutomaticConnectionOpportunity(peer: NWConnection? = nil, preservingExtendedDesktop: Bool = false) {
+        guard !isSecondaryScene else { return }
         #if os(iOS)
         let handoff: (intent: UInt64, deadline: TimeInterval?)? = preservingExtendedDesktop && wantsExtendedDesktop ?
             (explicitSourceIntent, pendingExtendedDesktop?.deadline ?? extendedDesktopHandoff?.deadline) : nil
@@ -1819,6 +1844,7 @@ final class StreamClient: ObservableObject {
     }
 
     private func requestAutomatic(_ source: StreamSource, ticket: AutomaticSourceTicket) {
+        guard !isSecondaryScene else { return }
         #if os(iOS)
         if wantsExtendedDesktop { return }
         #endif
@@ -2100,6 +2126,13 @@ final class StreamClient: ObservableObject {
     var connection: NWConnection? {
         get { link.connection }
         set {
+            #if os(iOS)
+            if isSecondaryScene, let newValue, !secondaryPeerIsAllowed(newValue, macID: session?.macID) {
+                newValue.cancel()
+                return
+            }
+            if isSecondaryScene, link.connection !== newValue { secondarySelection = nil; secondaryPendingAck = nil }
+            #endif
             if link.connection !== newValue {
                 revokeMenuRequests()
                 cancelApplicationActivation(clearCatalog: true)
@@ -2160,7 +2193,8 @@ final class StreamClient: ObservableObject {
     }
     /// Where every message to the Mac goes, in the order sent, also across a move's hand-over from
     /// the direct connection to the network one (SessionLink).
-    let link = SessionLink()
+    let link: SessionLink
+    let isSecondaryScene: Bool
     #if os(iOS)
     lazy var macRouteTransport = MacAudioRouteTransport(link: link)
     #endif
@@ -2340,6 +2374,12 @@ final class StreamClient: ObservableObject {
             guard link.setInputPermit(ticket.id, epoch: ticket.epoch.id) else { return }
             visionInputBinding = .presented(ticket.epoch)
             visionInputPermit = ticket.id
+            #if os(iOS)
+            if isSecondaryScene, let ack = secondaryPendingAck {
+                secondaryPendingAck = nil
+                observeDisplaySelection(ack.list, peer: ack.peer)
+            }
+            #endif
             #if os(iOS)
             resumeIPadDesktopGesture()
             #endif
@@ -2557,7 +2597,73 @@ final class StreamClient: ObservableObject {
     /// DEBUG: Mac groups seeded for this run by `-Sill.macGroups '<JSON>'`; nothing is written back.
     private(set) var macGroupsSeeded = false
 
-    init() {
+    #if os(iOS)
+    private var secondaryPendingAck: (list: WindowList, peer: NWConnection)?
+    private var secondaryTarget: IPadInteractiveTarget?
+    private var secondaryAdmission: (() -> Bool)?
+    private var secondarySelection: (peer: ObjectIdentifier, inventory: UUID, display: UInt32, epoch: UUID)?
+
+    var interactivePrimaryTarget: IPadInteractiveTarget? {
+        guard !isSecondaryScene, let macID = authenticatedDisplayMacID(), let peer = connection,
+              let saved = SavedMacs.automaticTarget(savedMacs, preferredID: macID), let pin = saved.fingerprintData,
+              RemoteTLS.negotiatedALPN(peer) == RemoteTLS.sessionALPN,
+              RemoteTLS.peerFingerprint(peer) == pin else { return nil }
+        return IPadInteractiveTarget(macID: macID, pin: pin)
+    }
+
+    var secondaryTargetPin: Data? { secondaryTarget?.pin }
+
+    func secondaryTrustIsCurrent(_ macID: String) -> Bool {
+        guard isSecondaryScene, let target = secondaryTarget, target.macID == macID,
+              secondaryAdmission?() == true,
+              let current = SavedMacs.automaticTarget(SavedMacs.decode(UserDefaults.standard.string(forKey: SavedMacs.defaultsKey)),
+                                                      preferredID: macID), current.fingerprintData == target.pin else { return false }
+        return true
+    }
+
+    func secondaryPeerIsAllowed(_ peer: NWConnection, macID: String?) -> Bool {
+        guard let macID, secondaryTrustIsCurrent(macID), let target = secondaryTarget else { return false }
+        return RemoteTLS.negotiatedALPN(peer) == RemoteTLS.sessionALPN && RemoteTLS.peerFingerprint(peer) == target.pin
+    }
+
+    private var secondaryPhysicalInputReady: Bool {
+        guard let selection = secondarySelection, let peer = connection,
+              secondaryPeerIsAllowed(peer, macID: session?.macID),
+              selection.peer == ObjectIdentifier(peer), selection.inventory == displayInventoryID,
+              selection.display == activeDisplayID, selection.epoch == visionInputBinding.epoch?.id else { return false }
+        return active == .desktop && visionInputBinding.isModern && visionInputBinding.isConfirmed &&
+            visionInputBinding.epoch?.source == .desktop && sceneInFront &&
+            displays.filter { $0.id == selection.display && $0.role == nil }.count == 1
+    }
+
+    func connectSecondaryScene(_ target: IPadInteractiveTarget, current: @escaping () -> Bool) {
+        guard isSecondaryScene, !connected, connection == nil, remoteDial == nil else { return }
+        secondaryTarget = target; secondaryAdmission = current
+        savedMacs = SavedMacs.decode(UserDefaults.standard.string(forKey: SavedMacs.defaultsKey))
+        guard secondaryTrustIsCurrent(target.macID), DeviceIdentity.existing() != nil else {
+            status = "주 창의 기존 Mac 신뢰와 iPad 기기 키를 확인할 수 없습니다."
+            return
+        }
+        dialSaved(target.macID, why: .connectRemotely)
+    }
+
+    func closeSecondaryScene() {
+        guard isSecondaryScene else { return }
+        secondarySelection = nil
+        secondaryPendingAck = nil
+        secondaryAdmission = nil
+        // No fresh-picture delay: retire this peer and its permits before the slot can be reused.
+        finishDisconnect()
+    }
+    #endif
+
+    init(secondaryScene: Bool = false) {
+        isSecondaryScene = secondaryScene
+        #if os(iOS)
+        link = SessionLink(allowsMessage: secondaryScene ? IPadInteractivePolicy.allowsMessage : { _ in true })
+        #else
+        link = SessionLink()
+        #endif
         // The hello is built here, on the main thread: it reads UIDevice (the device's name), which
         // the network queue, where connections become ready and send it, must not be first to touch.
         _ = Self.helloPayload
@@ -2630,7 +2736,7 @@ final class StreamClient: ObservableObject {
         #if os(iOS)
         observeAudioDiagnostics()
         #endif
-        observeClipboardActivation()
+        if !isSecondaryScene { observeClipboardActivation() }
         sound.setMuted(soundMuted)
         sound.onRouteMuted = { [weak self] in self?.headphonesOut() }
         observePictureActivation()
@@ -2824,6 +2930,7 @@ final class StreamClient: ObservableObject {
     /// Starts the network browser, once; from then on it is only made again (`rebuildBrowser`). The
     /// nearby one follows the policy (`updateDiscovery`).
     func startBrowsing() {
+        guard !isSecondaryScene else { return }
         guard !browsing else { return }
         browsing = true
         searchingSince = ProcessInfo.processInfo.systemUptime
@@ -2836,6 +2943,7 @@ final class StreamClient: ObservableObject {
     /// 저장된 신뢰를 먼저 재사용한다. 최초 원시 저장소가 비어 있을 때만 별도 owner 등록으로 넘긴다.
     /// 손상·폐기·선호 불일치·기기 키 누락으로 저장 신뢰를 우회하지 않는다.
     func armSavedMacAutoConnect() {
+        guard !isSecondaryScene else { return }
         guard case .unarmed = startupAutoConnection else { return }
         #if DEBUG
         // Explicit harness dials and seeded records own their own startup behavior.
@@ -2861,12 +2969,14 @@ final class StreamClient: ObservableObject {
 
     /// Called only after a formal pairing or an authenticated session with a saved Mac.
     func rememberPreferredMac(_ macID: String) {
+        guard !isSecondaryScene else { return }
         guard SavedMacs.automaticTarget(savedMacs, preferredID: macID) != nil else { return }
         UserDefaults.standard.set(macID, forKey: Self.preferredTrustedMacKey)
         startupAutoConnection = .stopped
     }
 
     func rememberAuthenticatedMac() {
+        guard !isSecondaryScene else { return }
         guard connected, let session, let macID = session.macID,
               let saved = SavedMacs.automaticTarget(savedMacs, preferredID: macID),
               let pin = saved.fingerprintData else { return }
@@ -5391,6 +5501,9 @@ final class StreamClient: ObservableObject {
     /// A remote dial's winner, already `.ready` and pinned (StreamClient+Remote): the session
     /// connection from now on. `connected` waits for its first window list. Main thread.
     func adopt(_ c: NWConnection, session s: Session) {
+        #if os(iOS)
+        guard !isSecondaryScene || secondaryPeerIsAllowed(c, macID: s.macID) else { c.cancel(); return }
+        #endif
         if let old = connection {
             connection = nil
             old.cancel()
@@ -5822,6 +5935,7 @@ final class StreamClient: ObservableObject {
     /// The person's pick (a thumbnail, Desktop, the Apps list): the host streams this source and
     /// answers with a fresh window list. It counts for the tour as something happening.
     func select(_ source: StreamSource) {
+        guard !isSecondaryScene else { return }
         noteSourceIntent()
         expectedSourceIntent = (.source(source), selectionRevision, sourceCatalogEpoch, .human)
         noteAction()
@@ -5829,6 +5943,18 @@ final class StreamClient: ObservableObject {
     }
 
     func selectDisplay(_ display: DisplayInfo, extendedDesktopIntent: UInt64? = nil) {
+        #if os(iOS)
+        if isSecondaryScene {
+            secondarySelection = nil
+            secondaryPendingAck = nil
+            visionInputPermit = nil
+            link.setInputPermit(nil)
+            cancelVisionInputs()
+            // Re-read the actual existing layer; a fresh ticket retires already captured inputs,
+            // while the picture and decoder keep running for an unchanged physical display.
+            displayView.renewInputPresentation()
+        }
+        #endif
         #if os(iOS)
         if let intent = extendedDesktopIntent {
             guard let pending = pendingExtendedDesktop, pending.intent == intent,
@@ -5847,6 +5973,10 @@ final class StreamClient: ObservableObject {
     @discardableResult
     private func requestDisplay(_ display: DisplayInfo, origin: SourceRequest.Origin = .human,
                                 ticket: AutomaticSourceTicket? = nil, extendedDesktopIntent: UInt64? = nil) -> Bool {
+        #if os(iOS)
+        guard !isSecondaryScene || (origin == .human && extendedDesktopIntent == nil && display.role == nil &&
+            displays.contains(display) && connection.map { secondaryPeerIsAllowed($0, macID: session?.macID) } == true) else { return false }
+        #endif
         guard displaySelectionReady, let peer = connection, let displayInventoryID,
               displays.filter({ $0.id == display.id }).count == 1 else { return false }
         if origin == .automatic {
@@ -5905,7 +6035,7 @@ final class StreamClient: ObservableObject {
         #if os(visionOS)
         visionAudio.stop()
         #else
-        invalidatePresentedInput()
+        if !isSecondaryScene { invalidatePresentedInput() }
         remoteAudioControl.sourceWillChange()
         #if os(iOS)
         microphoneSourceWillChange()
@@ -6030,6 +6160,7 @@ final class StreamClient: ObservableObject {
     /// Saves the arrangement for this Mac (called when a drag ends). Stale ids are kept: a window
     /// that comes back keeps its place; the list is capped so it cannot grow without bound.
     func persistWindowOrder() {
+        guard !isSecondaryScene else { return }
         guard !macName.isEmpty else { return }
         let live = Set(windows.map(\.id))
         let kept = windowOrder.filter { live.contains($0) } + windowOrder.filter { !live.contains($0) }
@@ -6227,6 +6358,7 @@ final class StreamClient: ObservableObject {
 
     #if os(iOS)
     func captureInputSender() -> (InputEvent) -> Void {
+        guard !isSecondaryScene || secondaryPhysicalInputReady else { return { _ in } }
         guard !deviceInputHeld, appInForeground, active != .none, let expected = connection,
               visionInputBinding.isConfirmed, let permit = visionInputPermit else { return { _ in } }
         let binding = visionInputBinding
@@ -6236,6 +6368,7 @@ final class StreamClient: ObservableObject {
     }
 
     private func sendInput(_ event: InputEvent, binding: VisionInputBinding, peer expected: NWConnection, permit: UUID, byPerson: Bool = true) {
+        guard !isSecondaryScene || secondaryPhysicalInputReady else { return }
         guard let input = binding.capture(event) else { return }
         // Every input passes here, a hover and a flick's coast included: the tour's rule counts it
         // as something happening (StreamScreen.considerTour).
@@ -6797,6 +6930,9 @@ final class StreamClient: ObservableObject {
 
     /// On the network queue.
     private func handle(_ header: StreamHeader, _ data: Data, from peer: NWConnection) {
+        #if os(iOS)
+        guard !isSecondaryScene || IPadInteractivePolicy.acceptsInbound(header.kind.rawValue) else { return }
+        #endif
         #if !os(visionOS)
         if receiveRemoteAudio(header, data, from: peer) { return }
         #if os(iOS)
@@ -6914,12 +7050,16 @@ final class StreamClient: ObservableObject {
                 // describe the next session.
                 guard self.connection === from else { return }
                 #if os(iOS)
+                if self.isSecondaryScene, !self.secondaryPeerIsAllowed(peer, macID: self.session?.macID) {
+                    self.closeSecondaryScene()
+                    return
+                }
                 self.configuredCraftCapability = list.configuredCraftActions
                 self.reconcileConfiguredCraftAction()
                 #endif
                 #if !os(visionOS)
                 #if os(iOS)
-                if self.admitAudioCatalog(audioTicket) {
+                if !self.isSecondaryScene, self.admitAudioCatalog(audioTicket) {
                     self.remoteAudioControl.receive(list, from: ObjectIdentifier(peer))
                     self.microphoneObserve(list, from: peer)
                     self.desiredAudioObserve(list, from: peer)
@@ -7386,6 +7526,7 @@ extension StreamClient {
     /// (-SillConnect) has no such name and teaches nothing, and neither do the DEBUG mock's answers
     /// (no connection). Main thread.
     private func rememberDirectWireless(_ state: HostSettingsState) {
+        guard !isSecondaryScene else { return }
         guard let c = connection, case .service(let name, _, _, _) = c.endpoint else { return }
         let next = DiscoveryPolicy.remember(directWirelessMacs, mac: name, directWireless: state.settings.directWireless)
         guard next != directWirelessMacs else { return }
