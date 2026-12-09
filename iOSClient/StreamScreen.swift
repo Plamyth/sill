@@ -1903,7 +1903,7 @@ struct StreamScreen: View {
         // The book pose (docs/iphone-duo-plan.md, (a)): nothing on the fold's band; elsewhere as before.
         let (bar, stripWidth) = plain.clearing(fold, width: width)
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
-        let layout = IPadToolbarLayout(width: width - 2 * bar.padding, baseButtons: isPad ? 5 : 4,
+        let layout = IPadToolbarLayout(width: width - 2 * bar.padding, baseButtons: 4,
                                       buttonWidth: bar.buttonWidth, gap: bar.gap, thumbWidth: bar.thumbWidth,
                                       isPad: isPad, hasMenus: client.menus.hasMenus)
         return VStack(spacing: 0) {
@@ -2391,11 +2391,6 @@ private struct TopBar: View {
                    action: { setSettings(false, false); toggleKeyboard() })
                 .tourTarget(.keyboard)
 
-            if UIDevice.current.userInterfaceIdiom == .pad {
-                IPadExtendedDisplayButton(client: client, width: buttonWidth, height: metrics.buttonHeight,
-                                          spacing: metrics.buttonSpacing)
-            }
-
             MacDisplayChooser(client: client, width: buttonWidth, height: metrics.buttonHeight,
                               spacing: metrics.buttonSpacing, onOpenChange: displayMenuChanged)
 
@@ -2496,52 +2491,6 @@ enum IPadExtendedDisplaySelection {
     }
 }
 
-struct IPadExtendedDisplayButton: View {
-    @ObservedObject var client: StreamClient
-    let width: CGFloat
-    let height: CGFloat
-    let spacing: CGFloat
-    var iconSize: CGFloat = 22
-    var radius: CGFloat = 16
-
-    private var candidate: DisplayInfo? {
-        IPadExtendedDisplaySelection.candidate(displays: client.displays, ready: client.displaySelectionReady)
-    }
-
-    private var selected: Bool {
-        guard let display = candidate else { return false }
-        return client.active == .desktop && client.activeDisplayID == display.id
-    }
-
-    private func selectExtendedDisplay() {
-        client.selectIPadExtendedDesktop()
-    }
-
-    var body: some View {
-        BarButton(open: selected, width: width, height: height, radius: radius,
-                  accessibilityLabel: "iPad 확장 화면", action: selectExtendedDisplay) {
-            VStack(spacing: spacing) {
-                Image(systemName: "ipad.landscape").font(.system(size: iconSize))
-                    .foregroundStyle(selected ? Palette.accent : Palette.text)
-                Text(client.extendedDesktopRequestPending ? "확장 화면 요청 중" :
-                    (client.extendedDesktopProblem == nil ? "iPad 확장 화면" : "확장 화면 요청 실패"))
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(selected ? Palette.accent : Palette.barLabel)
-                    .multilineTextAlignment(.center)
-                    .lineLimit(2).minimumScaleFactor(0.8)
-            }
-        }
-        .disabled(!client.canSelectIPadExtendedDesktop)
-        .accessibilityIdentifier("iPadExtendedDisplayButton")
-        .accessibilityValue(client.extendedDesktopRequestPending ? "요청 진행 중" :
-            (client.extendedDesktopProblem ?? (selected ? "선택됨" : (client.canSelectIPadExtendedDesktop ? "선택 안 됨" : "사용할 수 없음"))))
-        .accessibilityHint(client.extendedDesktopProblem ?? (client.extendedDesktopControl == 1 ?
-            "Mac에 확장 화면 참여를 요청하고 현재 목록의 iPad 확장 화면으로 전환합니다." :
-            "현재 목록의 기존 iPad 확장 화면으로 전환합니다."))
-        .help(client.extendedDesktopProblem ?? "iPad 확장 화면")
-    }
-}
-
 struct MacDisplayChooser: View {
     @ObservedObject var client: StreamClient
     var width: CGFloat
@@ -2553,8 +2502,12 @@ struct MacDisplayChooser: View {
     @State private var pickerOpen = false
 
     private var selected: Bool { client.active == .desktop }
+    private var hasChoices: Bool {
+        client.supportsDisplaySelection || (isPad && client.extendedDesktopProblem != nil)
+    }
     private var currentName: String {
         guard selected, let id = client.activeDisplayID else { return "선택 안 됨" }
+        if isPad, extendedSelected { return "iPad 확장 화면" }
         return client.displays.first { $0.id == id }?.name ?? "선택 안 됨"
     }
 
@@ -2562,7 +2515,7 @@ struct MacDisplayChooser: View {
         VStack(spacing: spacing) {
             Image(systemName: "desktopcomputer").font(.system(size: iconSize))
                 .foregroundStyle(selected ? Palette.accent : Palette.text)
-            Text(client.supportsDisplaySelection ? "모니터" : "데스크탑")
+            Text(hasChoices ? "모니터" : "데스크탑")
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(selected ? Palette.accent : Palette.barLabel)
                 .lineLimit(1).minimumScaleFactor(0.85)
@@ -2574,7 +2527,7 @@ struct MacDisplayChooser: View {
 
     var body: some View {
         Group {
-            if client.supportsDisplaySelection {
+            if hasChoices {
                 if UIDevice.current.userInterfaceIdiom == .pad {
                     Button { pickerOpen = true } label: { label }
                         .popover(isPresented: $pickerOpen) {
@@ -2604,11 +2557,29 @@ struct MacDisplayChooser: View {
         .onDisappear { if pickerOpen { pickerOpen = false; onOpenChange(false) } }
     }
 
+    private var isPad: Bool { UIDevice.current.userInterfaceIdiom == .pad }
+    private var extendedCandidate: DisplayInfo? {
+        IPadExtendedDisplaySelection.candidate(displays: client.displays, ready: client.displaySelectionReady)
+    }
+    private var extendedSelected: Bool {
+        selected && extendedCandidate.map { $0.id == client.activeDisplayID } == true
+    }
+
+    private func selectExtendedDisplay() {
+        client.selectIPadExtendedDesktop()
+    }
+
     @ViewBuilder private var displayChoices: some View {
         Text("Mac 모니터 선택")
-        if !client.displaySelectionReady { Text("모니터 목록을 갱신하는 중입니다.") }
+        if !client.supportsDisplaySelection {
+            Button("Mac 데스크탑 전체 표시") {
+                client.select(.desktop)
+                pickerOpen = false
+            }
+        } else if !client.displaySelectionReady { Text("모니터 목록을 갱신하는 중입니다.") }
         else if client.displays.isEmpty { Text("연결된 모니터가 없습니다.") }
-        ForEach(Array(client.displays.enumerated()), id: \.element.id) { index, display in
+        let monitors = client.displays.filter { !isPad || $0.role != "ipadExtendedDesktop" }
+        ForEach(Array(monitors.enumerated()), id: \.element.id) { index, display in
             Button {
                 client.selectDisplay(display)
                 pickerOpen = false
@@ -2619,6 +2590,21 @@ struct MacDisplayChooser: View {
                 } else { Text(title) }
             }
             .disabled(!client.displaySelectionReady)
+        }
+        if isPad, client.extendedDesktopControl == 1 || extendedCandidate != nil {
+            Button(action: selectExtendedDisplay) {
+                Label("iPad 확장 화면", systemImage: extendedSelected ? "checkmark" : "ipad.landscape")
+            }
+            .disabled(!client.canSelectIPadExtendedDesktop)
+            .accessibilityIdentifier("iPadExtendedDisplayChoice")
+            .accessibilityValue(extendedSelected ? "선택됨" : "선택 안 됨")
+        }
+        if isPad {
+            if client.extendedDesktopRequestPending {
+                ProgressView("확장 화면 요청 중")
+            } else if let problem = client.extendedDesktopProblem {
+                Text(problem).font(.caption).foregroundStyle(Palette.muted)
+            }
         }
     }
 }
@@ -3081,6 +3067,9 @@ struct AppDrawer: View {
     @ObservedObject var client: StreamClient
     @Binding var drawerOpen: Bool
     @State private var search = ""
+    @State private var layout = AppDrawerLayout()
+    @State private var folderID: UUID?
+    @State private var editingMac: String?
     /// The search field has the keyboard. Set only by DEBUG `-SillDrawerSearch` (ContentView's
     /// contract); a tap focuses the field as before.
     @FocusState private var searchFocused: Bool
@@ -3096,31 +3085,29 @@ struct AppDrawer: View {
                 // The off-console view (docs/off-console-plan.md): what the picture is, above the open apps; nothing
                 // is launched then, so no All apps.
                 if client.lockView { viewLine }
-                searchField
+                HStack {
+                    searchField
+                    if let mac = client.appDrawerMacID, !client.lockView {
+                        Button {
+                            searchFocused = false
+                            editingMac = mac
+                        } label: {
+                            Image(systemName: "slider.horizontal.3")
+                                .frame(width: 44, height: 44)
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("앱 목록 정리")
+                    }
+                }
                 ScrollView {
                     VStack(spacing: 6) {
-                        if !openApps.isEmpty {
+                        if client.lockView {
                             header("열린 창")
-                            ForEach(openApps) { app in
-                                DrawerRow(height: 50,
-                                          highlighted: app.bundleID == activeBundleID,
-                                          title: app.name,
-                                          trailing: app.windows.count == 1 ? "1 window" : "\(app.windows.count) windows",
-                                          action: { show(app) }) {
-                                    AppIcon(image: client.icons[app.bundleID], name: app.name,
-                                            size: 32, radius: 9, fontSize: 12)
-                                }
+                            ForEach(openApps.filter { matches($0.name) }) { app in
+                                appRow(AppInfo(name: app.name, bundleID: app.bundleID), open: app)
                             }
-                        }
-                        if !closedApps.isEmpty, !client.lockView {
-                            header("모든 앱").padding(.top, 2)
-                            ForEach(closedApps) { app in
-                                DrawerRow(height: 46, highlighted: false, title: app.name, trailing: nil,
-                                          action: { client.launch(bundleID: app.bundleID) }) {
-                                    AppIcon(image: client.icons[app.bundleID], name: app.name,
-                                            size: 32, radius: 9, fontSize: 12)
-                                }
-                            }
+                        } else {
+                            organizedApps
                         }
                     }
                 }
@@ -3132,6 +3119,82 @@ struct AppDrawer: View {
         .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous)
             .strokeBorder(Color.white.opacity(0.10), lineWidth: 1))
         .shadow(color: .black.opacity(0.65), radius: 30, x: 0, y: 24)
+        .onChange(of: client.appDrawerMacID, initial: true) { _, mac in
+            editingMac = nil
+            folderID = nil
+            layout = mac.flatMap {
+                UserDefaults.standard.data(forKey: storageKey($0))
+            }.flatMap {
+                try? JSONDecoder().decode(AppDrawerLayout.self, from: $0)
+            } ?? AppDrawerLayout()
+        }
+        .onChange(of: client.lockWhy) { _, why in
+            if why != nil { editingMac = nil }
+        }
+        .sheet(isPresented: Binding(get: { editingMac != nil }, set: { if !$0 { editingMac = nil } })) {
+            if let mac = editingMac {
+                AppDrawerEditor(layout: layout, apps: allApps, folderID: folderID) { updated in
+                    guard mac == client.appDrawerMacID, client.lockWhy == nil, !client.lockView,
+                          let data = try? JSONEncoder().encode(updated) else { return }
+                    UserDefaults.standard.set(data, forKey: storageKey(mac))
+                    layout = updated
+                    if !layout.folders.contains(where: { $0.id == folderID }) { folderID = nil }
+                }
+            }
+        }
+    }
+
+    private func storageKey(_ mac: String) -> String { "sill.appDrawer.layout.v1.\(mac)" }
+
+    @ViewBuilder private var organizedApps: some View {
+        let open = openApps
+        let apps = drawerApps(open: open)
+        let openByID = Dictionary(uniqueKeysWithValues: open.map { ($0.bundleID, $0) })
+        let byID = Dictionary(uniqueKeysWithValues: apps.map { ($0.bundleID, $0) })
+        if !layout.isCustomized {
+            let matching = apps.filter { matches($0.name) }
+            let opened = matching.filter { openByID[$0.bundleID] != nil }
+            let others = matching.filter { openByID[$0.bundleID] == nil }
+            if !opened.isEmpty {
+                header("열린 창")
+                ForEach(opened) { appRow($0, open: openByID[$0.bundleID]) }
+            }
+            if !others.isEmpty {
+                header("모든 앱")
+                ForEach(others) { appRow($0, open: nil) }
+            }
+        } else if search.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            if let folder = layout.folders.first(where: { $0.id == folderID }) {
+                DrawerRow(height: 44, highlighted: false, title: folder.name, trailing: nil,
+                          action: { folderID = nil }) {
+                    Image(systemName: "chevron.left").frame(width: 32)
+                }
+                .accessibilityHint("앱 목록으로 돌아가기")
+            } else {
+                ForEach(layout.folders) { folder in
+                    DrawerRow(height: 46, highlighted: false, title: folder.name, trailing: nil,
+                              action: { folderID = folder.id }) {
+                        Image(systemName: "folder").frame(width: 32)
+                    }
+                }
+            }
+            ForEach(layout.apps(in: folderID, available: apps.map(\.bundleID)).compactMap { byID[$0] }) {
+                appRow($0, open: openByID[$0.bundleID])
+            }
+        } else {
+            ForEach(apps.filter { matches($0.name) }) { appRow($0, open: openByID[$0.bundleID]) }
+        }
+    }
+
+    private func appRow(_ app: AppInfo, open: OpenApp?) -> some View {
+        let count = open.map { "\($0.windows.count)개 창" }
+        return DrawerRow(height: 46, highlighted: app.bundleID == activeBundleID, title: app.name,
+                         trailing: count, action: {
+                            if let open { show(open) }
+                            else { client.launch(bundleID: app.bundleID) }
+                         }) {
+            AppIcon(image: client.icons[app.bundleID], name: app.name, size: 32, radius: 9, fontSize: 12)
+        }
     }
 
     /// A locked Mac (`StreamClient.lockWhy`): one line in place of the search field and both lists, read
@@ -3232,14 +3295,16 @@ struct AppDrawer: View {
             grouped[window.bundleID, default: []].append(window)
         }
         return order.map { OpenApp(bundleID: $0, name: names[$0] ?? $0, windows: grouped[$0] ?? []) }
-            .filter { matches($0.name) }
     }
 
-    private var closedApps: [AppInfo] {
-        let running = Set(client.windows.map(\.bundleID))
-        return client.apps
-            .filter { !running.contains($0.bundleID) && matches($0.name) }
-            .sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
+    private var allApps: [AppInfo] { drawerApps(open: openApps) }
+
+    private func drawerApps(open: [OpenApp]) -> [AppInfo] {
+        var seen = Set(open.map(\.bundleID))
+        let installed = client.apps.filter { seen.insert($0.bundleID).inserted }
+        return open.map { AppInfo(name: $0.name, bundleID: $0.bundleID) } + installed.sorted {
+            $0.name.localizedStandardCompare($1.name) == .orderedAscending
+        }
     }
 
     private var activeBundleID: String? {
@@ -3248,7 +3313,7 @@ struct AppDrawer: View {
     }
 
     private func matches(_ name: String) -> Bool {
-        let query = search.trimmingCharacters(in: .whitespaces)
+        let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         return query.isEmpty || name.range(of: query, options: .caseInsensitive) != nil
     }
 
@@ -3262,6 +3327,112 @@ struct AppDrawer: View {
         }
         client.select(.window(target.id))
         withAnimation(.easeOut(duration: 0.18)) { drawerOpen = false }
+    }
+}
+
+private struct AppDrawerEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var layout: AppDrawerLayout
+    let apps: [AppInfo]
+    @State var folderID: UUID?
+    let save: (AppDrawerLayout) -> Void
+    @State private var naming = false
+    @State private var renameID: UUID?
+    @State private var name = ""
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section("폴더") {
+                    Button {
+                        folderID = nil
+                    } label: {
+                        Label("앱 목록", systemImage: folderID == nil ? "checkmark" : "square.grid.2x2")
+                    }
+                    ForEach(layout.folders) { folder in
+                        HStack {
+                            Button {
+                                folderID = folder.id
+                            } label: {
+                                Label(folder.name, systemImage: folderID == folder.id ? "checkmark" : "folder")
+                            }
+                            .buttonStyle(.borderless)
+                            Spacer()
+                            Menu {
+                                Button("이름 변경") {
+                                    renameID = folder.id
+                                    name = folder.name
+                                    naming = true
+                                }
+                                Button("폴더 해제") {
+                                    layout.removeFolder(folder.id)
+                                    if folderID == folder.id { folderID = nil }
+                                }
+                            } label: {
+                                Image(systemName: "ellipsis.circle")
+                            }
+                            .accessibilityLabel("\(folder.name) 폴더 설정")
+                        }
+                    }
+                    .onMove { layout.folders.move(fromOffsets: $0, toOffset: $1) }
+                }
+                Section(layout.folders.first { $0.id == folderID }?.name ?? "앱 목록") {
+                    let ids = layout.apps(in: folderID, available: apps.map(\.bundleID))
+                    let names = Dictionary(uniqueKeysWithValues: apps.map { ($0.bundleID, $0.name) })
+                    ForEach(ids, id: \.self) { id in
+                        HStack {
+                            Text(names[id] ?? id)
+                            Spacer()
+                            Menu {
+                                if folderID != nil {
+                                    Button("앱 목록으로 이동") { layout.moveApp(id, to: nil) }
+                                }
+                                ForEach(layout.folders.filter { $0.id != folderID }) { folder in
+                                    Button(folder.name) { layout.moveApp(id, to: folder.id) }
+                                }
+                            } label: {
+                                Image(systemName: "folder")
+                            }
+                            .disabled(layout.folders.isEmpty)
+                            .accessibilityLabel("\(names[id] ?? id) 이동")
+                        }
+                    }
+                    .onMove { offsets, destination in
+                        var ordered = ids
+                        ordered.move(fromOffsets: offsets, toOffset: destination)
+                        layout.reorderApps(ordered, in: folderID)
+                    }
+                }
+            }
+            .environment(\.editMode, .constant(.active))
+            .navigationTitle("앱 목록 정리")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("취소") { dismiss() }
+                }
+                ToolbarItemGroup(placement: .confirmationAction) {
+                    Button {
+                        renameID = nil
+                        name = ""
+                        naming = true
+                    } label: {
+                        Image(systemName: "folder.badge.plus")
+                    }
+                    .accessibilityLabel("새 폴더")
+                    Button("저장") { save(layout); dismiss() }
+                }
+            }
+            .alert(renameID == nil ? "새 폴더" : "폴더 이름 변경", isPresented: $naming) {
+                TextField("폴더 이름", text: $name)
+                Button("취소", role: .cancel) {}
+                Button("확인") {
+                    if let renameID { layout.renameFolder(renameID, to: name) }
+                    else { layout.createFolder(named: name) }
+                }
+                .disabled(name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
     }
 }
 

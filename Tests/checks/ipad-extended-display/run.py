@@ -46,18 +46,23 @@ final class MainOwnedReads: @unchecked Sendable {
 def augment(inputs, block, root, here):
     screen = (root/'iOSClient/StreamScreen.swift').read_text()
     portrait = (root/'iOSClient/PortraitStreamScreen.swift').read_text()
-    button = block(screen, 'struct IPadExtendedDisplayButton: View')
-    assert '.disabled(!client.canSelectIPadExtendedDesktop)' in button
-    assert 'accessibilityLabel: "iPad 확장 화면", action: selectExtendedDisplay' in button
-    assert '.accessibilityIdentifier("iPadExtendedDisplayButton")' in button
-    assert '확장 화면 요청 중' in button and '.lineLimit(2)' in button
+    chooser = block(screen, 'struct MacDisplayChooser: View')
+    choices = block(chooser, '@ViewBuilder private var displayChoices:')
+    assert '.disabled(!client.canSelectIPadExtendedDesktop)' in choices
+    assert 'if isPad, client.extendedDesktopControl == 1 || extendedCandidate != nil' in choices
+    assert 'Button(action: selectExtendedDisplay)' in choices
+    assert '.accessibilityIdentifier("iPadExtendedDisplayChoice")' in choices
+    choice = block(choices, 'if isPad, client.extendedDesktopControl == 1 || extendedCandidate != nil')
+    state = block(choices, 'if isPad {')
+    assert 'ProgressView("확장 화면 요청 중")' in state and 'Text(problem)' in state
+    assert 'extendedDesktopProblem' not in choice
+    assert 'isPad && client.extendedDesktopProblem != nil' in block(chooser, 'private var hasChoices:')
+    assert '$0.role != "ipadExtendedDesktop"' in choices
     landscape = block(screen, 'private struct TopBar: View')
     vertical = block(portrait, 'private func windowBar(')
-    assert all('IPadExtendedDisplayButton(client: client,' in bar for bar in [landscape, vertical])
+    assert 'IPadExtendedDisplayButton' not in screen + portrait
     assert 'MacDisplayChooser(client: client,' in landscape and 'desktopButton(width: layout.buttonWidth)' in vertical
-    assert 'IPadExtendedDisplayButton' not in block(portrait, 'private func phoneRow1(')
-    members = '\n'.join(block(button, marker).replace('private ', '') for marker in [
-        'private var candidate:', 'private var selected:', 'private func selectExtendedDisplay()'])
+    members = block(chooser, 'private func selectExtendedDisplay()').replace('private ', '')
     inputs['Button.swift'] = 'import Foundation\n@MainActor struct ButtonFixture { let client: Client\n' + members + '\n}'
     inputs['main.swift'] = (HERE/'main.swift').read_text()
     inputs['Client.swift'] = instrument_main_owned(inputs['Client.swift'])

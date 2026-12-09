@@ -433,7 +433,7 @@ struct PortraitStreamScreen: View {
     /// Keyboard button (it is in the key row). `width`: the bar's row.
     private func windowBar(width: CGFloat) -> some View {
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
-        let layout = IPadToolbarLayout(width: width, baseButtons: isPad ? 4 : 3, buttonWidth: metrics.buttonWidth,
+        let layout = IPadToolbarLayout(width: width, baseButtons: 3, buttonWidth: metrics.buttonWidth,
                                       gap: 12, thumbWidth: metrics.thumbWidth,
                                       isPad: isPad, hasMenus: client.menus.hasMenus)
         return HStack(spacing: 12) {
@@ -462,12 +462,6 @@ struct PortraitStreamScreen: View {
                 .accessibilityIdentifier("openCanvasBridge")
             }
 
-
-            if isPad {
-                IPadExtendedDisplayButton(client: client, width: layout.buttonWidth, height: metrics.buttonHeight,
-                                          spacing: metrics.buttonSpacing, iconSize: metrics.buttonIcon,
-                                          radius: metrics.buttonRadius)
-            }
 
             desktopButton(width: layout.buttonWidth)
 

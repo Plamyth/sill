@@ -1516,6 +1516,8 @@ final class StreamClient: ObservableObject {
         return true
     }
 
+    var appDrawerMacID: String? { authenticatedDisplayMacID() }
+
     private func authenticatedDisplayMacID() -> String? {
         guard connected, let session, let macID = session.macID,
               let saved = SavedMacs.automaticTarget(savedMacs, preferredID: macID),
