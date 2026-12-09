@@ -25,7 +25,7 @@ enum TourTopic: String, CaseIterable, Comparable {
 /// their side, phones and iPads held sideways); the laptop layout's halves held upright (the Duo's
 /// inner display, an iPad, an iPad window narrower than 600 pt), the window bar and the keys under
 /// the picture's half; and a phone held upright (`PhonePortraitLayout`: the picture in a 16:10 pane
-/// at the top, then row 1 with Apps, Aa, Keyboard, Desktop and Settings, the thumbnails, six keys
+/// at the top, then row 1 with Apps, Keyboard, Desktop and Settings, the thumbnails, six keys
 /// and the trackpad; the Duo's outer display upright too). A phone with Larger Picture in effect (the
 /// switch on while a window streams: no thumbnails, a taller picture) is still `.phone` to the rule,
 /// so switching it, or a switch between the Desktop and a window that brings it or takes it away, is
@@ -81,7 +81,7 @@ struct TourMoment: Equatable {
     var lastActivityAt: Double?
     /// Touches on the screen now.
     var touchesDown: Int
-    /// Something open (the Apps list, the Settings panel, a thumbnail's lights, the Aa ruler, the
+    /// Something open (the Apps list, the Settings panel, a thumbnail's lights, the
     /// software keyboard, the pairing overlay or a link's confirmation), or the app not active.
     var busy: Bool
     /// This session has had its decision in this layout.
@@ -231,14 +231,14 @@ enum TourPolicy {
     /// row 2, under Settings); while it is not (no menus from the Mac, or no room), the rest are.
     /// `thumbnails`: false for a phone with Larger Picture in effect (a window streaming with the
     /// switch on: PhonePortraitLayout.largerPicture(switchOn:streaming:)), whose thumbnails are
-    /// hidden: its bar card lights Apps, Menus, Aa and Keyboard in row 1. With the Desktop streaming
+    /// hidden: its bar card lights Apps, Menus and Keyboard in row 1. With the Desktop streaming
     /// the switch changes nothing, and the thumbnails show. The clipboard's and the sound's card
     /// lights the Settings button, where their switches are.
     static func targets(_ topic: TourTopic, _ layout: TourLayout, thumbnails: Bool = true) -> [TourTarget] {
         switch topic {
         case .touch: return [.stream]
-        case .bar where layout == .phone && !thumbnails: return [.apps, .menus, .textSize, .keyboard]
-        case .bar: return layout == .portrait ? [.strip, .menus, .textSize] : [.strip, .menus, .textSize, .keyboard]
+        case .bar where layout == .phone && !thumbnails: return [.apps, .menus, .keyboard]
+        case .bar: return layout == .portrait ? [.strip, .menus] : [.strip, .menus, .keyboard]
         case .sharing: return [.settings]
         case .settings: return [.settings]
         case .laptop: return [.keys, .trackpad]
@@ -569,12 +569,10 @@ enum TourPolicy {
     /// a row about what they lack is left out or worded for that.
     ///
     /// Tour version 2 (0.6; Noah, 2026-10-31: "Mark the new features with 'New:' and make the tutorial
-    /// run for anyone who launches this version for the first time. You don't need to explain the Aa
-    /// stuff, maybe add an explanation with Virtual Desktop's explanation"): the rows about what is new
+    /// run for anyone who launches this version for the first time"): the rows about what is new
     /// since the tour was written start with "New:" (`newPrefix`): what 0.6 adds, and what came after the
     /// tour of 0.5 without a card of its own (the Menus button, the three-finger gestures, Virtual
-    /// Display in either form), which that tour never explained. Aa is named only in the Virtual
-    /// Display row.
+    /// Display in either form), which that tour never explained.
     static func copy(_ t: TourTopic, _ layout: TourLayout, mac: String, device: String,
                      voiceOver: Bool, firstOfRun: Bool, keysOnItsSide: Bool = false, thumbnails: Bool = true,
                      features: TourFeatures) -> TourCopy {
@@ -620,16 +618,11 @@ enum TourPolicy {
             if features.menus {
                 rows.append(row("filemenu.and.selection", [strong("메뉴"), plain("를 누르면 \(mac)에서 사용 중인 앱의 메뉴 막대가 열립니다.")], new: true))
             }
-            // Virtual Display, on by default in Sill for Mac since PR #236 (HostConfig.app), with Aa in it:
-            // the only row that names Aa. Aa sizes a window, never the Desktop (dimmed over it:
-            // TextScale.selectable), and on the virtual display a window is the panel ÷ Aa's scale.
-            // On, it says so; off, where the switch is. Both forms are New: the tour never told of it.
-            let aa = voiceOver ? [plain(" "), strong("텍스트 크기"), plain("에서 위아래로 쓸어넘기면 텍스트 크기를 조절합니다.")]
-                               : [plain(" "), strong("Aa"), plain("로 텍스트 크기를 조절합니다.")]
+            // The virtual display remains independent of the removed text-size control.
             if features.virtualDisplay {
-                rows.append(row("display", [strong("가상 디스플레이"), plain("가 켜져 있습니다. 선택한 창은 \(mac)의 별도 디스플레이에서 스트리밍되어 다른 창에 가려져도 계속 갱신됩니다.")] + aa, new: true))
+                rows.append(row("display", [strong("가상 디스플레이"), plain("가 켜져 있습니다. 선택한 창은 \(mac)의 별도 디스플레이에서 스트리밍되어 다른 창에 가려져도 계속 갱신됩니다.")], new: true))
             } else {
-                rows.append(row("display", [strong("가상 디스플레이"), plain("를 설정에서 켜면 선택한 창을 \(mac)의 별도 디스플레이에서 스트리밍합니다. 다른 창에 가려져도 계속 갱신됩니다.")] + aa, new: true))
+                rows.append(row("display", [strong("가상 디스플레이"), plain("를 설정에서 켜면 선택한 창을 \(mac)의 별도 디스플레이에서 스트리밍합니다. 다른 창에 가려져도 계속 갱신됩니다.")], new: true))
             }
             // The Keyboard button is the bar's sideways and a phone's upright; the halves' keyboard
             // is a cap, which the laptop card names. A hardware keyboard's keys go to the Mac without
@@ -642,10 +635,10 @@ enum TourPolicy {
             switch layout {
             case .landscape: hint = "상단 도구 막대의 앱 버튼 다음에 있습니다."
             case .portrait: hint = "화면 아래 도구 막대의 앱 버튼 다음에 있습니다."
-            case .phone where !thumbnails: hint = features.menus ? "화면 아래 버튼 줄에 앱, 메뉴, Aa, 키보드가 있습니다."
-                                                                 : "화면 아래 버튼 줄에 앱, Aa, 키보드가 있습니다."
-            case .phone: hint = features.menus ? "화면 아래 첫째 줄에 Aa와 키보드, 둘째 줄에 창과 메뉴가 있습니다."
-                                               : "화면 아래 첫째 줄에 Aa와 키보드, 둘째 줄에 창이 있습니다."
+            case .phone where !thumbnails: hint = features.menus ? "화면 아래 버튼 줄에 앱, 메뉴, 키보드가 있습니다."
+                                                                 : "화면 아래 버튼 줄에 앱, 키보드가 있습니다."
+            case .phone: hint = features.menus ? "화면 아래 첫째 줄에 키보드, 둘째 줄에 창과 메뉴가 있습니다."
+                                               : "화면 아래 첫째 줄에 키보드, 둘째 줄에 창이 있습니다."
             }
             let title = features.menus ? "창과 메뉴" : "창"
             return TourCopy(title: title, subtitle: nil, rows: rows, hint: hint)

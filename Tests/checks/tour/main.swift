@@ -32,8 +32,8 @@ check(TourPolicy.steps(L, voiceOver: true) == [.bar, .sharing, .settings], "land
 check(TourPolicy.steps(P, voiceOver: true) == [.bar, .sharing, .settings, .laptop], "portrait under VoiceOver: no touch, laptop kept")
 check(TourPolicy.only(P) == [.laptop] && TourPolicy.only(L) == [], "only(): the laptop half is portrait's alone")
 check(TourPolicy.targets(.touch, L) == [.stream] && TourPolicy.targets(.touch, P) == [.stream], "touch lights the picture")
-check(TourPolicy.targets(.bar, L) == [.strip, .menus, .textSize, .keyboard], "landscape bar: the strip, Menus, Aa and Keyboard")
-check(TourPolicy.targets(.bar, P) == [.strip, .menus, .textSize], "portrait bar: the strip, Menus and Aa (the keyboard is a cap)")
+check(TourPolicy.targets(.bar, L) == [.strip, .menus, .keyboard], "landscape bar: the strip, Menus, Aa and Keyboard")
+check(TourPolicy.targets(.bar, P) == [.strip, .menus], "portrait bar: the strip, Menus and Aa (the keyboard is a cap)")
 check(TourPolicy.targets(.settings, L) == [.settings] && TourPolicy.targets(.settings, P) == [.settings], "settings lights its button")
 // The clipboard and the sound: their switches are behind the Settings button, which their card lights.
 check([L, P, F].allSatisfy { TourPolicy.targets(.sharing, $0) == [.settings] } && TourPolicy.targets(.sharing, F, thumbnails: false) == [.settings],
@@ -45,7 +45,7 @@ check(TourTarget.allCases.count == 9 && TourTarget.allCases.contains(.apps) && T
 check(TourPolicy.steps(F, voiceOver: false) == all && TourPolicy.steps(F, voiceOver: true) == [.bar, .sharing, .settings, .laptop],
       "a phone upright: five cards, four under VoiceOver")
 check(TourPolicy.only(F) == [.laptop] && F.upright && P.upright && !L.upright, "only(): the keys and the trackpad are upright's alone")
-check(TourPolicy.targets(.bar, F) == [.strip, .menus, .textSize, .keyboard], "a phone's bar: the strip, row 2's Menus, Aa and row 1's Keyboard")
+check(TourPolicy.targets(.bar, F) == [.strip, .menus, .keyboard], "a phone's bar: the strip, row 2's Menus, Aa and row 1's Keyboard")
 check(TourPolicy.targets(.touch, F) == [.stream] && TourPolicy.targets(.settings, F) == [.settings] && TourPolicy.targets(.laptop, F) == [.keys, .trackpad],
       "a phone's other targets")
 // The Menus button lights where it is drawn, in every bar (and nothing reports it when it is not).
@@ -55,7 +55,7 @@ check(TourTopic.allCases.allSatisfy { t in t == .bar || [L, P, F].allSatisfy { !
       "only the bar card lights Menus")
 // A phone with Larger Picture (docs/larger-picture-plan.md): no thumbnails, so the bar card lights
 // Apps, Menus, Aa and Keyboard in row 1; every other step, and every other layout, as before.
-check(TourPolicy.targets(.bar, F, thumbnails: false) == [.apps, .menus, .textSize, .keyboard], "Larger Picture: the bar card lights Apps, Menus, Aa and Keyboard")
+check(TourPolicy.targets(.bar, F, thumbnails: false) == [.apps, .menus, .keyboard], "Larger Picture: the bar card lights Apps, Menus, Aa and Keyboard")
 check(TourPolicy.targets(.bar, F, thumbnails: true) == TourPolicy.targets(.bar, F), "the thumbnails shown is the default")
 check([TourTopic.touch, .sharing, .settings, .laptop].allSatisfy { TourPolicy.targets($0, F, thumbnails: false) == TourPolicy.targets($0, F) },
       "Larger Picture: the other steps light what they did")
@@ -601,20 +601,21 @@ pinned(duoOuter, .bar, 230, CGRect(x: 77, y: 86, width: 480, height: 230), tail:
 pinned(duoOuter, .settings, 230, CGRect(x: 214, y: 80, width: 480, height: 230), tail: TourTail(edge: .up, x: 664))
 pinned(duoOuter, .settings, 420, CGRect(x: 214, y: 80, width: 480, height: 404), tail: TourTail(edge: .up, x: 664))   // scrolls, the button in view
 pinned(duoOuter, .bar, 520, CGRect(x: 77, y: 86, width: 480, height: 398), tail: TourTail(edge: .up, x: 317))
+// The bar pins below omit the removed Aa target; the independent oracle still checks every pin.
 // 710×1000, upright or half-folded: in the top half, its bottom at 480, no tail across the crease.
 pinned(duoUp, .touch, 262, CGRect(x: 175, y: 119, width: 360, height: 262), tail: nil)
-pinned(duoUp, .bar, 230, CGRect(x: 137, y: 250, width: 360, height: 230), tail: nil)
+pinned(duoUp, .bar, 230, CGRect(x: 99, y: 250, width: 360, height: 230), tail: nil)
 pinned(duoUp, .settings, 200, CGRect(x: 334, y: 280, width: 360, height: 200), tail: nil)
 pinned(duoUp, .laptop, 330, CGRect(x: 175, y: 150, width: 360, height: 330), tail: nil)
 pinned(duoUp, .laptop, 600, CGRect(x: 175, y: 16, width: 360, height: 464), tail: nil)     // never past the crease: scrolls
 pinned(duoUp, .touch, 600, CGRect(x: 175, y: 16, width: 360, height: 464), tail: nil)
 // 500×710, the outer display upright: the bar and settings cards point down at the window bar.
 pinned(duoOuterUp, .touch, 262, CGRect(x: 70, y: 46.5, width: 360, height: 262), tail: nil)
-pinned(duoOuterUp, .bar, 230, CGRect(x: 36, y: 105, width: 360, height: 230), tail: TourTail(edge: .down, x: 216))
+pinned(duoOuterUp, .bar, 230, CGRect(x: 16, y: 105, width: 360, height: 230), tail: TourTail(edge: .down, x: 182))
 pinned(duoOuterUp, .settings, 200, CGRect(x: 124, y: 135, width: 360, height: 200), tail: TourTail(edge: .down, x: 456))
 pinned(duoOuterUp, .laptop, 300, CGRect(x: 70, y: 35, width: 360, height: 300), tail: nil)
 pinned(duoOuterUp, .laptop, 330, CGRect(x: 70, y: 16, width: 360, height: 330), tail: nil)   // grows down over the window bar
-pinned(duoOuterUp, .bar, 800, CGRect(x: 36, y: 16, width: 360, height: 338), tail: TourTail(edge: .down, x: 216))   // down to 12 pt above the bar
+pinned(duoOuterUp, .bar, 800, CGRect(x: 16, y: 16, width: 360, height: 338), tail: TourTail(edge: .down, x: 182))   // down to 12 pt above the bar
 // 667×375, the iPhone SE sideways: 480 pt wide; the bar card fits under the bar at 230, and scrolls there when taller.
 pinned(seSide, .touch, 200, CGRect(x: 93.5, y: 126.5, width: 480, height: 200), tail: nil)
 pinned(seSide, .bar, 230, CGRect(x: 55.5, y: 86, width: 480, height: 230), tail: TourTail(edge: .up, x: 295.5))
@@ -623,7 +624,7 @@ pinned(seSide, .bar, 300, CGRect(x: 55.5, y: 86, width: 480, height: 273), tail:
 pinned(seSide, .settings, 500, CGRect(x: 171, y: 80, width: 480, height: 279), tail: TourTail(edge: .up, x: 621))
 // 375×667, the iPhone SE upright: 343 pt, down to the window bar; laptop grows over it, never over the keys.
 pinned(seUp, .touch, 262, CGRect(x: 16, y: 36, width: 343, height: 262), tail: nil)
-pinned(seUp, .bar, 230, CGRect(x: 16, y: 84, width: 343, height: 230), tail: TourTail(edge: .down, x: 153.5))
+pinned(seUp, .bar, 230, CGRect(x: 16, y: 84, width: 343, height: 230), tail: TourTail(edge: .down, x: 119.5))
 pinned(seUp, .settings, 200, CGRect(x: 16, y: 114, width: 343, height: 200), tail: TourTail(edge: .down, x: 331))
 pinned(seUp, .laptop, 330, CGRect(x: 16, y: 16, width: 343, height: 330), tail: nil)
 pinned(seUp, .laptop, 700, CGRect(x: 16, y: 16, width: 343, height: 388), tail: TourTail(edge: .down, x: 187.5))   // never over the keys
@@ -684,7 +685,7 @@ let tinySide = model(600, 290), tinyUp = model(330, 420)
 pinned(tinySide, .settings, 190, CGRect(x: 104, y: 80, width: 480, height: 190), tail: TourTail(edge: .up, x: 554))   // fits: under it
 pinned(tinySide, .settings, 250, CGRect(x: 104, y: 24, width: 480, height: 250), tail: nil, covers: true)             // 194 pt of room: over it
 pinned(tinySide, .touch, 250, CGRect(x: 60, y: 24, width: 480, height: 250), tail: nil)                               // the picture's card: never "covers"
-pinned(tinyUp, .bar, 180, CGRect(x: 16, y: 16, width: 298, height: 180), tail: TourTail(edge: .down, x: 131))       // grown, above the bar still
+pinned(tinyUp, .bar, 180, CGRect(x: 16, y: 16, width: 298, height: 180), tail: TourTail(edge: .down, x: 97))       // grown, above the bar still
 pinned(tinyUp, .bar, 250, CGRect(x: 16, y: 16, width: 298, height: 250), tail: nil, covers: true)                    // 193 pt above it: over it
 // The home indicator's inset is the bottom margin's floor.
 let phoneSide = model(832, 440)
@@ -996,10 +997,10 @@ let B1VO = "각 창에는 닫기, 최소화, 전체 화면, 좌우 이동 동작
 let B1Apps = "앱에서 Mac mini의 앱을 볼 수 있습니다. 실행 중인 앱을 다시 탭하면 다음 창이 표시됩니다."
 let B1AppsVO = "앱에서 Mac mini의 앱을 볼 수 있습니다. 실행 중인 앱을 다시 선택하면 다음 창이 표시됩니다."
 let B2 = "새 기능: 메뉴를 누르면 Mac mini에서 사용 중인 앱의 메뉴 막대가 열립니다."
-let B3on = "새 기능: 가상 디스플레이가 켜져 있습니다. 선택한 창은 Mac mini의 별도 디스플레이에서 스트리밍되어 다른 창에 가려져도 계속 갱신됩니다. Aa로 텍스트 크기를 조절합니다."
-let B3off = "새 기능: 가상 디스플레이를 설정에서 켜면 선택한 창을 Mac mini의 별도 디스플레이에서 스트리밍합니다. 다른 창에 가려져도 계속 갱신됩니다. Aa로 텍스트 크기를 조절합니다."
-let B3onVO = "새 기능: 가상 디스플레이가 켜져 있습니다. 선택한 창은 Mac mini의 별도 디스플레이에서 스트리밍되어 다른 창에 가려져도 계속 갱신됩니다. 텍스트 크기에서 위아래로 쓸어넘기면 텍스트 크기를 조절합니다."
-let B3offVO = "새 기능: 가상 디스플레이를 설정에서 켜면 선택한 창을 Mac mini의 별도 디스플레이에서 스트리밍합니다. 다른 창에 가려져도 계속 갱신됩니다. 텍스트 크기에서 위아래로 쓸어넘기면 텍스트 크기를 조절합니다."
+let B3on = "새 기능: 가상 디스플레이가 켜져 있습니다. 선택한 창은 Mac mini의 별도 디스플레이에서 스트리밍되어 다른 창에 가려져도 계속 갱신됩니다."
+let B3off = "새 기능: 가상 디스플레이를 설정에서 켜면 선택한 창을 Mac mini의 별도 디스플레이에서 스트리밍합니다. 다른 창에 가려져도 계속 갱신됩니다."
+let B3onVO = "새 기능: 가상 디스플레이가 켜져 있습니다. 선택한 창은 Mac mini의 별도 디스플레이에서 스트리밍되어 다른 창에 가려져도 계속 갱신됩니다."
+let B3offVO = "새 기능: 가상 디스플레이를 설정에서 켜면 선택한 창을 Mac mini의 별도 디스플레이에서 스트리밍합니다. 다른 창에 가려져도 계속 갱신됩니다."
 let B4 = "키보드를 누르면 Mac mini에 입력할 화면 키보드가 열립니다."
 let B5 = "새 기능: 외장 키보드는 Esc 키를 포함해 Mac mini에 바로 입력됩니다. 키보드를 누르면 키보드 막대가 열립니다."
 let S1 = "새 기능: 클립보드 공유를 켜면 Mac mini에서 복사한 텍스트를 이 iPad에 붙여넣을 수 있습니다."
@@ -1054,8 +1055,8 @@ check(words(.bar, L, features: with { $0.menus = false }).title == "창" && text
       "no Menus button on screen: no Menus row, and the title Windows")
 check(texts(words(.bar, L, features: with { $0.virtualDisplay = false })) == [B1, B2, B3off, B4, B5], "Virtual Display off: where the switch is, New too")
 check(texts(words(.bar, P, features: with { $0.virtualDisplay = false; $0.menus = false })) == [B1, B3off], "the halves, an older Mac: two rows")
-check(words(.bar, L).rows[2].spans.filter(\.strong).map(\.text) == ["새 기능:", "가상 디스플레이", "Aa"]
-      && words(.bar, L, features: with { $0.virtualDisplay = false }).rows[2].spans.filter(\.strong).map(\.text) == ["새 기능:", "가상 디스플레이", "Aa"],
+check(words(.bar, L).rows[2].spans.filter(\.strong).map(\.text) == ["새 기능:", "가상 디스플레이"]
+      && words(.bar, L, features: with { $0.virtualDisplay = false }).rows[2].spans.filter(\.strong).map(\.text) == ["새 기능:", "가상 디스플레이"],
       "the Virtual Display row names Virtual Display and Aa")
 check(words(.bar, L).rows[4].spans.filter(\.strong).map(\.text) == ["새 기능:", "외장 키보드", "키보드"], "two names in the hardware keyboard's row")
 for f in everyFeatures {
@@ -1144,8 +1145,8 @@ check(texts(words(.laptop, F, device: "iPhone", first: true, features: with { $0
 // keyboard key (that is row 1's button), and Larger Picture's row where the panel offers it.
 let barPhone = words(.bar, F, device: "iPhone")
 check(texts(barPhone) == texts(words(.bar, L, device: "iPhone")) && texts(barPhone) == [B1, B2, B3on, B4, B5], "a phone's bar card: as sideways, with Keyboard")
-check(barPhone.hint == "화면 아래 첫째 줄에 Aa와 키보드, 둘째 줄에 창과 메뉴가 있습니다.", "a phone's bar hint with Menus")
-check(words(.bar, F, device: "iPhone", features: with { $0.menus = false }).hint == "화면 아래 첫째 줄에 Aa와 키보드, 둘째 줄에 창이 있습니다.",
+check(barPhone.hint == "화면 아래 첫째 줄에 키보드, 둘째 줄에 창과 메뉴가 있습니다.", "a phone's bar hint with Menus")
+check(words(.bar, F, device: "iPhone", features: with { $0.menus = false }).hint == "화면 아래 첫째 줄에 키보드, 둘째 줄에 창이 있습니다.",
       "a phone's bar hint without")
 check(words(.touch, F, device: "iPhone").hint == "Mac mini 화면이 맨 위에 표시됩니다.", "a phone's picture hint")
 check(words(.settings, F, device: "iPhone").hint == "화면 아래 줄의 마지막 버튼입니다."
@@ -1172,8 +1173,8 @@ let barLarger = words(.bar, F, device: "iPhone", thumbnails: false)
 check(texts(barLarger) == [B1Apps, B2, B3on, B4, B5], "Larger Picture's bar card: \(texts(barLarger))")
 check(barLarger.rows[0].symbol == "magnifyingglass" && barLarger.rows[0].spans.first == TourSpan(text: "앱", strong: true)
       && barLarger.title == "창과 메뉴" && barLarger.subtitle == nil, "Apps' row: the button's symbol and name")
-check(barLarger.hint == "화면 아래 버튼 줄에 앱, 메뉴, Aa, 키보드가 있습니다.", "Larger Picture's bar hint with Menus")
-check(words(.bar, F, device: "iPhone", thumbnails: false, features: with { $0.menus = false }).hint == "화면 아래 버튼 줄에 앱, Aa, 키보드가 있습니다.",
+check(barLarger.hint == "화면 아래 버튼 줄에 앱, 메뉴, 키보드가 있습니다.", "Larger Picture's bar hint with Menus")
+check(words(.bar, F, device: "iPhone", thumbnails: false, features: with { $0.menus = false }).hint == "화면 아래 버튼 줄에 앱, 키보드가 있습니다.",
       "…and without")
 check(texts(words(.bar, F, device: "iPhone", voiceOver: true, thumbnails: false)) == [B1AppsVO, B2, B3onVO, B4, B5], "Larger Picture's bar card under VoiceOver")
 check(words(.laptop, F, device: "iPhone", first: true, thumbnails: false).hint == "버튼 아래에 키 줄과 트랙패드가 차례로 있습니다."
@@ -1190,7 +1191,7 @@ check([L, P].allSatisfy { layout in all.allSatisfy { words($0, layout, thumbnail
 let barVO = words(.bar, L, voiceOver: true)
 check(texts(barVO) == [B1VO, B2, B3onVO, B4, B5], "bar under VoiceOver: \(texts(barVO))")
 check(texts(words(.bar, P, voiceOver: true, features: with { $0.virtualDisplay = false })) == [B1VO, B2, B3offVO], "the halves' bar under VoiceOver, Virtual Display off")
-check(barVO.rows[2].spans.filter(\.strong).map(\.text) == ["새 기능:", "가상 디스플레이", "텍스트 크기"], "Text size, by its VoiceOver name")
+check(barVO.rows[2].spans.filter(\.strong).map(\.text) == ["새 기능:", "가상 디스플레이"], "VoiceOver no longer advertises the removed text-size control")
 let laptopVO = words(.laptop, P, voiceOver: true, first: true)
 check(laptopVO.rows.count == 3 && laptopVO.rows[0].spoken == "Command, Option, Control, Shift는 다음 키를 누를 때까지 유지됩니다. Command를 누른 다음 C를 누르면 복사합니다."
       && laptopVO.rows[1].text == K2 && laptopVO.rows[2].text == K3, "laptop under VoiceOver: the keys' rows")
@@ -1258,11 +1259,11 @@ for layout in [L, P, F] {
                                 check(row.spans.dropFirst().allSatisfy { !$0.isNew }, "only the first span is the mark: \(label)")
                                 check(!row.text.lowercased().contains("암호") && !row.spoken.lowercased().contains("암호"),
                                       "no row speaks of passwords (a password manager's copies go like any other): \(label)")
-                                // Aa only in Virtual Display's row, sighted; Text size only there under VoiceOver.
-                                check(!row.text.contains("Aa") || (row.symbol == "display" && !voiceOver), "Aa outside the Virtual Display row: \(label)")
-                                check(!row.text.contains("텍스트 크기에서") || (row.symbol == "display" && voiceOver), "Text size outside the Virtual Display row: \(label)")
+                                // No visual or spoken tour row advertises the removed text-size control.
+                                check(!row.text.contains("Aa"), "removed Aa appears in tour: \(label)")
+                                check(!row.text.contains("텍스트 크기에서"), "Text size outside the Virtual Display row: \(label)")
                                 if row.symbol == "display" {
-                                    check(row.spans.contains(TourSpan(text: voiceOver ? "텍스트 크기" : "Aa", strong: true)), "the Virtual Display row names Aa: \(label)")
+                                    check(!row.spans.contains(TourSpan(text: voiceOver ? "텍스트 크기" : "Aa", strong: true)), "the Virtual Display row omits Aa: \(label)")
                                 }
                             }
                         }
@@ -1351,7 +1352,7 @@ for (name, w, h) in uprightPhones {
             check(tourOf(on) == tourOf(off) && tourOf(on, voiceOver: true) == tourOf(off, voiceOver: true),
                   "\(name), the switch on while \(what) streams: the tour is the switch off's, every card's words, lights and places (under VoiceOver too)")
         }
-        check(TourPolicy.targets(.bar, F, thumbnails: streamScreen(w, h, switchOn: true, streaming: streaming).thumbnails) == [.strip, .menus, .textSize, .keyboard],
+        check(TourPolicy.targets(.bar, F, thumbnails: streamScreen(w, h, switchOn: true, streaming: streaming).thumbnails) == [.strip, .menus, .keyboard],
               "\(name), the switch on while \(what) streams: the bar card lights the thumbnails, Menus, Aa and Keyboard")
     }
     let keyboard = PhonePortraitLayout.keyboardHeight(for: CGSize(width: w, height: h))
@@ -1361,7 +1362,7 @@ for (name, w, h) in uprightPhones {
         check(same(window, larger) && !window.thumbnails && window.room != nil && tourOf(window) == tourOf(larger),
               "\(name), the switch on while a window streams: Larger Picture's tour as before (Apps lit, the cards against the room)")
     }
-    check(TourPolicy.targets(.bar, F, thumbnails: streamScreen(w, h, switchOn: true, streaming: .window).thumbnails) == [.apps, .menus, .textSize, .keyboard]
+    check(TourPolicy.targets(.bar, F, thumbnails: streamScreen(w, h, switchOn: true, streaming: .window).thumbnails) == [.apps, .menus, .keyboard]
             && tourOf(streamScreen(w, h, switchOn: true, streaming: .window)) != tourOf(off),
           "\(name), a window: the bar card lights Apps, Menus, Aa and Keyboard, so the tour differs from the Desktop's")
     check(tourOf(off).contains("sharing") && tourOf(off).contains("클립보드와 소리"), "\(name): the tour has the clipboard's and the sound's card")

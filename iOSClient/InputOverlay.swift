@@ -54,8 +54,6 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         recognizerInputs[id] = send
         return send
     }
-    /// Show the device's touch Dock. The Mac's auto-hide preference stays untouched.
-    var onDockSwipe: () -> Void = {}
     /// Who decides when this view holds the keyboard, told when it joins or leaves a window and when it
     /// becomes or resigns first responder (only the proxy's current view counts).
     weak var keyboardProxy: InputOverlayProxy?
@@ -120,8 +118,6 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     private var scrollGestureOpen = false
     private var fingerDragging = false
     private var fingerDragInput: (send: (InputEvent) -> Void, at: CGPoint)?
-    private enum EdgePan { case none, candidate, revealed }
-    private var edgePan: EdgePan = .none
     private var scrollSender: ((InputEvent) -> Void)?
     /// The scroll in progress has had a change since it began. A finger's pan that UIKit lets begin only as the
     /// finger lifts (full screen's swipe in held it while it judged a touch at the left edge with the controls
@@ -409,46 +405,6 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         if gesture.state == .began {
             zoomStroke.panBegan()
             fingerScroll = zoomStroke.scrollsMac
-            let translation = gesture.translation(in: self)
-            let location = gesture.location(in: self)
-            let start = CGPoint(x: location.x - translation.x, y: location.y - translation.y)
-            let rect = videoRect
-            edgePan = fingerScroll && gesture.numberOfTouches == 2 && !zoom.isZoomed && rect.contains(start)
-                && rect.maxY - start.y <= max(360, rect.height * 0.42) ? .candidate : .none
-        }
-        switch edgePan {
-        case .candidate:
-            let translation = gesture.translation(in: self)
-            if gesture.state == .changed, translation.y <= -100, abs(translation.x) <= 60 {
-                edgePan = .revealed
-                momentum.stop()
-                setOwnPointer(nil, .none)
-                onDockSwipe()
-                return
-            }
-            if gesture.state == .ended || gesture.state == .cancelled || gesture.state == .failed {
-                edgePan = .none
-                recognizerInputs.removeValue(forKey: ObjectIdentifier(gesture))
-                return
-            }
-            if translation.y < 20, abs(translation.x) <= 60 { return }
-            edgePan = .none
-            zoomStroke.panBegan()
-            fingerScroll = zoomStroke.scrollsMac
-            if fingerScroll {
-                scroll(.began, at: gesture.location(in: self), translation: .zero, velocity: .zero, from: .finger, using: send)
-            }
-        case .revealed:
-            if gesture.state == .ended || gesture.state == .cancelled || gesture.state == .failed {
-                edgePan = .none
-                recognizerInputs.removeValue(forKey: ObjectIdentifier(gesture))
-            }
-            return
-        case .none: break
-        }
-        if gesture.state == .began {
-            zoomStroke.panBegan()
-            fingerScroll = zoomStroke.scrollsMac
         } else if gesture.state == .ended, !fingerScroll, !scrollGestureOpen, EdgeRecognizers.releasedAtLift(in: window) {
             // UIKit let the pan go only at the lift (full screen's swipe in held it there,
             // EdgeRecognizers.releasedAtLift) and ended it without a begin: it begins here, so its end carries the
@@ -620,7 +576,6 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
             if state == .ended { startMomentum(velocity: velocity, at: p, using: send) }
             scrollSender = nil
         default:
-            edgePan = .none
             lastPanTranslation = .zero
         }
     }
@@ -1171,7 +1126,6 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         textSender = nil
         pencilTouching = false
         fingerScroll = false
-        edgePan = .none
     }
 
     // MARK: Who holds the keyboard (InputOverlayProxy, HardwareKeyboardPolicy)
@@ -2362,7 +2316,6 @@ final class KeyboardFrameMonitor: ObservableObject {
 struct InputOverlay: UIViewRepresentable {
     let videoSize: CGSize
     let send: (InputEvent) -> Void
-    var onDockSwipe: () -> Void = {}
     /// `StreamClient.setOwnPointer`; see `InputOverlayView.setOwnPointer`.
     let setOwnPointer: (CGPoint?, PointerPresence.Origin) -> Void
     let proxy: InputOverlayProxy
@@ -2393,7 +2346,6 @@ struct InputOverlay: UIViewRepresentable {
         uiView.videoSize = videoSize
         uiView.send = send
         uiView.captureInputSender = captureInputSender
-        uiView.onDockSwipe = onDockSwipe
         uiView.setOwnPointer = setOwnPointer
         uiView.latchedModifiers = latchedModifiers
         uiView.sendGesture = sendGesture

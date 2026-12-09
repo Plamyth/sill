@@ -3,6 +3,7 @@ import hashlib
 import atexit
 from pathlib import Path
 import plistlib
+import re
 import subprocess
 import shutil
 import sys
@@ -77,3 +78,21 @@ compiled = [objects[objects[ref]["fileRef"]]["path"] for ref in sources["files"]
 for name in ["IPadAppUpdate.swift", "IPadAppUpdateController.swift", "IPadAppUpdateView.swift"]:
     assert compiled.count(name) == 1
 print("PASS 실제 metadata 작성·검증 스크립트, 외부 customInfo 보존·불일치 거부, Release dirty 차단, Debug 미검증, 실제 xcodeproj 연결.")
+
+view = (root / "iOSClient/IPadAppUpdateView.swift").read_text()
+branch = re.search(r"if controller\.hasApprovalFeed \{(.*?)\n                    \} else \{(.*?)\n                    \}",
+                   view, re.S)
+assert branch, "피드 유무의 명시적인 View 분기가 필요함"
+feed, apple = branch.groups()
+assert "controller.checkAndInstall" in feed and ".disabled(!controller.canCheck)" in feed
+assert "controller.message" in feed and "controller.checkAndInstall" not in apple
+assert 'Button("TestFlight에서 업데이트 확인"' in apple and ".disabled(isOpeningTestFlight)" in apple
+assert "@State private var isOpeningTestFlight" in view and "@State private var testFlightMessage" in view
+handoff = view.split("private func openTestFlight() {", 1)[1].split("\n    private func", 1)[0]
+assert handoff.index("guard !isOpeningTestFlight") < handoff.index("isOpeningTestFlight = true") < handoff.index("openURL(")
+assert "openURL(IPadAppUpdatePolicy.officialTestFlightURL) { accepted in" in handoff
+assert "isOpeningTestFlight = false" in handoff and "testFlightMessage = accepted" in handoff
+assert "열기 요청을 전달했습니다" in handoff and "열지 못했습니다" in handoff
+assert "controller." not in handoff
+assert all(name not in view for name in ["URLSession", "UserDefaults", "FileManager"])
+print("PASS View 소스의 피드/Apple 분리, 고정 URL 상수 연결, 열기 중복 차단·접수/실패 피드백 배선. 실제 UI 열기는 미실행.")

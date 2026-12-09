@@ -1,6 +1,6 @@
 # CCR iPad 앱 내 공식 업데이트 계약
 
-Core 원담당이 수용한 최소 클라이언트 계약이다. 실제 승인 피드·공개 키·App Store Connect 레코드·배포 그룹·초대·가용 빌드는 아직 연결하지 않았다. 현재 기본 상태는 **배포채널 준비중**이다. 발행자·배포 서비스·키 생성·업로드는 이 변경에 포함하지 않는다. Android와 `/v1/update`는 변경하지 않는다.
+Core 원담당이 수용한 자체 승인 피드 계약과 Apple 공식 배포 경로를 분리한다. CCR Sill의 실제 내부 TestFlight 앱은 `6830811628`이며 2026-12-09에 0.5.1(91)이 기존 내부 그룹에 제공되고 사용자가 설치했다. 자체 승인 피드·공개 키는 아직 연결되지 않았다. 자체 피드가 없는 앱에서는 고정 Apple Universal Link `https://testflight.apple.com/v1/app/6830811628`로 TestFlight를 열어 사용 가능한 빌드의 확인·설치를 Apple에 맡긴다. 앱이 최신 버전이나 설치 완료를 추정하지 않는다. Android와 `/v1/update`, 기존 서명 피드의 인증·검증 계약은 변경하지 않는다.
 
 ## 앱에 고정하는 구성
 
@@ -98,3 +98,7 @@ iPad 타깃의 `Prepare iPad source identity` 단계가 `Scripts/ipad-source-ide
 `bash Tests/checks/ipad-app-update/run.sh <외장 검사 출력 경로>`가 실제 production 모델·컨트롤러·URLSession delegate를 컴파일해 실행하고 실제 metadata 스크립트를 검사한다. production 소스의 복제 구현은 쓰지 않는다. URL 열기, 저장소, 시간, 프로세스 ID는 컨트롤러의 주입 지점에서 검사한다. 서명 검사는 공개 RFC 8032 고정 seed의 synthetic fixture만 사용한다. `.example.test` 주소·64자리 synthetic Bearer·숫자 앱 ID는 격리 fixture다. URLProtocol이 모든 요청을 가로채며 실제 endpoint·token 파일·Keychain·계정에는 접근하지 않는다. `run.sh` 실행 권한을 유지한다.
 
 실제 iOS SDK 타입 검사와 기존 테스트 대상의 배치·취소 검사를 별도로 실행한다. 단위·계약 검사, SDK 컴파일, Xcode 빌드 계획, 전체 Archive, 코드 서명, export, 설치와 실물 UI 수용은 서로 다른 증거다. 이 작성자 작업에서는 실제 UI·기기·호스트·테스트 서비스·배포·업로드·외부 설치를 수행하지 않는다. 독립 검수·최종 통합·서명 후보·실물 검증은 부모 원담당의 후속 범위다.
+
+## 2026-12-09 공식 TestFlight 진입
+
+91번 실제 IPA에 두 피드 구성 키가 없어서 기존 확인 버튼이 비활성화됐다. 92번은 이 상태를 Apple 공식 TestFlight 버튼으로 분리한다. 열기 요청 중에는 중복 탭을 막고, URL 접수와 열기 실패를 구분해 한국어로 표시한다. 자체 승인 피드가 구성된 경우 기존 조회·서명·설치 전달 흐름을 유지한다. 공개 AASA에서 `/v1/*`가 Apple TestFlight 앱에 연결되는 것을 대조했다. AASA·URL 열기 접수·TestFlight 페이지 표시·새 빌드 설치·재접속은 별도 검증 단계다.

@@ -31,6 +31,7 @@ def fixture():
     body = '\n'.join(select(block(stream, m)) for m in markers)
     body += '\n' + '\n'.join(select(block(current, m)) for m in core)
     body += '\n' + select(block(current, '@Published private(set) var visionInputBinding =')).replace('@Published private(set) ', '')
+    body += '\n' + block(current, 'private var deviceInputHeld:')
     coalescer = stream[stream.index('    // Pointer-move coalescing,'):stream.index('    /// DEBUG: saved Macs seeded')]
     gestures = ''
     if 'private struct IPadGestureTarget' in current:
@@ -63,6 +64,14 @@ final class StreamClient {
     let queue = DispatchQueue(label: "ipad.epoch.fixture")
     var inputGeneration: String? = "A"
     var lastInputAt = 0.0
+    var lastPersonInputAt: Double?
+    var onCaretMayMove: (() -> Void)?
+    // Menu cancellation is exercised by menu-state/scope.py, outside this input-only fixture.
+    var menuRevocations = 0
+    func revokeMenuRequests() { menuRevocations += 1 }
+    var inputPaused = false
+    var shownOnlyInPictureInPicture = false
+    static let reverseScrollOn = false
     var appInForeground = true
     var active = StreamSource.desktop
     var windows: [WindowInfo] = []
@@ -151,7 +160,7 @@ guard peer.sent.isEmpty else { print("FAIL 현재 프레임 실제 표시 전 iO
     commands = [
         base + ['-parse-as-library', '-emit-module', '-emit-object', '-module-name', 'Network', str(out / 'Network.swift'), '-emit-module-path', str(out / 'Network.swiftmodule'), '-o', str(out / 'Network.o')],
         base + ['-parse-as-library', '-whole-module-optimization', '-emit-module', '-emit-object', '-module-name', 'StreamProtocol'] + [str(p) for p in sorted((ROOT / 'Sources/StreamProtocol').glob('*.swift'))] + ['-emit-module-path', str(out / 'StreamProtocol.swiftmodule'), '-o', str(out / 'StreamProtocol.o')],
-        base + ['-I', str(out), str(out / 'Client.swift'), str(out / 'Producer.swift'), str(ROOT / 'iOSClient/SessionLink.swift'), str(ROOT / 'iOSClient/KeyChords.swift'), str(ROOT / 'visionOSClient/VisionInputDebt.swift'), str(ROOT / 'visionOSClient/VisionPresentation.swift'), str(out / 'main.swift'), str(out / 'Network.o'), str(out / 'StreamProtocol.o'), '-o', str(out / 'check')],
+        base + ['-I', str(out), str(out / 'Client.swift'), str(out / 'Producer.swift'), str(Path(__file__).with_name('Standins.swift')), str(ROOT / 'iOSClient/TextComposition.swift'), str(ROOT / 'iOSClient/HardwareKeyboardPolicy.swift'), str(ROOT / 'iOSClient/StreamZoom.swift'), str(ROOT / 'iOSClient/SessionLink.swift'), str(ROOT / 'iOSClient/KeyChords.swift'), str(ROOT / 'visionOSClient/VisionInputDebt.swift'), str(ROOT / 'visionOSClient/VisionPresentation.swift'), str(out / 'main.swift'), str(out / 'Network.o'), str(out / 'StreamProtocol.o'), '-o', str(out / 'check')],
         [str(out / 'check')],
     ]
     if '--reuse-modules' in sys.argv:

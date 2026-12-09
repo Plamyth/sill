@@ -16,8 +16,8 @@ root = Path(__file__).resolve().parents[3]
 screen = (root / "iOSClient/StreamScreen.swift").read_text()
 portrait = (root / "iOSClient/PortraitStreamScreen.swift").read_text()
 menus = (root / "iOSClient/MacMenuButton.swift").read_text()
-assert "IPadToolbarLayout(width: width - 2 * bar.padding, baseButtons: isPad ? 6 : 5," in screen
-assert "IPadToolbarLayout(width: width, baseButtons: isPad ? 5 : 4," in portrait
+assert "IPadToolbarLayout(width: width - 2 * bar.padding, baseButtons: isPad ? 5 : 4," in screen
+assert "IPadToolbarLayout(width: width, baseButtons: isPad ? 4 : 3," in portrait
 assert "menusFit: layout.menusInline, workspaceInline: layout.workspaceInline" in screen
 assert "if workspaceInline {" in screen and "if layout.workspaceInline {" in portrait
 assert "if UIDevice.current.userInterfaceIdiom == .pad {" in block(screen, "private struct TopBar: View")
@@ -36,6 +36,33 @@ assert "openAppUpdate: openAppUpdate" in block(screen, "struct IPadWorkspaceMenu
 content = (root / "iOSClient/ContentView.swift").read_text()
 assert 'Button("iPad 앱 업데이트"' in content and "if !client.connected {" in content
 assert '.environment(\\.openIPadAppUpdate, { client.appUpdatePresented = true })' in content
+# Aa is absent from every rendered bar; the viewport's text-scale contract remains.
+assert "TextScaleControl(" not in screen + portrait
+assert ".tourTarget(.textSize)" not in screen + portrait
+assert "@State private var scaleOpen" not in screen and "@Binding var scaleOpen" not in portrait
+assert "scale: textScale," in block(screen, "private func sendViewport(")
+assert "textScale: $textScale, windowMenu: $windowMenu" in block(screen, "private func portrait(")
+assert "onDockSwipe" not in screen + portrait
+assert "dockOpen" not in screen + portrait
+assert screen.count("RemoteDock(client: client)") == 1
+inset = block(screen, ".safeAreaInset(edge: .bottom, spacing: 0)")
+assert "RemoteDock(client: client)" in inset and "InputOverlay(" not in inset
+assert ".padding(.vertical, 8)" in inset and ".padding(.horizontal, 18)" in inset
+assert "edges: chromeHidden ? [.top, .leading, .trailing] : []" in screen
+# Available-space and panel measurement occur inside the bottom inset, sharing video/input bounds.
+assert screen.index("availableSize = size") < screen.index(".safeAreaInset(edge: .bottom, spacing: 0)")
+for text, marker in [(screen, "private func liveContentArea("), (portrait, "private func livePicturePane(")]:
+    pane = block(text, marker)
+    assert "ZoomedStreamView(client: client, zoom: zoom)" in pane and pane.count("InputOverlay(") == 1
+    assert ".onGeometryChange(for: CGSize.self" in pane and "RemoteDock(" not in pane
+for text, marker in [(screen, "private func contentArea("), (portrait, "private func picturePane(")]:
+    assert "if preview {\n            Color.clear" in block(text, marker)
+inputs = (root / "iOSClient/InputOverlay.swift").read_text()
+assert "onDockSwipe" not in inputs and "edgePan" not in inputs
+assert "zoomStroke.panBegan()" in block(inputs, "@objc private func handlePan(")
+assert "scroll(gesture, .finger)" in block(inputs, "@objc private func handlePan(")
+assert "return proxy.view === self && proxy.remoteInputAllowed" in inputs
+assert "prefersPointerLocked" not in screen + portrait + inputs
 types = [block(screen, "struct IPadToolbarLayout {"), block(screen, "struct BarMetrics {")]
 types.append(block(portrait, "struct PortraitMetrics {").split("    static let phone = PortraitMetrics(")[0] + "}")
 types.append("struct MacMenuButton {" + block(menus, "static func fits(") + "}")
@@ -60,20 +87,20 @@ func checkToolbarBounds() {
     }
     let p = PortraitMetrics.compact
     for width: CGFloat in [320, 400, 500] {
-        verify(width: width, padding: p.padSide, base: 5, button: p.buttonWidth,
-               height: p.buttonHeight, gap: 12, thumb: p.thumbWidth, workspace: false, menus: false)
+        verify(width: width, padding: p.padSide, base: 4, button: p.buttonWidth,
+               height: p.buttonHeight, gap: 12, thumb: p.thumbWidth, workspace: false, menus: width == 500)
     }
     let l = BarMetrics.compact
-    verify(width: 500, padding: l.padding, base: 6, button: l.buttonWidth,
+    verify(width: 500, padding: l.padding, base: 5, button: l.buttonWidth,
            height: l.buttonHeight, gap: l.gap, thumb: l.thumbWidth, workspace: false, menus: false)
     let regularPortrait = PortraitMetrics.regular
-    verify(width: 710, padding: regularPortrait.padSide, base: 5, button: regularPortrait.buttonWidth,
-           height: regularPortrait.buttonHeight, gap: 12, thumb: regularPortrait.thumbWidth, workspace: true, menus: false)
+    verify(width: 710, padding: regularPortrait.padSide, base: 4, button: regularPortrait.buttonWidth,
+           height: regularPortrait.buttonHeight, gap: 12, thumb: regularPortrait.thumbWidth, workspace: true, menus: true)
     let regularLandscape = BarMetrics.regular
-    verify(width: 1024, padding: regularLandscape.padding, base: 6, button: regularLandscape.buttonWidth,
+    verify(width: 1024, padding: regularLandscape.padding, base: 5, button: regularLandscape.buttonWidth,
            height: regularLandscape.buttonHeight, gap: regularLandscape.gap, thumb: regularLandscape.thumbWidth,
            workspace: true, menus: true)
-    for base in [5, 6] {
+    for base in [4, 5] {
         let threshold = CGFloat(base + 2) * (l.buttonWidth + l.gap) + l.thumbWidth + 16
         for delta: CGFloat in [-1, 0, 1] {
             let layout = IPadToolbarLayout(width: threshold + delta, baseButtons: base,

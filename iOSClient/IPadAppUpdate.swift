@@ -3,12 +3,13 @@ import CryptoKit
 import CoreFoundation
 
 enum IPadAppUpdateError: Error, LocalizedError, Equatable {
-    case unconfigured, malformed, signature, identity, expired, rollback, unsafeURL
+    case unconfigured, configuration, malformed, signature, identity, expired, rollback, unsafeURL
     case unsupportedChannel, sourceMismatch, authentication, network, openFailed, handoffUnknown, storage, cancelled
 
     var errorDescription: String? {
         switch self {
         case .unconfigured: return "배포채널 준비중"
+        case .configuration: return "업데이트 배포 설정이 올바르지 않습니다. 업데이트 주소와 검증 키 구성을 확인하세요."
         case .malformed: return "업데이트 정보 형식이 올바르지 않습니다."
         case .signature: return "업데이트 정보의 서명을 확인하지 못했습니다."
         case .identity: return "이 CCR iPad 앱에 승인된 업데이트가 아닙니다."
@@ -92,6 +93,11 @@ struct IPadAppUpdateConfiguration {
               let key = bundle.object(forInfoDictionaryKey: "CCRUpdatePublicKey") as? String else { return nil }
         return try? .init(feed: feed, key: key)
     }
+
+    static func hasBundledApprovalFeed(_ bundle: Bundle) -> Bool {
+        bundle.object(forInfoDictionaryKey: "CCRUpdateFeedURL") != nil ||
+        bundle.object(forInfoDictionaryKey: "CCRUpdatePublicKey") != nil
+    }
 }
 
 enum IPadAppUpdatePolicy {
@@ -99,6 +105,7 @@ enum IPadAppUpdatePolicy {
     static let bundleID = "com.ambrion.sillcanvas.ipad"
     static let teamID = "ZPTXHJ866D"
     static let maximumEnvelopeBytes = 32_768
+    static let officialTestFlightURL = URL(string: "https://testflight.apple.com/v1/app/6830811628")!
 
     private struct Envelope: Decodable {
         let payload: String

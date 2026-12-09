@@ -120,8 +120,7 @@ struct PortraitMetrics {
         keyRowGap: PhonePortraitLayout.gap, splitKeys: false, phone: true)
 
     /// Row 1's symbols sit in a box this tall on the phone, so their labels share one line whatever
-    /// each symbol's height (the keyboard's is 15 pt, the gear's 21), as a tab bar's do; Aa's text
-    /// gets the same box (`TextScaleControl.iconBox`).
+    /// each symbol's height (the keyboard's is 15 pt, the gear's 21), as a tab bar's do.
     static let phoneIconBox: CGFloat = 24
 
     /// These metrics with the laptop pose's key row alone above the software keyboard (#215): its caps
@@ -142,7 +141,7 @@ struct PortraitMetrics {
 /// directly like in landscape; the lower half is the machine you drive it with (window bar, key
 /// row, trackpad), the way a folded laptop's bottom half carries them. A phone's (Noah, 2026-09-27)
 /// puts the picture in a fixed 16:10 pane at the top and gives the rest to the controls: row 1
-/// (Apps, Aa, Keyboard, Desktop, Settings), the thumbnails, six keys and a taller trackpad
+/// (Apps, Keyboard, Desktop, Settings), the thumbnails, six keys and a taller trackpad
 /// (`PhonePortraitLayout`). With Larger Picture (the Settings panel's This iPhone; issue #58) the
 /// phone's thumbnails go and the picture grows down to the software keyboard while a window
 /// streams; the Desktop keeps the usual arrangement (`largerKeyboard`; docs/larger-picture-plan.md).
@@ -152,10 +151,8 @@ struct PortraitStreamScreen: View {
     @ObservedObject var client: StreamClient
     var metrics: PortraitMetrics = .regular
     @Binding var drawerOpen: Bool
-    @Binding var dockOpen: Bool
     @Binding var keyboardShown: Bool
     @Binding var textScale: Double?
-    @Binding var scaleOpen: Bool
     @Binding var windowMenu: UInt32?
     @Binding var latched: KeyModifiers
     let overlay: InputOverlayProxy
@@ -434,27 +431,22 @@ struct PortraitStreamScreen: View {
     }
 
     /// The same Apps button and thumbnails as landscape, at the board's tighter size, with no
-    /// Keyboard button (it is in the key row) but with the Aa control, whose ruler opens centred on
-    /// it; the strip's end and the Desktop button fade while it is open. `width`: the bar's row.
+    /// Keyboard button (it is in the key row). `width`: the bar's row.
     private func windowBar(width: CGFloat) -> some View {
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
-        let layout = IPadToolbarLayout(width: width, baseButtons: isPad ? 5 : 4, buttonWidth: metrics.buttonWidth,
+        let layout = IPadToolbarLayout(width: width, baseButtons: isPad ? 4 : 3, buttonWidth: metrics.buttonWidth,
                                       gap: 12, thumbWidth: metrics.thumbWidth,
                                       isPad: isPad)
         return HStack(spacing: 12) {
             appsButton(width: layout.buttonWidth)
 
             windowStrip
-                .opacity(scaleOpen ? 0.2 : 1)      // the slider unfolds over the strip's end
-                .allowsHitTesting(!scaleOpen)
 
             // The Mac's menus, as in the landscape bar: only while the Mac sent some.
             if client.menus.hasMenus, layout.menusInline {
                 MacMenuButton(client: client, width: layout.buttonWidth, height: metrics.buttonHeight,
                               radius: metrics.buttonRadius, iconSize: metrics.buttonIcon, spacing: metrics.buttonSpacing,
                               onOpen: menusOpened, onClose: menusClosed)
-                    .opacity(scaleOpen ? 0 : 1)
-                    .allowsHitTesting(!scaleOpen)
                     .transition(.opacity)
             }
 
@@ -469,33 +461,19 @@ struct PortraitStreamScreen: View {
                     }
                 }
                 .accessibilityIdentifier("openCanvasBridge")
-                .opacity(scaleOpen ? 0 : 1)
-                .allowsHitTesting(!scaleOpen)
                 barButton(open: false, symbol: "globe", label: "테스트", width: layout.buttonWidth,
                           accessibilityLabel: "프로젝트 테스트 열기", action: openTestDestinations)
                     .accessibilityIdentifier("openTestDestinations")
-                    .opacity(scaleOpen ? 0 : 1)
-                    .allowsHitTesting(!scaleOpen)
             }
 
-            TextScaleControl(scale: $textScale, open: $scaleOpen,
-                             width: layout.buttonWidth, height: metrics.buttonHeight,
-                             radius: metrics.buttonRadius, pointsPerStep: 36,
-                             offered: client.textScaleOffersOff, available: client.textScaleSelectable,
-                             unavailableHint: client.textScaleUnavailableHint)
-                .tourTarget(.textSize)
 
             if isPad {
                 IPadExtendedDisplayButton(client: client, width: layout.buttonWidth, height: metrics.buttonHeight,
                                           spacing: metrics.buttonSpacing, iconSize: metrics.buttonIcon,
                                           radius: metrics.buttonRadius)
-                    .opacity(scaleOpen ? 0 : 1)
-                    .allowsHitTesting(!scaleOpen)
             }
 
             desktopButton(width: layout.buttonWidth)
-                .opacity(scaleOpen ? 0 : 1)
-                .allowsHitTesting(!scaleOpen)
 
             Group {
                 if UIDevice.current.userInterfaceIdiom == .pad {
@@ -510,11 +488,8 @@ struct PortraitStreamScreen: View {
                     settingsButton(width: layout.buttonWidth)
                 }
             }
-                .opacity(scaleOpen ? 0 : 1)
-                .allowsHitTesting(!scaleOpen)
         }
         .frame(height: metrics.barHeight)
-        .animation(.easeOut(duration: 0.16), value: scaleOpen)
         .animation(.easeOut(duration: 0.18), value: client.menus.hasMenus)
     }
 
@@ -615,34 +590,21 @@ struct PortraitStreamScreen: View {
         }
     }
 
-    /// Row 1: the landscape bar's five, in its order, widened to share the row with the key row's
-    /// whitespace between them (Noah). Aa's ruler unfolds over the row; the other four fade and take
-    /// no touch until it folds. `menus`: Larger Picture's row 1 while the Mac sent menus, the Menus
-    /// button after Apps, six to the row (`buttonsBesideMenus`), where the landscape bar has it.
+    /// Row 1 shares its width between the four remaining controls, plus Menus when offered.
     private func phoneRow1(_ layout: PhonePortraitLayout, menus: Bool) -> some View {
-        let width = (menus ? layout.buttonsBesideMenus : layout.buttons)[PhonePortraitLayout.Button.apps.rawValue].width
+        let count = menus ? 5 : 4
+        let width = (layout.row1.width - CGFloat(count - 1) * PhonePortraitLayout.gap) / CGFloat(count)
         return HStack(spacing: PhonePortraitLayout.gap) {
             appsButton(width: width)
-                .opacity(scaleOpen ? 0 : 1)
-                .allowsHitTesting(!scaleOpen)
                 .tourTarget(.apps)
 
             if menus {
-                MacMenuButton(client: client, width: layout.menus.width, height: layout.menus.height,
+                MacMenuButton(client: client, width: width, height: layout.menus.height,
                               radius: metrics.buttonRadius, iconSize: metrics.buttonIcon, spacing: metrics.buttonSpacing,
                               iconBox: PortraitMetrics.phoneIconBox, onOpen: menusOpened, onClose: menusClosed)
-                    .opacity(scaleOpen ? 0 : 1)
-                    .allowsHitTesting(!scaleOpen)
                     .transition(.opacity)
             }
 
-            TextScaleControl(scale: $textScale, open: $scaleOpen,
-                             width: width, height: layout.row1.height,
-                             radius: metrics.buttonRadius, pointsPerStep: menus ? layout.rulerStepBesideMenus : layout.rulerStep,
-                             iconBox: PortraitMetrics.phoneIconBox, iconSpacing: metrics.buttonSpacing,
-                             offered: client.textScaleOffersOff, available: client.textScaleSelectable,
-                             unavailableHint: client.textScaleUnavailableHint)
-                .tourTarget(.textSize)
 
             barButton(open: keyboardShown, symbol: "keyboard", label: "키보드", width: width,
                       accessibilityLabel: keyboardShown ? "키보드 숨기기" : "키보드 표시",
@@ -650,19 +612,12 @@ struct PortraitStreamScreen: View {
                           setSettings(false, false)
                           overlay.toggleKeyboard()
                       })
-                .opacity(scaleOpen ? 0 : 1)
-                .allowsHitTesting(!scaleOpen)
                 .tourTarget(.keyboard)
 
             desktopButton(width: width)
-                .opacity(scaleOpen ? 0 : 1)
-                .allowsHitTesting(!scaleOpen)
 
             settingsButton(width: width)
-                .opacity(scaleOpen ? 0 : 1)
-                .allowsHitTesting(!scaleOpen)
         }
-        .animation(.easeOut(duration: 0.16), value: scaleOpen)
         .animation(.easeOut(duration: 0.18), value: menus)
     }
 
@@ -712,7 +667,6 @@ struct PortraitStreamScreen: View {
             ZoomedStreamView(client: client, zoom: zoom)
             InputOverlay(videoSize: client.videoSize,
                          send: { client.sendInput($0) },
-                         onDockSwipe: { dockOpen = true },
                          setOwnPointer: { client.setOwnPointer($0, from: $1) },
                          proxy: overlay,
                          isKeyboardShown: $keyboardShown,
@@ -734,12 +688,6 @@ struct PortraitStreamScreen: View {
         .overlay(alignment: .top) { LinkLineView(text: linkLine, lines: linkLineLines) }
         // Full screen: the picture as one element for VoiceOver, Switch Control and Voice Control.
         .overlay { HiddenPictureElement(hidden: hidden, mac: client.macName.isEmpty ? "Mac" : client.macName, show: showChrome) }
-        .overlay(alignment: .bottom) {
-            if dockOpen {
-                RemoteDock(client: client, close: { dockOpen = false })
-                    .padding(10)
-            }
-        }
         .clipShape(streamShape)
         .overlay(streamShape.strokeBorder(Color.white.opacity(hidden ? 0 : 0.09), lineWidth: 1))
         .onGeometryChange(for: CGSize.self, of: { $0.size }, action: { if measured { onPanelSize($0) } })

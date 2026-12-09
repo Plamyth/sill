@@ -521,6 +521,7 @@ final class StreamClient: ObservableObject {
     private var choicesSent = 0
     @Published var active: StreamSource = .none {
         didSet {
+            if oldValue != active { revokeMenuRequests() }
             #if os(visionOS)
             if oldValue != active { revokeVisionTextDrafts() }
             #endif
@@ -879,6 +880,29 @@ final class StreamClient: ObservableObject {
     /// The next kind 25 or 27's token: strictly increasing for the life of the process, never reset,
     /// as the settings' are, so an answer can never be taken for one to an earlier connection's.
     private var menuToken = 1
+    private struct MenuTarget: Equatable {
+        let peer: NWConnection
+        let source: StreamSource
+        let binding: VisionInputBinding
+        let permit: UUID
+
+        var generation: String? {
+            if case .scoped(let generation) = binding { return generation }
+            return binding.epoch?.generation
+        }
+        var videoEpoch: UUID? { binding.epoch?.id }
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.peer === rhs.peer && lhs.source == rhs.source && lhs.binding == rhs.binding && lhs.permit == rhs.permit
+        }
+        func accepts(_ menu: MacMenu) -> Bool {
+            if binding.isModern { return menu.generation == generation && menu.videoEpoch == videoEpoch }
+            // 무epoch legacy 응답은 그 legacy binding 안에서만 호환한다.
+            return menu.videoEpoch == nil && (menu.generation == nil || menu.generation == generation)
+        }
+    }
+    private var menuTarget: MenuTarget?
+    private var menuSubmissions: [Int: SessionLink.Submission] = [:]
+    private var revokingMenuRequests = false
     /// The waiting fetches' timeout check (one at a time, for the oldest).
     private var menusExpiry: DispatchWorkItem?
     #if DEBUG
@@ -963,6 +987,7 @@ final class StreamClient: ObservableObject {
     /// Main thread.
     var inputPaused = false {
         didSet {
+            if !oldValue, inputPaused { revokeMenuRequests() }
             #if os(iOS)
             if oldValue != inputPaused { reconcileDesiredAudio() }
             #endif
@@ -1242,6 +1267,7 @@ final class StreamClient: ObservableObject {
     /// only home, once the network lists its Mac (`moveHomeIfListed`).
     private var moving: Move? {
         didSet {
+            if moving != nil { revokeMenuRequests() }
             #if os(visionOS)
             if moving != nil { revokeVisionTextDrafts() }
             #endif
@@ -2030,6 +2056,7 @@ final class StreamClient: ObservableObject {
         get { link.connection }
         set {
             if link.connection !== newValue {
+                revokeMenuRequests()
                 #if os(iOS)
                 cancelOwnerEnrollment()
                 invalidateIPadSentryReturn()
@@ -2102,7 +2129,7 @@ final class StreamClient: ObservableObject {
     private var visionWireSource: StreamSource?
     private var visionMediaPS: (epoch: UUID, ps: ParameterSets)?
     private var visionInputPermit: UUID? {
-        didSet { if oldValue != visionInputPermit { onInputAdmissionChanged?() } }
+        didSet { if oldValue != visionInputPermit { revokeMenuRequests(); onInputAdmissionChanged?() } }
     }
     #if os(visionOS)
     private var visionTextForeground = false
@@ -2184,6 +2211,7 @@ final class StreamClient: ObservableObject {
     #endif
     @Published private(set) var visionInputBinding = VisionInputBinding.awaitingCatalog {
         didSet {
+            if oldValue != visionInputBinding { revokeMenuRequests() }
             #if os(visionOS)
             if oldValue != visionInputBinding { revokeVisionTextDrafts() }
             #endif
@@ -2583,6 +2611,7 @@ final class StreamClient: ObservableObject {
         for name in [UIApplication.willResignActiveNotification, UIScene.willDeactivateNotification] {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
                 guard let self, ours(note) else { return }
+                self.revokeMenuRequests()
                 self.keyframeRecovery.leftForeground()
                 self.keyframeAskWork?.cancel(); self.keyframeAskWork = nil
             }
@@ -2629,6 +2658,7 @@ final class StreamClient: ObservableObject {
     /// the device's own pointer move held or let go (PictureInPicturePolicy). Main thread.
     func pictureInPictureChanged(from old: PictureInPicturePolicy.State, to new: PictureInPicturePolicy.State) {
         pictureInPictureState = new
+        if shownOnlyInPictureInPicture { revokeMenuRequests() }
         let frozen = PictureInPicturePolicy.frozen(new)
         let view = displayView
         view.setPictureInPictureActive(new.active)
@@ -2682,6 +2712,7 @@ final class StreamClient: ObservableObject {
         let running = PictureInPicturePolicy.running(appForeground: !appInBackground, pip: pictureInPictureState)
         guard running != appInForeground else { return }
         appInForeground = running
+        if !running { revokeMenuRequests() }
         #if DEBUG
         if appInBackground, Self.pictureInPictureOn {
             print("pip: Sill " + (running ? "runs as in the foreground: Picture in Picture keeps it running" : "is in the background"))
@@ -6957,7 +6988,7 @@ final class StreamClient: ObservableObject {
             DispatchQueue.main.async {
                 // A replaced connection's answer must not settle, or describe, the next one's menus.
                 guard self.connection === from else { return }
-                self.receiveMenus(menu)
+                self.receiveMenus(menu, from: from)
             }
         default:
             break // client → host kinds, and anything a newer host invents
@@ -7349,6 +7380,13 @@ extension StreamClient {
     }
 
     private func fetchMenu(id: String, version: Int?, title: String, completion: @escaping (MacMenuState.Content) -> Void) {
+        let target = menuRequestTarget()
+        #if DEBUG
+        let mock = connection == nil && mockMenus != nil
+        #else
+        let mock = false
+        #endif
+        guard target != nil || mock else { completion(.message(MacMenuState.changedNote)); return }
         menuKey += 1
         let key = menuKey
         let token = menuToken
@@ -7360,7 +7398,10 @@ extension StreamClient {
             #if DEBUG
             menuAsked[key] = (title, id, now)
             #endif
-            send(.fetchMenu, payload: Wire.encode(request))
+            var request = request
+            request.generation = target?.generation
+            request.videoEpoch = target?.videoEpoch
+            if let target { sendMenuRequest(.fetchMenu, Wire.encode(request), token: token, target: target) }
             scheduleMenusExpiry()
             #if DEBUG
             if connection == nil { mockAnswer(request) }
@@ -7378,11 +7419,22 @@ extension StreamClient {
     /// An item chosen in a menu: a kind 25 with the version its row came in and the title shown, or
     /// a refusal told at once (the app not answering on the Mac). Main thread.
     func pressMenuItem(_ row: MacMenuState.Row) {
-        switch menus.press(row, token: menuToken) {
+        let token = menuToken
+        let target = menuRequestTarget()
+        #if DEBUG
+        let mock = connection == nil && mockMenus != nil
+        #else
+        let mock = false
+        #endif
+        guard target != nil || mock else { return }
+        switch menus.press(row, token: token) {
         case .send(let request)?:
             menuToken += 1
             onCaretMayMove?()
-            sendAfterInput(.pressMenuItem, Wire.encode(request))
+            var request = request
+            request.generation = target?.generation
+            request.videoEpoch = target?.videoEpoch
+            if let target { sendMenuRequest(.pressMenuItem, Wire.encode(request), token: token, target: target) }
             #if DEBUG
             print("menus: chose \(row.title) (\(request.id ?? ""))")
             if connection == nil { mockAnswer(request) }
@@ -7394,8 +7446,75 @@ extension StreamClient {
         }
     }
 
+    private func captureMenuTarget() -> MenuTarget? {
+        guard !revokingMenuRequests, !deviceInputHeld, appInForeground, sceneInFront, connected, moving == nil, active != .none,
+              visionInputBinding.isConfirmed, let peer = connection, let permit = visionInputPermit else { return nil }
+        if let epoch = visionInputBinding.epoch, epoch.source != active { return nil }
+        return MenuTarget(peer: peer, source: active, binding: visionInputBinding, permit: permit)
+    }
+
+    private func menuRequestTarget() -> MenuTarget? {
+        guard let target = captureMenuTarget() else { return nil }
+        if let previous = menuTarget, previous != target { revokeMenuRequests() }
+        guard captureMenuTarget() == target else { return nil }
+        menuTarget = target
+        return target
+    }
+
+    private func sendMenuRequest(_ kind: StreamMessageKind, _ payload: Data, token: Int, target: MenuTarget) {
+        guard captureMenuTarget() == target, menuTarget == target else { revokeMenuRequests(); return }
+        let submission = SessionLink.Submission { [weak self] outcome in
+            guard let self, self.menuSubmissions.removeValue(forKey: token) != nil else { return }
+            if outcome == .cancelled, self.menuTarget == target { self.revokeMenuRequests() }
+        }
+        menuSubmissions[token] = submission
+        let bytes = StreamMessage(kind: kind, timestamp: Date().timeIntervalSince1970,
+                                  isKeyframe: false, payload: payload).serialized()
+        let link = self.link
+        queue.async { [weak self] in
+            guard let self else { link.cancel(submission); return }
+            self.flushPendingMove()
+            _ = link.send(bytes, onlyOn: target.peer, permit: target.permit, submission: submission)
+        }
+    }
+
+    private func revokeMenuRequests() {
+        guard !revokingMenuRequests else { return }
+        revokingMenuRequests = true
+        menuTarget = nil
+        let pending = menuSubmissions.values
+        menuSubmissions = [:]
+        for submission in pending { link.cancel(submission) }
+        finishMenus(menus.connectionReplaced())
+        scheduleMenusExpiry()
+        revokingMenuRequests = false
+    }
+
     /// A kind 24 from the Mac, on this connection. Main thread.
-    private func receiveMenus(_ m: MacMenu) {
+    private func receiveMenus(_ m: MacMenu, from origin: NWConnection? = nil) {
+        if let origin {
+            guard connection === origin else { return }
+            if m.menus != nil {
+                // 상위 구독은 관측 전용이다. 없는 scope로 presentation 승인을 만들지 않는다.
+                if m.generation != nil || m.videoEpoch != nil {
+                    if let epoch = visionInputBinding.epoch {
+                        guard epoch.source == active, m.generation == epoch.generation, m.videoEpoch == epoch.id else { return }
+                    } else {
+                        guard visionInputBinding.isLegacy, m.videoEpoch == nil,
+                              m.generation == nil || visionInputBinding == .scoped(generation: m.generation!) else { return }
+                    }
+                }
+            } else {
+                guard let target = menuTarget, target.peer === origin,
+                      captureMenuTarget() == target, target.accepts(m) else { return }
+            }
+        } else {
+            #if DEBUG
+            guard connection == nil, mockMenus != nil else { return }
+            #else
+            return
+            #endif
+        }
         let (done, topChanged, refusal) = menus.receive(m, now: ProcessInfo.processInfo.systemUptime)
         finishMenus(done)
         if topChanged {
@@ -7427,6 +7546,7 @@ extension StreamClient {
 
     /// Runs the completions `menus` settled, each once.
     private func finishMenus(_ done: [MacMenuState.Done]) {
+        let target = menuTarget
         for d in done {
             #if DEBUG
             if let asked = menuAsked.removeValue(forKey: d.key) {
@@ -7440,7 +7560,10 @@ extension StreamClient {
                 }
             }
             #endif
-            menuCompletions.removeValue(forKey: d.key)?(d.content)
+            let content: MacMenuState.Content
+            if let target, captureMenuTarget() != target { content = .message(MacMenuState.changedNote) }
+            else { content = d.content }
+            menuCompletions.removeValue(forKey: d.key)?(content)
         }
     }
 
@@ -7468,6 +7591,7 @@ extension StreamClient {
     /// The connection ended: every open menu says "Not connected.", and nothing of the Mac's menus is
     /// kept. From `tearDown`. Main thread.
     func resetMenus() {
+        revokeMenuRequests()
         finishMenus(menus.reset())
         // Every completion is the state's, so none is left; one that were would wait for ever.
         let left = menuCompletions
@@ -7484,6 +7608,7 @@ extension StreamClient {
     /// A move handed the session to its new connection (`finishMove`): what waits settles, and the
     /// new connection subscribes. Main thread.
     func menusMoved() {
+        revokeMenuRequests()
         finishMenus(menus.connectionReplaced())
         scheduleMenusExpiry()
         subscribeToMenus()

@@ -335,6 +335,7 @@ struct IPadAppUpdateChecks {
         await settle { defaultController.canCheck }
         check(defaultController.state == .failed(.authentication) && FeedFixture.requests == beforeDefault && opens == 0 && store.writes == 0,
               "iPad 기본 controller는 credential 미연결로 authentication, network·저장·설치 전달 0")
+        check(defaultController.hasApprovalFeed && defaultController.canCheck, "인증 실패는 Apple fallback 없이 기존 재시도 경로 유지")
         let controller = IPadAppUpdateController(configuration: configuration, readInstalled: { installed() },
                                                 loadPending: { store.data }, savePending: { store.save($0) },
                                                 fetch: { try await IPadAppUpdateFeed.fetch($0, authenticatedRequest: request, sessionConfiguration: settings) },
@@ -344,6 +345,7 @@ struct IPadAppUpdateChecks {
         await settle { controller.canCheck }
         check(controller.state == .unconfigured && controller.message.contains("준비중") && controller.message.contains("다시 시도") &&
               controller.canCheck && opens == 0 && store.writes == 0, "정확 503은 준비중·재시도, 성공·저장·설치 전달 없음")
+        check(controller.hasApprovalFeed, "설정된 피드의 503은 Apple 직접 열기 분기로 전환하지 않음")
         FeedFixture.status = 200
         controller.checkAndInstall { _ in opens += 1; return true }
         await settle { controller.canCheck }
@@ -354,7 +356,13 @@ struct IPadAppUpdateChecks {
             await settle { controller.canCheck }
             check(controller.state == .failed(status == 401 || status == 403 ? .authentication : .network) && opens == 0 && store.writes == 0,
                   "거짓 503·다른 HTTP·인증 오류는 최신이나 설치 상태로 승격하지 않음")
+            check(controller.hasApprovalFeed && controller.canCheck, "HTTP 오류에도 설정된 피드 분기 유지")
         }
+        FeedFixture.status = 200; FeedFixture.data = try envelope(signer: otherKey)
+        controller.checkAndInstall { _ in opens += 1; return true }
+        await settle { controller.canCheck }
+        check(controller.state == .failed(.signature) && controller.hasApprovalFeed && controller.canCheck && opens == 0 && store.writes == 0,
+              "서명 오류는 Apple fallback·저장·열기 없이 기존 오류 유지")
         FeedFixture.status = 200; FeedFixture.data = signed
         FeedFixture.failure = .timedOut
         controller.checkAndInstall { _ in opens += 1; return true }
@@ -396,6 +404,8 @@ struct IPadAppUpdateChecks {
         check(release.build == "62", "실제 CryptoKit Ed25519 서명 검증")
         try check(try IPadAppUpdatePolicy.installURL(release).absoluteString == fields()["installURL"] as! String, "App Store ID 결합")
         check(SillLinks.appStore == nil, "CCR에서 upstream App Store fallback 제거")
+        check(IPadAppUpdatePolicy.officialTestFlightURL.absoluteString == "https://testflight.apple.com/v1/app/6830811628",
+              "Apple 직접 열기는 고정 CCR TestFlight 앱 ID만 사용")
         check(IPadAppUpdateConfiguration.bundled() == nil, "미설정 Bundle 구성")
         refuses(.signature) { _ = try authenticate(envelope(signer: otherKey)) }
         var outer = try JSONSerialization.jsonObject(with: signed) as! [String: Any]
@@ -492,6 +502,10 @@ struct IPadAppUpdateChecks {
             var invalidInvite = testFlightFields; invalidInvite["installURL"] = url
             refuses(.unsafeURL) { _ = try authenticate(envelope(invalidInvite)) }
         }
+        var directAppleRoute = testFlightFields
+        directAppleRoute["appleAppID"] = "6830811628"
+        directAppleRoute["installURL"] = IPadAppUpdatePolicy.officialTestFlightURL.absoluteString
+        refuses(.unsafeURL) { _ = try authenticate(envelope(directAppleRoute)) }
         for build in ["1", "61"] {
             var upgradedFields = fields()
             upgradedFields["version"] = "0.6"; upgradedFields["build"] = build
@@ -516,9 +530,12 @@ struct IPadAppUpdateChecks {
                                     now: { now }, processID: process)
         }
         let unconfigured = controller(config: nil)
+        check(!unconfigured.hasApprovalFeed && !unconfigured.canCheck,
+              "미설정 controller는 기존 canCheck를 유지하고 View만 Apple 직접 열기 선택")
         unconfigured.checkAndInstall { _ in opens += 1; return true }
         check(unconfigured.state == .unconfigured && fetches == 0 && opens == 0 && store.writes == 0, "미설정 외부 작동 0")
         let model = controller()
+        check(model.hasApprovalFeed && model.canCheck, "피드 설정이 있으면 기존 승인 검사 경로 선택")
         model.checkAndInstall { url in
             opens += 1
             check(store.data != nil, "Apple 전달 전에 pending 저장")
@@ -659,6 +676,57 @@ struct IPadAppUpdateChecks {
         let bundle = Bundle(path: bundleRoot.path)!
         check(IPadAppUpdateInstalled.read(bundle).matches(release), "실제 Bundle Info.plist readback")
         check(IPadAppUpdateConfiguration.bundled(bundle)?.feedURL == configuration.feedURL, "실제 번들 구성 주입")
+        let validFeed = configuration.feedURL.absoluteString
+        let validKey = key.publicKey.rawRepresentation.base64EncodedString()
+        let configurationCases: [(String, [String: Any], Bool)] = [
+            ("absent", [:], false),
+            ("feed-only", ["CCRUpdateFeedURL": validFeed], false),
+            ("key-only", ["CCRUpdatePublicKey": validKey], false),
+            ("feed-type", ["CCRUpdateFeedURL": 123, "CCRUpdatePublicKey": validKey], false),
+            ("key-type", ["CCRUpdateFeedURL": validFeed, "CCRUpdatePublicKey": false], false),
+            ("insecure-feed", ["CCRUpdateFeedURL": "http://updates.example.test/latest", "CCRUpdatePublicKey": validKey], false),
+            ("invalid-key", ["CCRUpdateFeedURL": validFeed, "CCRUpdatePublicKey": "not-base64"], false),
+            ("short-key", ["CCRUpdateFeedURL": validFeed, "CCRUpdatePublicKey": Data([0]).base64EncodedString()], false),
+            ("empty-feed", ["CCRUpdateFeedURL": "", "CCRUpdatePublicKey": validKey], false),
+            ("empty-key", ["CCRUpdateFeedURL": validFeed, "CCRUpdatePublicKey": ""], false),
+            ("valid", ["CCRUpdateFeedURL": validFeed, "CCRUpdatePublicKey": validKey], true)
+        ]
+        for (name, entries, valid) in configurationCases {
+            let path = bundleRoot.deletingLastPathComponent().appendingPathComponent("Configuration-\(name).bundle")
+            try FileManager.default.createDirectory(at: path, withIntermediateDirectories: true)
+            var metadata = info
+            metadata.removeValue(forKey: "CCRUpdateFeedURL")
+            metadata.removeValue(forKey: "CCRUpdatePublicKey")
+            metadata.merge(entries) { _, new in new }
+            try PropertyListSerialization.data(fromPropertyList: metadata, format: .xml, options: 0)
+                .write(to: path.appendingPathComponent("Info.plist"))
+            let fixture = Bundle(path: path.path)!
+            let present = name != "absent"
+            check(IPadAppUpdateConfiguration.hasBundledApprovalFeed(fixture) == present, "\(name): 자료형이 잘못돼도 원래 키 존재 판별")
+            let parsed = IPadAppUpdateConfiguration.bundled(fixture)
+            check((parsed != nil) == valid, "\(name): 실제 Bundle 구성 파싱")
+            let localStore = PendingStore()
+            var localFetches = 0, localOpens = 0, localLoads = 0
+            let subject = IPadAppUpdateController(configuration: parsed, configurationBundle: fixture,
+                readInstalled: { .read(fixture) }, loadPending: { localLoads += 1; return localStore.data },
+                savePending: { localStore.save($0) }, fetch: { _ in localFetches += 1; return signed }, now: { now })
+            let expected: IPadAppUpdateController.State = valid ? .upToDate(nil) : (present ? .failed(.configuration) : .unconfigured)
+            check(subject.hasApprovalFeed == present && subject.canCheck == valid && subject.state == expected,
+                  "\(name): 키 모두 없음만 Apple, 잘못된 구성은 disabled 오류")
+            if !valid {
+                let appPath = IPadAppUpdateController(bundle: fixture)
+                check(appPath.hasApprovalFeed == present && !appPath.canCheck && appPath.state == expected,
+                      "\(name): 실제 앱 Bundle 초기화 경로도 동일하게 거부")
+                subject.checkAndInstall { _ in localOpens += 1; return true }
+                subject.readback()
+                check(subject.state == expected && localFetches == 0 && localOpens == 0 && localLoads == 0 && localStore.writes == 0,
+                      "\(name): 잘못된 구성은 재조회·재활성화에도 외부 작동·저장 0")
+                if present {
+                    check(subject.message == "업데이트 배포 설정이 올바르지 않습니다. 업데이트 주소와 검증 키 구성을 확인하세요.",
+                          "\(name): 구성 오류는 준비중이나 최신 상태로 표시하지 않음")
+                }
+            }
+        }
         let unverifiedBundleRoot = bundleRoot.deletingLastPathComponent().appendingPathComponent("UnverifiedReadbackFixture.bundle")
         try FileManager.default.createDirectory(at: unverifiedBundleRoot, withIntermediateDirectories: true)
         var unverifiedInfo = info; unverifiedInfo["CCRSourceIdentityVerified"] = false

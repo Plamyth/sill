@@ -26,6 +26,7 @@ final class IPadAppUpdateController: ObservableObject {
     @Published private(set) var state: State
     private(set) var installed: IPadAppUpdateInstalled
     private let configuration: IPadAppUpdateConfiguration?
+    private let configurationBundle: Bundle?
     private let readInstalled: () -> IPadAppUpdateInstalled
     private let loadPending: () -> Data?
     private let savePending: (Data) -> Void
@@ -35,7 +36,12 @@ final class IPadAppUpdateController: ObservableObject {
     private var task: Task<Void, Never>?
     private var requestID = UUID()
 
-    init(configuration: IPadAppUpdateConfiguration? = .bundled(),
+    convenience init(bundle: Bundle = .main) {
+        self.init(configuration: .bundled(bundle), configurationBundle: bundle)
+    }
+
+    init(configuration: IPadAppUpdateConfiguration?,
+         configurationBundle: Bundle? = nil,
          readInstalled: @escaping () -> IPadAppUpdateInstalled = { .read() },
          loadPending: @escaping () -> Data? = { UserDefaults.standard.data(forKey: pendingKey) },
          savePending: @escaping (Data) -> Void = { UserDefaults.standard.set($0, forKey: pendingKey) },
@@ -45,6 +51,7 @@ final class IPadAppUpdateController: ObservableObject {
          now: @escaping () -> Date = Date.init,
          processID: UUID = IPadAppUpdateController.processID) {
         self.configuration = configuration
+        self.configurationBundle = configurationBundle
         self.readInstalled = readInstalled
         self.loadPending = loadPending
         self.savePending = savePending
@@ -58,7 +65,10 @@ final class IPadAppUpdateController: ObservableObject {
 
     func readback() {
         installed = readInstalled()
-        guard let configuration else { state = .unconfigured; return }
+        guard let configuration else {
+            state = hasApprovalFeed ? .failed(.configuration) : .unconfigured
+            return
+        }
         guard task == nil, let data = loadPending() else { return }
         do {
             let pending = try JSONDecoder().decode(Pending.self, from: data)
@@ -85,7 +95,10 @@ final class IPadAppUpdateController: ObservableObject {
 
     func checkAndInstall(open: @escaping (URL) async -> Bool) {
         guard task == nil else { return }
-        guard let configuration else { state = .unconfigured; return }
+        guard let configuration else {
+            state = hasApprovalFeed ? .failed(.configuration) : .unconfigured
+            return
+        }
         let request = UUID()
         requestID = request
         state = .checking
@@ -177,6 +190,9 @@ final class IPadAppUpdateController: ObservableObject {
         case .checking, .available: return task != nil
         default: return false
         }
+    }
+    var hasApprovalFeed: Bool {
+        configuration != nil || configurationBundle.map(IPadAppUpdateConfiguration.hasBundledApprovalFeed) == true
     }
     var canCheck: Bool { configuration != nil && task == nil }
 

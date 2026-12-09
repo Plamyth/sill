@@ -14,3 +14,6 @@ rm -f "$out/check"
 "$here/build.sh" "$root" "$out/check"
 [ -x "$out/check" ] || { echo "$name: did not compile" >&2; exit 1; }
 "$out/check"
+
+# 실제 source/peer/presentation admission과 Host246 메뉴 계약. 순수 fixture만 실행한다.
+python3 "$here/scope.py" "$root" "$out/scope"

@@ -308,7 +308,6 @@ struct StreamScreen: View {
     @ObservedObject var client: StreamClient
     @State private var workspace: IPadWorkspace?
     @State private var drawerOpen = false
-    @State private var dockOpen = false
     @State private var menuOpen = false
     @State private var workspaceMenuOpen = false
     @State private var displayMenuOpen = false
@@ -318,12 +317,8 @@ struct StreamScreen: View {
     @State private var latched: KeyModifiers = []
     /// The bar's Keyboard button drives the overlay's first responder through this.
     @State private var overlay = InputOverlayProxy()
-    /// The Aa control's text scale, device points per Mac point; nil means the Mac window has never
-    /// been asked to fit (the control shows 1× for it). Up here, like `latched`, so it survives
-    /// rotation and both layouts share it.
+    /// The viewport text scale remains independent of toolbar controls and survives rotation.
     @State private var textScale: Double? = nil
-    /// The Aa slider is unfolded (finger down): the bars fade their other buttons meanwhile.
-    @State private var scaleOpen = false
     /// The thumbnail whose traffic-light submenu is open (held for ThumbnailHold's length, 0.5 s unless
     /// changed in Settings; issue #113). The bars clip their content, so the submenu is drawn by this
     /// root, anchored to the thumbnail's frame.
@@ -444,14 +439,13 @@ struct StreamScreen: View {
 
     #if DEBUG
     /// DEBUG only, for the layout harness: start on a given state so a posture can be photographed
-    /// with the drawer already open. `StreamScreen(client:)` still means exactly what it did.
+    /// with the drawer already open. The legacy scaleOpen argument is accepted without showing a control.
     init(client: StreamClient, drawerOpen: Bool = false, keyboardShown: Bool = false,
          scaleOpen: Bool = false, textScale: Double? = nil, settingsOpen: Bool = false,
          pairingOverlay: Bool = false, scannerOverride: CodeScanner.Mode? = nil) {
         self.client = client
         _drawerOpen = State(initialValue: drawerOpen)
         _keyboardShown = State(initialValue: keyboardShown)
-        _scaleOpen = State(initialValue: scaleOpen)
         _textScale = State(initialValue: textScale)
         _settingsOpen = State(initialValue: settingsOpen)
         // The panel open over the keyboard, as in a session: it took the keyboard down, and closing
@@ -621,6 +615,14 @@ struct StreamScreen: View {
             }
             .ignoresSafeArea(.keyboard, edges: .bottom)
         }
+        // The Dock consumes layout space; the picture and its sole input view receive the same smaller region.
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            RemoteDock(client: client)
+                .padding(.horizontal, 18)
+                .padding(.vertical, 8)
+                .background(Color.black)
+                .allowsHitTesting(!overlayShown && tour == nil)
+        }
         .background(Color.black)
         .fullScreenCover(item: $workspace) { destination in
             switch destination {
@@ -657,7 +659,6 @@ struct StreamScreen: View {
         .onChange(of: scenePhase) { _, phase in
             // A gesture cut short by a scene change never ends: put the transient UI away.
             if phase != .active {
-                scaleOpen = false
                 windowMenu = nil
                 menuOpen = false
                 displayMenuOpen = false
@@ -690,12 +691,10 @@ struct StreamScreen: View {
             .receive(on: RunLoop.main)) { _ in
             client.audioSessionChanged(.mediaReset)
         }
-        // One thing open at a time: the Aa ruler and a thumbnail's traffic lights put the Settings
-        // panel away. (Opening the panel closes them, the drawer and the keyboard.)
-        .onChange(of: scaleOpen) { _, open in if open { setSettings(false) } }
+        // A thumbnail's traffic lights put the Settings panel away.
         .onChange(of: windowMenu) { _, menu in if menu != nil { setSettings(false) } }
         // Full screen takes the whole screen; otherwise the bottom alone, under the home indicator, as before.
-        .ignoresSafeArea(UIDevice.current.userInterfaceIdiom == .pad ? .container : .all, edges: chromeHidden ? .all : .bottom)
+        .ignoresSafeArea(UIDevice.current.userInterfaceIdiom == .pad ? .container : .all, edges: chromeHidden ? [.top, .leading, .trailing] : [])
         .onAppear {
             // Where the software keyboard is, from now on: the laptop pose's key row follows it (#215).
             _ = KeyboardFrameMonitor.shared
@@ -736,7 +735,7 @@ struct StreamScreen: View {
         // Rotation animates, and a Mac window resize restarts the stream, so let the size settle.
         .onChange(of: panelSize) { _, _ in sendViewport(after: 0.25) }
         .onChange(of: availableSize) { _, _ in sendViewport(after: 0.25) }
-        // Same wait for Aa: cycling from Off to 0.8× passes three sizes nobody wants the Mac to try.
+        // Keep the existing text-scale debounce for viewport changes.
         .onChange(of: textScale) { _, _ in sendViewport(after: 0.25) }
         // Full screen: the interface comes back by itself whenever something needs it (FullScreenPolicy.mustShow).
         // Shake to Show Controls turned on or off (Settings): Shake to Undo follows while hidden.
@@ -769,7 +768,6 @@ struct StreamScreen: View {
         .onChange(of: drawerOpen) { _, _ in client.noteAction() }
         .onChange(of: settingsOpen) { _, _ in client.noteAction() }
         .onChange(of: keyboardShown) { _, _ in client.noteAction() }
-        .onChange(of: scaleOpen) { _, _ in client.noteAction() }
         .onChange(of: textScale) { _, _ in client.noteAction() }
         .onChange(of: tourCard, initial: true) { _, card in tourCardChanged(card) }
         .onChange(of: tourVoiceOver) { _, _ in carryTour(reason: "VoiceOver") }
@@ -800,9 +798,8 @@ struct StreamScreen: View {
     /// pairing overlay, the first-run tour (its dim and card; VoiceOver is on its card meanwhile).
     private var linkLineAllowed: Bool { !settingsOpen && !drawerOpen && !overlayShown && !tourOnScreen }
 
-    /// The clipboard's chip shows where the link's line may, and not over a thumbnail's lights or the
-    /// Aa ruler either (the Settings panel has its own Paste).
-    private var clipboardChipAllowed: Bool { linkLineAllowed && windowMenu == nil && !scaleOpen }
+    /// The clipboard chip stays clear of thumbnail menus (Settings has its own Paste).
+    private var clipboardChipAllowed: Bool { linkLineAllowed && windowMenu == nil }
 
     /// The chip itself on screen, not its note in its place: its time runs only then.
     private var clipboardChipOnScreen: Bool {
@@ -864,7 +861,7 @@ struct StreamScreen: View {
             }
             #if DEBUG
             print("viewport: \(Self.points(panelSize.width))×\(Self.points(panelSize.height)) pt, scale "
-                  + (textScale.map { TextScaleControl.label($0) } ?? "off") + ", \(fps) fps")
+                  + (textScale.map { TextScale.number($0) } ?? "off") + ", \(fps) fps")
             #endif
             client.sendViewport(Viewport(width: Double(panelSize.width),
                                          height: Double(panelSize.height),
@@ -1065,19 +1062,6 @@ struct StreamScreen: View {
             let closeAt = defaults.double(forKey: "SillSettingsCloseAt")
             if closeAt > 1.5 { after(closeAt) { print("harness: the Settings panel closed"); setSettings(false) } }
         }
-        if defaults.bool(forKey: "SillScaleOpen") {
-            after(1.5) {
-                let scale = defaults.double(forKey: "SillScale")
-                if scale > 0 { textScale = TextScale.scale(at: scale) }     // 0.25 is Off's place: no scale
-                // Aa sizes a window: over the Desktop, or nothing, its ruler does not open (TextScale.selectable).
-                guard client.textScaleSelectable else {
-                    print("harness: the Aa ruler stays closed: Aa is for a window, and none streams")
-                    return
-                }
-                print("harness: the Aa ruler opened")
-                scaleOpen = true
-            }
-        }
         // `-SillScaleScript '<s> <scale|off>[; …]'`: Aa's value set s seconds in, as the ruler's release
         // sets it, whatever streams (a synthetic host streams only the Desktop, over which Aa is dimmed):
         // the viewport it sends (the console's `viewport: …` line), and the host's `win.fitOff` for a
@@ -1241,7 +1225,6 @@ struct StreamScreen: View {
         setSettings(false, restoreKeyboard: false)
         withAnimation(.easeOut(duration: 0.18)) { drawerOpen = false }
         windowMenu = nil
-        scaleOpen = false
         overlay.setKeyboard(shown: false)
     }
 
@@ -1251,8 +1234,7 @@ struct StreamScreen: View {
         PhonePortraitLayout.largerPicture(switchOn: largerPicture, streaming: .init(client.active))
     }
 
-    /// Opens or closes the Settings panel. Opening puts the drawer, the traffic lights and the Aa
-    /// ruler away and takes the keyboard down: with the overlay not first responder no hardware
+    /// Opens or closes Settings. Opening puts the drawer and traffic lights away and takes the keyboard down: with the overlay not first responder no hardware
     /// key reaches the Mac, and Esc (or ⌘.) reaches the panel's Done instead. Closing (Done, a tap
     /// outside, the Settings button, Esc, the VoiceOver escape gesture) puts the keyboard back if
     /// the panel took it down; the Apps and Keyboard buttons close it with `restoreKeyboard: false`
@@ -1264,7 +1246,6 @@ struct StreamScreen: View {
         if open {
             withAnimation(.easeOut(duration: 0.18)) { drawerOpen = false }
             windowMenu = nil
-            scaleOpen = false
             keyboardBeforeSettings = keyboardShown
             overlay.setKeyboard(shown: false)
         }
@@ -1344,7 +1325,7 @@ struct StreamScreen: View {
     private var fullScreenSituation: FullScreenPolicy.Situation {
         FullScreenPolicy.Situation(coversScreen: coversScreen,
                                    streaming: client.active != .none,
-                                   somethingOpen: settingsOpen || drawerOpen || menusOpen || windowMenu != nil || scaleOpen,
+                                   somethingOpen: settingsOpen || drawerOpen || menusOpen || windowMenu != nil,
                                    tour: tour != nil,
                                    pairing: overlayShown,
                                    linkLine: linkReportLine != nil,
@@ -1631,7 +1612,6 @@ struct StreamScreen: View {
         if drawerOpen { return "the Apps list was open" }
         if settingsOpen { return "Settings was open" }
         if windowMenu != nil { return "a window's lights were open" }
-        if scaleOpen { return "the Aa ruler was open" }
         // The person's own keyboard: a hardware keyboard's hold is not theirs, so a person with a
         // keyboard attached still gets the tour (HardwareKeyboardPolicy).
         if keyboardShown { return "the keyboard was up" }
@@ -1933,14 +1913,14 @@ struct StreamScreen: View {
         // The book pose (docs/iphone-duo-plan.md, (a)): nothing on the fold's band; elsewhere as before.
         let (bar, stripWidth) = plain.clearing(fold, width: width)
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
-        let layout = IPadToolbarLayout(width: width - 2 * bar.padding, baseButtons: isPad ? 6 : 5,
+        let layout = IPadToolbarLayout(width: width - 2 * bar.padding, baseButtons: isPad ? 5 : 4,
                                       buttonWidth: bar.buttonWidth, gap: bar.gap, thumbWidth: bar.thumbWidth,
                                       isPad: isPad)
         return VStack(spacing: 0) {
             if !hidden {
                 TopBar(client: client, metrics: bar, stripWidth: stripWidth, drawerOpen: $drawerOpen,
                        keyboardShown: $keyboardShown,
-                       textScale: $textScale, scaleOpen: $scaleOpen, windowMenu: $windowMenu,
+                       windowMenu: $windowMenu,
                        settingsOpen: settingsOpen,
                        menusFit: layout.menusInline, workspaceInline: layout.workspaceInline,
                        buttonWidth: layout.buttonWidth,
@@ -1961,9 +1941,9 @@ struct StreamScreen: View {
     /// `preview`: full screen's, as `landscape`'s.
     private func portrait(metrics: PortraitMetrics, largerKeyboard: CGFloat? = nil, hidden: Bool = false,
                           room: CGRect = .zero, preview: Bool = false) -> some View {
-        PortraitStreamScreen(client: client, metrics: metrics, drawerOpen: $drawerOpen, dockOpen: $dockOpen,
+        PortraitStreamScreen(client: client, metrics: metrics, drawerOpen: $drawerOpen,
                              keyboardShown: $keyboardShown,
-                             textScale: $textScale, scaleOpen: $scaleOpen, windowMenu: $windowMenu,
+                             textScale: $textScale, windowMenu: $windowMenu,
                              latched: $latched, overlay: overlay,
                              settingsOpen: settingsOpen,
                              setSettings: { setSettings($0, restoreKeyboard: $1) },
@@ -2013,7 +1993,6 @@ struct StreamScreen: View {
                 // zoom, StreamZoom.unzoomedPoint).
                 InputOverlay(videoSize: client.videoSize,
                              send: { client.sendInput($0) },
-                             onDockSwipe: { dockOpen = true },
                              setOwnPointer: { client.setOwnPointer($0, from: $1) },
                              proxy: overlay,
                              isKeyboardShown: $keyboardShown,
@@ -2042,12 +2021,6 @@ struct StreamScreen: View {
             .padding(hidden ? EdgeInsets(top: room.minY, leading: room.minX, bottom: max(0, screen.height - room.maxY),
                                          trailing: max(0, screen.width - room.maxX))
                             : EdgeInsets(top: 8, leading: 8, bottom: 8, trailing: 8))
-            if dockOpen {
-                RemoteDock(client: client, close: { dockOpen = false })
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                    .padding(.horizontal, 18)
-                    .padding(.bottom, 18)
-            }
 
             // The dim comes after the overlay on purpose: with the drawer open a tap on the dim
             // closes the drawer instead of clicking the Mac.
@@ -2095,8 +2068,6 @@ struct StreamScreen: View {
 /// owns presentation so macOS auto-hide and another pointer cannot remove it mid-tap.
 struct RemoteDock: View {
     @ObservedObject var client: StreamClient
-    let close: () -> Void
-
     var body: some View {
         HStack(spacing: 8) {
             ScrollView(.horizontal, showsIndicators: false) {
@@ -2109,7 +2080,6 @@ struct RemoteDock: View {
                                 ForEach(windows) { window in
                                     Button(window.title.isEmpty ? app.name : window.title) {
                                         client.select(.window(window.id))
-                                        close()
                                     }
                                 }
                             }
@@ -2129,18 +2099,13 @@ struct RemoteDock: View {
                     }
                 }
             }
+            .frame(height: 67)
             if client.dockApps.isEmpty {
                 Text("Mac Dock 항목을 불러오는 중")
                     .font(.caption)
                     .foregroundStyle(Palette.text)
             }
-            Button(action: close) {
-                Image(systemName: "xmark.circle.fill")
-                    .font(.system(size: 24))
-                    .foregroundStyle(Palette.text)
-                    .frame(width: 44, height: 60)
-            }
-            .accessibilityLabel("Dock 닫기")
+
         }
         .padding(10)
         .background(Palette.bar.opacity(0.96), in: RoundedRectangle(cornerRadius: 18))
@@ -2154,7 +2119,6 @@ struct RemoteDock: View {
         } else {
             client.launch(bundleID: app.bundleID)
         }
-        close()
     }
 }
 
@@ -2260,8 +2224,7 @@ struct LockedMacShade: View {
 /// The landscape top bar's numbers. The inner display gets the Main board's roomy bar; the outer
 /// display gets the Laptop board's compact one, which is 8 pt shorter and tighter all round — on a
 /// 500 pt tall screen the bar is a sixth of everything there is, so every point it gives back is a
-/// point of Mac. Every bar carries the Aa control (Noah, 2026-09-22: both orientations); it takes
-/// one button's width and unfolds over its neighbours only while touched.
+/// point of Mac. Text scale remains a viewport contract without a toolbar slot.
 struct BarMetrics {
     let height: CGFloat
     let padding: CGFloat
@@ -2283,13 +2246,13 @@ struct BarMetrics {
                                     buttonWidth: 66, buttonHeight: 66, buttonSpacing: 4,
                                     thumbWidth: 104, thumbHeight: 66, thumbRadius: 10,
                                     thumbSpacing: 16, thumbPad: 10, thumbFade: 0.86,
-                                    showsTextSize: true, settingsWidth: 360)
+                                    showsTextSize: false, settingsWidth: 360)
 
     static let compact = BarMetrics(height: 78, padding: 14, gap: 12,
                                     buttonWidth: 64, buttonHeight: 58, buttonSpacing: 3,
                                     thumbWidth: 92, thumbHeight: 58, thumbRadius: 9,
                                     thumbSpacing: 14, thumbPad: 10, thumbFade: 0.88,
-                                    showsTextSize: true, settingsWidth: 340)
+                                    showsTextSize: false, settingsWidth: 340)
 }
 
 struct IPadToolbarLayout {
@@ -2386,8 +2349,6 @@ private struct TopBar: View {
     var stripWidth: CGFloat? = nil
     @Binding var drawerOpen: Bool
     @Binding var keyboardShown: Bool
-    @Binding var textScale: Double?
-    @Binding var scaleOpen: Bool
     @Binding var windowMenu: UInt32?
     let settingsOpen: Bool
     /// Whether the bar holds the Menus button and still a whole thumbnail (`MacMenuButton.fits`).
@@ -2418,8 +2379,6 @@ private struct TopBar: View {
             WindowStrip(client: client, width: metrics.thumbWidth, height: metrics.thumbHeight,
                         radius: metrics.thumbRadius, spacing: metrics.thumbSpacing,
                         pad: metrics.thumbPad, fade: metrics.thumbFade, menuFor: $windowMenu)
-                .opacity(scaleOpen ? 0.2 : 1)      // the ruler is centred on Aa and reaches over the strip's end
-                .allowsHitTesting(!scaleOpen)
                 .frame(width: stripWidth)
                 .tourTarget(.strip, inset: WindowStrip.tourBand(pad: metrics.thumbPad))
             // The book pose: the fold's band, and nothing on it, between the strip and the buttons.
@@ -2431,8 +2390,6 @@ private struct TopBar: View {
             if client.menus.hasMenus, menusFit {
                 MacMenuButton(client: client, width: buttonWidth, height: metrics.buttonHeight,
                               spacing: metrics.buttonSpacing, onOpen: menusOpened, onClose: menusClosed)
-                    .opacity(scaleOpen ? 0 : 1)    // under the Aa ruler, as the buttons after Aa
-                    .allowsHitTesting(!scaleOpen)
                     .transition(.opacity)
             }
 
@@ -2440,43 +2397,26 @@ private struct TopBar: View {
                 button(open: false, symbol: "pencil.tip.crop.circle", label: "그림판",
                        accessibilityLabel: "그림판 열기", action: openCanvas)
                     .accessibilityIdentifier("openCanvasBridge")
-                    .opacity(scaleOpen ? 0 : 1)
-                    .allowsHitTesting(!scaleOpen)
                 button(open: false, symbol: "globe", label: "테스트",
                        accessibilityLabel: "프로젝트 테스트 열기", action: openTestDestinations)
                     .accessibilityIdentifier("openTestDestinations")
-                    .opacity(scaleOpen ? 0 : 1)
-                    .allowsHitTesting(!scaleOpen)
             }
 
             // Text size: the host sizes the Mac window to the panel divided by this scale, so a
             // bigger number means a smaller Mac window and bigger text here. The slider unfolds to
             // the right, over the two buttons after it, which fade while it is open.
-            TextScaleControl(scale: $textScale, open: $scaleOpen,
-                             width: buttonWidth, height: metrics.buttonHeight,
-                             pointsPerStep: metrics.buttonHeight >= 60 ? 44 : 40,
-                             offered: client.textScaleOffersOff, available: client.textScaleSelectable,
-                             unavailableHint: client.textScaleUnavailableHint)
-                .tourTarget(.textSize)
-
             button(open: keyboardShown, symbol: "keyboard", label: "키보드",
                    accessibilityLabel: keyboardShown ? "키보드 숨기기" : "키보드 표시",
                    action: { setSettings(false, false); toggleKeyboard() })
-                .opacity(scaleOpen ? 0 : 1)
-                .allowsHitTesting(!scaleOpen)
                 .tourTarget(.keyboard)
 
             if UIDevice.current.userInterfaceIdiom == .pad {
                 IPadExtendedDisplayButton(client: client, width: buttonWidth, height: metrics.buttonHeight,
                                           spacing: metrics.buttonSpacing)
-                    .opacity(scaleOpen ? 0 : 1)
-                    .allowsHitTesting(!scaleOpen)
             }
 
             MacDisplayChooser(client: client, width: buttonWidth, height: metrics.buttonHeight,
                               spacing: metrics.buttonSpacing, onOpenChange: displayMenuChanged)
-                .opacity(scaleOpen ? 0 : 1)
-                .allowsHitTesting(!scaleOpen)
 
             Group {
                 if UIDevice.current.userInterfaceIdiom == .pad {
@@ -2491,11 +2431,8 @@ private struct TopBar: View {
                            action: { setSettings(!settingsOpen, true) })
                 }
             }
-                .opacity(scaleOpen ? 0 : 1)
-                .allowsHitTesting(!scaleOpen)
                 .tourTarget(.settings)
         }
-        .animation(.easeOut(duration: 0.16), value: scaleOpen)
         .animation(.easeOut(duration: 0.18), value: client.menus.hasMenus)
         .frame(height: metrics.height)
         .padding(.horizontal, metrics.padding)
@@ -2747,197 +2684,6 @@ struct DesktopStopDots: View {
         .allowsHitTesting(false)
         .accessibilityHidden(true)
     }
-}
-
-// MARK: - Text size control
-
-/// The Aa control: a bar button that opens into a ruler while the finger is down, the way the
-/// camera's zoom button opens into its dial and the Dynamic Island timer scrubs. The thumb stays
-/// put at the button's centre and the ruler slides under it: six detents, Off and then 0.5× to 1.5×
-/// in 0.25 steps, a tick of haptic at each. The bar fades the buttons next to it while `open` and
-/// brings them back on release, when the chosen value is applied once (every change restarts the
-/// stream, so nothing is sent mid-drag). A nil scale means the Mac window is not fitted: the leftmost
-/// detent, Off, one step below 0.5× (`TextScale`; issue #179). Off is not offered while the virtual
-/// display is on, where a nil scale is 1× (`offered`). Only a window is sized by it: while anything
-/// else streams it is dimmed, its ruler never opens and VoiceOver hears why (`available`,
-/// `TextScale.selectable`; Noah, 2026-10-29).
-struct TextScaleControl: View {
-    @Binding var scale: Double?
-    @Binding var open: Bool
-    var width: CGFloat = 66
-    var height: CGFloat = 66
-    var radius: CGFloat = 16
-    /// Finger travel (and ruler spacing) per detent; smaller in the tighter bars so the ruler,
-    /// centred on the button, stays inside the screen.
-    var pointsPerStep: CGFloat = 44
-    /// A fixed height for "Aa", and the space under it, so its value lines up with the labels of
-    /// bar buttons whose symbols sit in a box of that height (a phone's row 1); nil: as tall as the
-    /// text, 2 pt over the value (every bar that has always had it).
-    var iconBox: CGFloat? = nil
-    var iconSpacing: CGFloat = 2
-    /// Whether the ruler has an Off detent (`TextScale.detents`, `TextScale.offersOff`).
-    var offered = true
-    /// Whether Aa can be used now (`TextScale.selectable`: only while a window streams). Otherwise
-    /// dimmed, no ruler, a VoiceOver swipe changes nothing, and VoiceOver hears
-    /// `TextScale.unavailableHint`; its value stays, for the next window.
-    var available = true
-    /// What VoiceOver hears while Aa cannot be used (the off-console view's own, else `TextScale.unavailableHint`).
-    var unavailableHint = TextScale.unavailableHint
-
-    var steps: [Double] { TextScale.detents(offered: offered) }
-    /// Padding either side of the visible ruler; two detents show each side of the thumb.
-    static let sliderInset: CGFloat = 30
-    /// The ruler's frame shows two detents either side of the thumb, whatever the detents: Off's
-    /// sixth slides in as the finger nears it. So every bar's ruler keeps the width it had with five,
-    /// and a phone's row 1 the room it was laid out for (PhonePortraitLayout's `rulerSpans`).
-    static let detentsEachSide = 2
-    var sliderWidth: CGFloat { pointsPerStep * CGFloat(2 * Self.detentsEachSide) + Self.sliderInset * 2 }
-    /// How much of itself a dimmed Aa shows.
-    static let unavailableOpacity = 0.35
-
-    @State private var live: Double = 1.0
-    @State private var startValue: Double = 1.0
-    /// Where the ruler has the scale now.
-    private var position: Double { TextScale.position(of: scale, offered: offered) }
-    @State private var startX: CGFloat = 0
-
-    var body: some View {
-        VStack(spacing: iconBox == nil ? 2 : iconSpacing) {
-            if let iconBox {
-                Text("Aa")
-                    .font(.system(size: height >= 60 ? 19 : 17, weight: .semibold))
-                    .foregroundStyle(Palette.text)
-                    .frame(height: iconBox)
-            } else {
-                Text("Aa")
-                    .font(.system(size: height >= 60 ? 19 : 17, weight: .semibold))
-                    .foregroundStyle(Palette.text)
-            }
-            Text(TextScale.title(at: position))
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(Palette.barLabel)
-        }
-        .opacity(available ? 1 : Self.unavailableOpacity)     // dimmed: Aa sizes a window, and none streams
-        .frame(width: width, height: height)
-        .background(RoundedRectangle(cornerRadius: radius, style: .continuous).fill(Palette.control))
-        .opacity(open ? 0 : 1)
-        .overlay {
-            // Centred on the button: the thumb is where the finger came down.
-            slider
-                .opacity(open ? 1 : 0)
-                .scaleEffect(open ? 1 : 0.6)
-                .allowsHitTesting(false)
-        }
-        .zIndex(open ? 1 : 0)
-        // A ruler asked open while Aa cannot be used (the harness's `-SillScaleOpen` over the Desktop)
-        // folds at once; one open when the window stops streaming (closed on the Mac, the Desktop
-        // picked from another device) folds without applying (`onChange(of: available)`, and `onEnded`
-        // applies nothing while Aa cannot be used).
-        .onChange(of: open, initial: true) { _, isOpen in
-            guard isOpen else { return }
-            if available { live = position } else { open = false }
-        }
-        .onChange(of: available) { _, now in if !now, open { withAnimation(.easeOut(duration: 0.2)) { open = false } } }
-        .contentShape(Rectangle())
-        .gesture(
-            DragGesture(minimumDistance: 0, coordinateSpace: .local)
-                .onChanged { g in
-                    if !open {
-                        startValue = position
-                        live = startValue
-                        startX = g.location.x
-                        withAnimation(.spring(duration: 0.22, bounce: 0.15)) { open = true }
-                    }
-                    // The ruler follows the finger: dragging right raises the value, and the ticks
-                    // slide left under the fixed thumb.
-                    let dx = g.location.x - startX
-                    let snapped = TextScale.snap(startValue + Double(dx / pointsPerStep) * 0.25, offered: offered)
-                    if snapped != live {
-                        UISelectionFeedbackGenerator().selectionChanged()
-                        withAnimation(.easeOut(duration: 0.1)) { live = snapped }
-                    }
-                }
-                .onEnded { _ in
-                    // A plain tap on an untouched control changes nothing, and nor does a drag the
-                    // stream left a window during.
-                    if available, position != live { scale = TextScale.scale(at: live) }
-                    withAnimation(.easeOut(duration: 0.2)) { open = false }
-                },
-            including: available ? .all : .none      // dimmed: a touch opens nothing
-        )
-        .onDisappear { open = false }
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("글자 크기")
-        .accessibilityValue(TextScale.spoken(at: position))
-        .accessibilityHint(available ? "" : unavailableHint)
-        // Always adjustable, so Aa stays one view and one accessibility element when a window starts or
-        // stops streaming: VoiceOver keeps its place on it, and the ruler's fold above runs. Dimmed, it
-        // is what a disabled slider is ("dimmed, adjustable"): a swipe changes nothing. (Adding the
-        // action only while Aa can be used made a new view and element at every change: the review of
-        // #181.)
-        .accessibilityAdjustableAction { direction in
-            guard available else { return }
-            switch direction {
-            case .increment: scale = TextScale.scale(at: TextScale.step(from: position, up: true, offered: offered))
-            case .decrement: scale = TextScale.scale(at: TextScale.step(from: position, up: false, offered: offered))
-            @unknown default: break
-            }
-        }
-        .disabled(!available)     // VoiceOver: "dimmed"
-    }
-
-    /// The ruler: a track with a tick and a label at each detent that slides so the live value sits
-    /// under the fixed thumb; the ends fade out where they run past the frame (two detents each side).
-    private var slider: some View {
-        let w = sliderWidth
-        let step = pointsPerStep
-        let midX = w / 2
-        let midY = height / 2 + 4
-        func x(_ value: Double) -> CGFloat { midX + CGFloat((value - live) / 0.25) * step }
-        let steps = self.steps
-        return ZStack(alignment: .topLeading) {
-            RoundedRectangle(cornerRadius: radius, style: .continuous).fill(Palette.controlOpen)
-            ZStack(alignment: .topLeading) {
-                Capsule().fill(Palette.barLabel.opacity(0.35))
-                    .frame(width: step * CGFloat(steps.count - 1), height: 3)
-                    .offset(x: x(steps[0]), y: midY - 1.5)
-                ForEach(steps, id: \.self) { value in
-                    Rectangle().fill(Palette.barLabel.opacity(0.6))
-                        .frame(width: 2, height: 9)
-                        .offset(x: x(value) - 1, y: midY - 4.5)
-                    Text(value == TextScale.off ? "Off" : TextScale.number(value))
-                        .font(.system(size: 10, weight: .medium))
-                        .foregroundStyle(value == live ? Palette.text : Palette.barLabel)
-                        .frame(width: step, alignment: .center)
-                        .offset(x: x(value) - step / 2, y: midY + 9)
-                }
-            }
-            .frame(width: w, height: height, alignment: .topLeading)   // the mask below is sized to this
-            .mask(
-                LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.12),
-                                       .init(color: .black, location: 0.88), .init(color: .clear, location: 1)],
-                               startPoint: .leading, endPoint: .trailing)
-            )
-            Circle().fill(Palette.accent)
-                .frame(width: 22, height: 22)
-                .shadow(color: .black.opacity(0.35), radius: 3, y: 1)
-                .offset(x: midX - 11, y: midY - 11)
-            // The live value over the thumb, where the finger does not cover it. In a 50 pt ruler
-            // (a phone's row 1, the compact window bar) `midY - 34` put the top of its digits 2 pt
-            // outside the clip; it sits where the 58 pt bars put it (1 pt above the frame's top,
-            // the digits 2 pt inside), and in the taller bars as it always has.
-            Text(TextScale.title(at: live))
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Palette.text)
-                .frame(width: 60, alignment: .center)
-                .offset(x: midX - 30, y: max(midY - 34, -1))
-        }
-        .frame(width: w, height: height, alignment: .topLeading)
-        .clipShape(RoundedRectangle(cornerRadius: radius, style: .continuous))
-    }
-
-    /// 0.5, 0.75, 1, 1.25, 1.5: trailing zeros dropped, and "1" rather than "1.0".
-    static func label(_ scale: Double) -> String { TextScale.number(scale) }
 }
 
 // MARK: - Window thumbnails

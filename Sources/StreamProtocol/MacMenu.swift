@@ -31,6 +31,8 @@ import Foundation
 /// a kind 27 for one menu (`answering`, `menu`, `items`), the answer to a kind 25 (`answering`,
 /// `pressed`). Every field optional (HostSettings.swift's rules).
 public struct MacMenu: Codable, Hashable, Sendable {
+    public var generation: String?
+    public var videoEpoch: UUID?
     /// The tree this belongs to. The host adds 1 whenever the app whose menus these are changes, or
     /// its top level does; ids are good only within one version. In every kind 24.
     public var version: Int?
@@ -58,10 +60,11 @@ public struct MacMenu: Codable, Hashable, Sendable {
 
     public init(version: Int? = nil, app: String? = nil, bundleID: String? = nil, menus: [MacMenuItem]? = nil,
                 answering: Int? = nil, menu: String? = nil, items: [MacMenuItem]? = nil, more: Int? = nil,
-                pressed: Bool? = nil, stale: Bool? = nil, note: String? = nil) {
+                pressed: Bool? = nil, stale: Bool? = nil, note: String? = nil, generation: String? = nil, videoEpoch: UUID? = nil) {
         self.version = version; self.app = app; self.bundleID = bundleID; self.menus = menus
         self.answering = answering; self.menu = menu; self.items = items; self.more = more
         self.pressed = pressed; self.stale = stale; self.note = note
+        self.generation = generation; self.videoEpoch = videoEpoch
     }
 }
 
@@ -102,8 +105,11 @@ public struct FetchMenu: Codable, Hashable, Sendable {
     /// logged. Ignored without an id.
     public var title: String?
     public var token: Int?
+    public var generation: String?
+    public var videoEpoch: UUID?
 
-    public init(version: Int? = nil, id: String? = nil, title: String? = nil, token: Int? = nil) {
+    public init(version: Int? = nil, id: String? = nil, title: String? = nil, token: Int? = nil, generation: String? = nil, videoEpoch: UUID? = nil) {
+        self.generation = generation; self.videoEpoch = videoEpoch
         self.version = version; self.id = id; self.title = title; self.token = token
     }
 }
@@ -117,8 +123,11 @@ public struct PressMenuItem: Codable, Hashable, Sendable {
     /// never without one. Never logged: the host's lines give its own titles.
     public var title: String?
     public var token: Int?
+    public var generation: String?
+    public var videoEpoch: UUID?
 
-    public init(version: Int? = nil, id: String? = nil, title: String? = nil, token: Int? = nil) {
+    public init(version: Int? = nil, id: String? = nil, title: String? = nil, token: Int? = nil, generation: String? = nil, videoEpoch: UUID? = nil) {
+        self.generation = generation; self.videoEpoch = videoEpoch
         self.version = version; self.id = id; self.title = title; self.token = token
     }
 }
