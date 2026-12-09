@@ -27,6 +27,25 @@ enum SavedMacs {
         macs.first { $0.macID == preferredID }
     }
 }
+// UIKit state is a fixture input; this pure harness never launches an app.
+struct UIDevice {
+    enum Idiom { case pad, phone }
+    static let current = UIDevice()
+    var userInterfaceIdiom = Idiom.pad
+}
+struct UIApplication {
+    enum State { case active, background }
+    static let shared = UIApplication()
+    var applicationState = State.active
+}
+@MainActor final class DeviceIdleTimer {
+    static let shared = DeviceIdleTimer()
+    func update() {}
+}
+@MainActor final class PictureInPictureHub {
+    static let shared = PictureInPictureHub()
+    func update() {}
+}
 @MainActor final class Client {
     static let noAutoDesktop = false
     // EXPECTED_SOURCE
@@ -68,6 +87,7 @@ enum SavedMacs {
     var link = SessionLink()
     var choicesSent = 0
     var actions = 0
+    var onCaretMayMove: (() -> Void)?
     var displaySelectionReady = true
     var connection: NWConnection? { get { link.connection } set { link.connection = newValue } }
     init() { link.connection = NWConnection() }
@@ -84,10 +104,13 @@ enum SavedMacs {
             return (header.kind, Data(data.dropFirst(StreamMessage.headerLength)))
         }
     }
+    func sentryReturnTrustChanged() {} // Sentry UI observer is outside this source-selection fixture.
     func noteAction() { actions += 1 }
     func send(_ kind: StreamMessageKind, _ payload: Data) {
         link.send(StreamMessage(kind: kind, timestamp: 0, isKeyframe: false, payload: payload).serialized())
     }
+    // The native input queue is outside this source-selection fixture; keep its memory transport.
+    func sendAfterInput(_ kind: StreamMessageKind, _ payload: Data) { send(kind, payload) }
     func deliverIdleCatalog(_ list: WindowList, from incoming: NWConnection? = nil) {
         guard incoming == nil || incoming === connection else { return }
         let previous = active

@@ -42,7 +42,7 @@ consumer_spec = importlib.util.spec_from_file_location('extended_consumer', cons
 consumer = importlib.util.module_from_spec(consumer_spec)
 consumer_spec.loader.exec_module(consumer)
 client = consumer.bind_client(client, root, block)
-inputs = {name:(root/'Sources/StreamProtocol'/name).read_text() for name in ['Switcher.swift','Sentry.swift','SentryControl.swift','AudioPrivacy.swift','AudioForwarding.swift','StreamMessage.swift','AudioRouting.swift']}
+inputs = {name:(root/'Sources/StreamProtocol'/name).read_text() for name in ['Switcher.swift','Sentry.swift','SentryControl.swift','SentryReturn.swift','AudioPrivacy.swift','AudioForwarding.swift','StreamMessage.swift','AudioRouting.swift']}
 golden_path = here/'source-selection-admission-v1-golden.json'
 golden_bytes = golden_path.read_bytes()
 golden_sha = hashlib.sha256(golden_bytes).hexdigest()

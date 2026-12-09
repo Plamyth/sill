@@ -47,6 +47,11 @@ import Foundation
         }
         func choose(_ client: Client) { ButtonFixture(client: client).selectExtendedDisplay() }
 
+        let noAutomaticExtension = client()
+        expect(!noAutomaticExtension.wantsExtendedDesktop, "새 연결의 확장 의도 기본값은 false")
+        noAutomaticExtension.reconcileExtendedDesktopIntent()
+        expect(intents(noAutomaticExtension.connection!).isEmpty && !noAutomaticExtension.extendedDesktopRequestPending,
+               "버튼 선택 전 foreground 복구가 확장 화면을 자동 생성하지 않음")
         let fresh = client()
         let peer = fresh.connection!
         expect(intents(peer).isEmpty, "버튼 전에는 생성 요청이 없어야 합니다.")
@@ -71,7 +76,17 @@ import Foundation
                "새 inventory의 현재 ID로 한 번 선택해야 합니다.")
         expect(selected[0].origin != .automatic && fresh.expectedSourceIntent?.origin == .human,
                "지연된 버튼 선택도 human 경로여야 합니다.")
-        expect(!fresh.extendedDesktopRequestPending && intents(peer) == [.request], "선택 뒤 요청을 재생성하면 안 됩니다.")
+        expect(fresh.extendedDesktopRequestPending && intents(peer) == [.request],
+               "선택 전송만으로 완료하지 않고 ACK 대기 중 재생성도 하지 않음")
+        var confirmed = arrived
+        confirmed.active = .desktop; confirmed.activeDisplayID = replacement.id
+        confirmed.selectionRevision = "fixture-confirmed"
+        confirmed.inputGeneration = "fixture-input"
+        confirmed.videoEpoch = VideoEpoch(generation: "fixture-input", source: .desktop,
+            geometry: .init(x: 0, y: 0, width: 1366, height: 1024), width: 1366, height: 1024)
+        fresh.prepareAutomaticTicketCatalog(confirmed)
+        expect(!fresh.extendedDesktopRequestPending && intents(peer) == [.request],
+               "새 revision·정확한 display·input generation·새 epoch ACK 뒤에만 완료")
 
         let joined = client(displays: [main, owned])
         let jp = joined.connection!

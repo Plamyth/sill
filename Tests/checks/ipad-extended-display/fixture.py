@@ -12,9 +12,11 @@ def bind_client(client, root, block, ios=True):
     members = '\n'.join(block(source, marker) for marker in markers).replace('private ', '')
     fields = '\n'.join(line.strip().replace('@Published private(set) ', '').replace('@Published private ', '').replace('private ', '')
                        for line in source.splitlines() if any(marker in line for marker in [
-                           'var wantsExtendedDesktop =', 'var extendedDesktopForeground =', 'var extendedDesktopAttempts =', 'var extendedDesktopRetryScheduled =', 'var extendedDesktopHandoff:', 'var extendedDesktopControl:', 'var extendedDesktopProblem:', 'var pendingExtendedDesktop:']))
+                           'var wantsExtendedDesktop =', 'var preservesDisplayChoice =', 'var extendedDesktopForeground =', 'var extendedDesktopAttempts =', 'var extendedDesktopRetryScheduled =', 'var extendedDesktopHandoff:', 'var extendedDesktopControl:', 'var extendedDesktopProblem:', 'var pendingExtendedDesktop:']))
     members += '\n' + fields + '\n    let extendedDesktopAdmission = ExtendedDesktopAdmission()\n' + '''
     var lastViewport: Viewport?
+    var viewportHeld: Viewport?
+    var shownOnlyInPictureInPicture = false
     let localCursorState = LocalCursorState()
     var microphoneChanges = 0
     func microphoneSourceWillChange() { microphoneChanges += 1 }
@@ -59,6 +61,7 @@ def protocol_inputs(root, block):
     client_viewport = (root / 'iOSClient/StreamClient+Viewport.swift').read_text()
     return {
         'Viewport.swift': 'import Foundation\n' + block(viewport, 'public struct Viewport:'),
+        'ViewportBounds.swift': 'import Foundation\n' + block(viewport, 'public enum ViewportBounds'),
         'ExtendedDisplaySelection.swift': 'import Foundation\n' + block(screen, 'enum IPadExtendedDisplaySelection {'),
         'LocalCursorState.swift': 'import Foundation\n' + block(client_viewport, 'private final class LocalCursorState').replace('private ', ''),
     }

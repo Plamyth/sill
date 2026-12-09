@@ -13,11 +13,12 @@ import Foundation
         """.utf8))
         for choice in ["window","display","launch","none"] {
             let client = Client()
+            let manualDisplay = client.displays[0]
             client.resumeSource = .window(1001)
-            client.beginAutomaticConnectionOpportunity(peer: client.connection)
+            client.beginAutomaticConnectionOpportunity(peer: client.connection, preservingExtendedDesktop: true)
             switch choice {
             case "window": client.select(.window(1002))
-            case "display": client.selectDisplay(client.displays[0])
+            case "display": client.selectDisplay(manualDisplay)
             case "launch": client.launch(bundleID:"test.new")
             default: client.select(.none)
             }
@@ -29,13 +30,13 @@ import Foundation
         }
         let reconnect = Client()
         reconnect.resumeSource = .window(1001)
-        reconnect.beginAutomaticConnectionOpportunity(peer: reconnect.connection)
+        reconnect.beginAutomaticConnectionOpportunity(peer: reconnect.connection, preservingExtendedDesktop: true)
         reconnect.deliverIdleCatalog(list)
         expect(reconnect.allSent.contains { $0.0 == .selectSource && Wire.decode(StreamSource.self,from:$0.1) == .window(1001) },
                "idle handover with no newer explicit choice still restores its window")
         let missing = Client()
         missing.resumeSource = .window(999)
-        missing.beginAutomaticConnectionOpportunity(peer: missing.connection)
+        missing.beginAutomaticConnectionOpportunity(peer: missing.connection, preservingExtendedDesktop: true)
         missing.deliverIdleCatalog(list)
         expect(missing.allSent.contains { $0.0 == .selectSource && Wire.decode(StreamSource.self,from:$0.1) == .desktop },
                "missing restored window retains Desktop fallback")
@@ -101,13 +102,13 @@ import Foundation
         let refusedDisplay = Client()
         refusedDisplay.displaySelectionReady = false
         refusedDisplay.selectDisplay(refusedDisplay.displays[0])
-        refusedDisplay.beginAutomaticConnectionOpportunity()
+        refusedDisplay.beginAutomaticConnectionOpportunity(peer: refusedDisplay.connection, preservingExtendedDesktop: true)
         refusedDisplay.deliverIdleCatalog(list)
         expect(refusedDisplay.allSent.isEmpty, "local monitor refusal cannot revive automatic intent at handover")
-        cancelled.beginAutomaticConnectionOpportunity()
+        cancelled.beginAutomaticConnectionOpportunity(peer: cancelled.connection, preservingExtendedDesktop: true)
         cancelled.deliverIdleCatalog(laterIdle)
         expect(cancelled.allSent.count == 1, "handover cannot recreate automatic eligibility from a pending explicit None")
-        failed.beginAutomaticConnectionOpportunity()
+        failed.beginAutomaticConnectionOpportunity(peer: failed.connection, preservingExtendedDesktop: true)
         failed.deliverIdleCatalog(laterIdle)
         expect(failed.allSent.count == 1, "handover cannot recreate a failed explicit choice from stale active state")
         await automaticDisplayChecks(expect)

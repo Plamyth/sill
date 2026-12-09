@@ -295,16 +295,16 @@ import Foundation
         default: interrupted.launch(bundleID: "fixture.manual")
         }
         interrupted.connection = NWConnection()
-        interrupted.beginAutomaticConnectionOpportunity(peer: interrupted.connection)
+        interrupted.beginAutomaticConnectionOpportunity(peer: interrupted.connection, preservingExtendedDesktop: true)
         interrupted.deliverIdleCatalog(idle)
-        expect(interrupted.allSent.isEmpty, "새 수동 선택은 자동 display 복구로 덮지 않음 choice=\(choice)")
+        expect(interrupted.allSent.isEmpty, "handoff 중 새 수동 선택은 자동 display 복구로 덮지 않음 choice=\(choice)")
     }
     let sourceInterrupted = fresh()
     sourceInterrupted.prepareAutomaticTicketCatalog(idle)
     let sourceTicket = sourceInterrupted.automaticTicket(peer: sourceInterrupted.connection!, list: idle)!
     sourceInterrupted.requestAutomatic(.window(1001), ticket: sourceTicket)
     sourceInterrupted.connection = NWConnection()
-    sourceInterrupted.beginAutomaticConnectionOpportunity(peer: sourceInterrupted.connection)
+    sourceInterrupted.beginAutomaticConnectionOpportunity(peer: sourceInterrupted.connection, preservingExtendedDesktop: true)
     sourceInterrupted.resumeSource = .window(1001)
     var sourceIdle = idle
     sourceIdle.windows = [WindowInfo(id: 1001, title: "fixture", appName: "fixture", bundleID: "fixture", width: 800, height: 600)]
@@ -386,7 +386,7 @@ import Foundation
     let restore = fresh()
     seed(restore)
     restore.deliverIdleCatalog(idle)
-    expect(picks(restore).first?.displayID == secondary.id, "같은 실행에서 같은 inventory와 Host의 확인된 사용자 선택을 복구")
+    expect(picks(restore).first?.displayID == main.id, "새 논리 연결은 같은 실행·inventory의 과거 사용자 화면보다 현재 main을 우선")
     restore.defaults.set(try! JSONEncoder().encode(Client.rememberedDisplays["trusted-mac"]!),
                          forKey: "SillVerifiedDisplay.trusted-mac")
     let legacyValues = restore.defaults.values
@@ -517,7 +517,7 @@ import Foundation
     expect(Client.rememberedDisplays.isEmpty, "같은 video epoch는 새 사용자 선택을 확인하지 못함")
     let windowResume = fresh()
     windowResume.resumeSource = .window(1001)
-    windowResume.beginAutomaticConnectionOpportunity(peer: windowResume.connection)
+    windowResume.beginAutomaticConnectionOpportunity(peer: windowResume.connection, preservingExtendedDesktop: true)
     var withWindow = idle
     withWindow.windows = [WindowInfo(id: 1001, title: "fixture", appName: "fixture", bundleID: "fixture", width: 800, height: 600)]
     windowResume.deliverIdleCatalog(withWindow)
@@ -583,13 +583,13 @@ import Foundation
     chosen.connection = NWConnection()
     chosen.beginAutomaticConnectionOpportunity(peer: chosen.connection)
     chosen.deliverIdleCatalog(idle)
-    expect(picks(chosen).count == 1 && picks(chosen).first?.displayID == secondary.id,
-           "같은 실행의 재접속은 현재 main보다 확인된 사용자 선택을 우선")
+    expect(picks(chosen).count == 1 && picks(chosen).first?.displayID == main.id,
+           "새 논리 재접속은 확인된 이전 사용자 화면 대신 현재 main을 선택")
     let recreated = Client()
     recreated.active = .none
     recreated.deliverIdleCatalog(idle)
-    expect(picks(recreated).first?.displayID == secondary.id,
-           "같은 앱 프로세스의 새 StreamClient도 확인된 사용자 선택을 유지")
+    expect(picks(recreated).first?.displayID == main.id,
+           "같은 앱 프로세스의 새 StreamClient도 main에서 시작")
     for identity in ["mac", "host", "inventory"] {
         let client = chooseSecondary()
         client.connection = NWConnection()
@@ -641,9 +641,9 @@ import Foundation
     pendingHuman.beginAutomaticConnectionOpportunity(peer: pendingHuman.connection)
     let inputBeforeReconnect = pendingHuman.inputInvalidations
     pendingHuman.deliverIdleCatalog(idle)
-    expect(pendingHuman.allSent.isEmpty && Client.rememberedDisplays.isEmpty &&
-           pendingHuman.inputInvalidations == inputBeforeReconnect && pendingHuman.expectedSourceIntent?.origin == .human,
-           "재접속 때 미확인 사용자 선택과 입력을 자동 main으로 덮지 않음")
+    expect(picks(pendingHuman).count == 1 && picks(pendingHuman).first?.displayID == main.id && Client.rememberedDisplays.isEmpty &&
+           pendingHuman.inputInvalidations == inputBeforeReconnect + 1 && pendingHuman.expectedSourceIntent?.origin == .automatic,
+           "새 논리 재접속은 이전 미확인 의도를 끝내고 인증·CAS를 갖춘 main 선택 한 번만 제출")
     let activeInput = chooseSecondary()
     activeInput.select(.window(99))
     let beforeStale = activeInput.allSent.count, invalidations = activeInput.inputInvalidations
@@ -738,9 +738,9 @@ import Foundation
         client.deliverIdleCatalog(closed)
         client.deliverIdleCatalog(closed)
         if modern {
-            expect(picks(client).count == 1 && picks(client).first?.displayID == secondary.id &&
+            expect(picks(client).count == 1 && picks(client).first?.displayID == main.id &&
                    picks(client).first?.selectionRevision == "revision-0" && picks(client).first?.inventoryID == inventory,
-                   "새 허용 세대가 지연 티켓에 막히지 않고 원래 검증 display와 CAS를 한 번 재개")
+                   "새 허용 세대가 지연 티켓에 막히지 않고 새 연결의 물리 main과 원래 CAS를 한 번 재개")
         } else {
             let sources = client.allSent.filter { $0.0 == .selectSource }.compactMap { Wire.decode(SourceRequest.self, from: $0.1) }
             expect(sources.count == 1 && sources.first?.source == .desktop && sources.first?.selectionRevision == "revision-0",
@@ -755,10 +755,62 @@ import Foundation
     }
     for (change, client) in recoveryCases {
         if change == "unchanged" {
-            expect(picks(client).count == 1 && picks(client).first?.displayID == secondary.id,
-                   "closed window restores the verified display through modern CAS after the delay")
+            expect(picks(client).count == 1 && picks(client).first?.displayID == main.id,
+                   "새 연결의 창 종료 복구도 과거 저장 화면 대신 물리 main을 원래 지연·CAS로 선택")
         } else {
             expect(picks(client).isEmpty, "closed-window recovery refuses changed \(change) without rebasing")
         }
     }
+    // Fresh logical connections start on the physical main; path handoff is the same session.
+    let startup = fresh()
+    startup.prepareAutomaticTicketCatalog(idle)
+    startup.lastViewport = Viewport(width: 900, height: 600, scale: 1, fps: 60)
+    startup.reconcileExtendedDesktopIntent()
+    expect(!startup.wantsExtendedDesktop && startup.pendingExtendedDesktop == nil && startup.allSent.isEmpty,
+           "새 iPad는 확장 생성/복구를 자동으로 요청하지 않음")
+    startup.deliverIdleCatalog(idle)
+    expect(picks(startup).count == 1 && picks(startup).first?.displayID == main.id &&
+           picks(startup).first?.origin == .automatic && picks(startup).first?.selectionRevision == idle.selectionRevision &&
+           picks(startup).first?.inventoryID == inventory,
+           "fresh idle에서 물리 isMain을 기존 인증·inventory·CAS automatic 경로로 한 번 시작")
+    for previousSource in [StreamSource.window(1001), .desktop] {
+        let reopened = chooseSecondary()
+        reopened.select(previousSource)
+        reopened.resumeSource = previousSource
+        reopened.wantsExtendedDesktop = true
+        reopened.connection = NWConnection()
+        reopened.beginAutomaticConnectionOpportunity(peer: reopened.connection)
+        expect(reopened.resumeSource == nil && reopened.expectedSourceIntent == nil && !reopened.wantsExtendedDesktop,
+               "새 논리 연결은 과거 창/확장 의도를 되살리지 않음")
+        reopened.deliverIdleCatalog(idle)
+        expect(picks(reopened).first?.displayID == main.id &&
+               !reopened.allSent.contains(where: { $0.0 == .selectSource }),
+               "과거 source가 \(previousSource)여도 새 연결은 창 복원 없이 물리 main")
+    }
+    let pathMove = chooseSecondary()
+    pathMove.connection = NWConnection()
+    pathMove.beginAutomaticConnectionOpportunity(peer: pathMove.connection, preservingExtendedDesktop: true)
+    pathMove.deliverIdleCatalog(idle)
+    expect(picks(pathMove).count == 1 && picks(pathMove).first?.displayID == secondary.id &&
+           picks(pathMove).first?.origin == .automatic,
+           "같은 논리 세션의 경로 handoff는 확인된 명시 화면과 automatic origin을 보존")
+    for active in [StreamSource.window(1001), .desktop] {
+        let busy = fresh(); var catalog = idle; catalog.active = active
+        catalog.activeDisplayID = secondary.id
+        busy.deliverIdleCatalog(catalog)
+        expect(busy.allSent.isEmpty && busy.remoteAudioControl.changes == 0,
+               "이미 \(active)가 활성인 Host를 human 흉내로 선점하지 않음")
+    }
+    let ownedMain = DisplayInfo(id: 77, name: "role만 신뢰", width: 1366, height: 1024,
+                               isMain: true, role: "ipadExtendedDesktop")
+    for candidates in [[ownedMain], [secondary, ownedMain],
+                       [DisplayInfo(id: 78, name: "미지원 role", width: 800, height: 600, isMain: true, role: "unknown")]] {
+        let missingPhysical = fresh(); var catalog = idle; catalog.displays = candidates
+        missingPhysical.deliverIdleCatalog(catalog)
+        expect(picks(missingPhysical).isEmpty, "물리 main이 없으면 확장/미지원 role을 대신 자동 선택하지 않음")
+    }
+    let roleAware = fresh(); var roleCatalog = idle; roleCatalog.displays = [ownedMain, main]
+    roleAware.deliverIdleCatalog(roleCatalog)
+    expect(picks(roleAware).first?.displayID == main.id, "이름이나 확장 role의 isMain보다 물리 isMain을 선택")
+
 }

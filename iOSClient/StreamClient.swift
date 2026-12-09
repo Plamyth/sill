@@ -575,7 +575,8 @@ final class StreamClient: ObservableObject {
     #if os(iOS)
     @Published private(set) var extendedDesktopControl: Int? { didSet { refreshExtendedDesktopAdmission() } }
     @Published private(set) var extendedDesktopProblem: String?
-    private var wantsExtendedDesktop = UIDevice.current.userInterfaceIdiom == .pad
+    private var wantsExtendedDesktop = false
+    private var preservesDisplayChoice = false
     private var extendedDesktopForeground = UIApplication.shared.applicationState == .active
     private var extendedDesktopAttempts = 0
     private var extendedDesktopRetryScheduled = false
@@ -1584,6 +1585,9 @@ final class StreamClient: ObservableObject {
               epoch.generation == list.inputGeneration,
               epoch.id != pending.epoch else { return }
         if pending.origin == .human {
+            #if os(iOS)
+            preservesDisplayChoice = true
+            #endif
             Self.rememberedDisplays[pending.display.macID] = pending.display
         }
         pendingDisplaySelection = nil
@@ -1642,14 +1646,22 @@ final class StreamClient: ObservableObject {
         guard !Self.noAutoDesktop, automaticDisplaySelection == 1,
               let macID = authenticatedDisplayMacID(), let launchID = sessionHost, !launchID.isEmpty,
               let inventory = displayInventoryID else { return false }
+        #if os(iOS)
+        let remembered = preservesDisplayChoice ? Self.rememberedDisplays[macID] : nil
+        #else
         let remembered = Self.rememberedDisplays[macID]
+        #endif
         let chosen: DisplayInfo?
         if let remembered, remembered.macID == macID, remembered.launchID == launchID,
            remembered.inventoryID == inventory,
            displays.filter({ $0.id == remembered.displayID }).count == 1 {
             chosen = displays.first { $0.id == remembered.displayID }
         } else {
+            #if os(iOS)
+            let main = displays.filter { $0.isMain && $0.role == nil }
+            #else
             let main = displays.filter(\.isMain)
+            #endif
             chosen = main.count == 1 ? main.first : nil
         }
         guard let chosen else { return false }
@@ -1754,6 +1766,12 @@ final class StreamClient: ObservableObject {
         #if os(iOS)
         let handoff: (intent: UInt64, deadline: TimeInterval?)? = preservingExtendedDesktop && wantsExtendedDesktop ?
             (explicitSourceIntent, pendingExtendedDesktop?.deadline ?? extendedDesktopHandoff?.deadline) : nil
+        preservesDisplayChoice = preservingExtendedDesktop
+        if !preservingExtendedDesktop {
+            wantsExtendedDesktop = false
+            resumeSource = nil
+            expectedSourceIntent = nil
+        }
         cancelExtendedDesktopRequest(release: preservingExtendedDesktop)
         extendedDesktopHandoff = handoff
         extendedDesktopControl = nil

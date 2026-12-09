@@ -5,9 +5,10 @@ import sys
 
 ROOT = Path(__file__).resolve().parents[3]
 HERE = Path(__file__).resolve().parent
-if len(sys.argv) != 2:
-    raise SystemExit('usage: run.py ABSOLUTE_FRESH_ROUTED_OUTPUT')
+if len(sys.argv) not in [2, 3] or len(sys.argv) == 3 and sys.argv[2] != '--preflight':
+    raise SystemExit('usage: run.py ABSOLUTE_FRESH_ROUTED_OUTPUT [--preflight]')
 OUT = Path(sys.argv[1])
+PREFLIGHT = len(sys.argv) == 3
 
 
 def instrument_main_owned(client):
@@ -113,4 +114,6 @@ program = ROOT/'Tests/checks/source-request/run.py'
 code = program.read_text().replace('sha = lambda data:', 'augment(inputs, block, root, here)\nsha = lambda data:', 1)
 code = code.replace("+ list((root/'Sources/StreamProtocol').glob('*.swift'))", "+ list((root/'Sources/StreamProtocol').glob('*.swift')) + list((root/'Tests/checks/ipad-extended-display').glob('*'))")
 sys.argv = [str(program), '--suite', 'client', '--output', str(OUT)]
+if PREFLIGHT:
+    sys.argv.append('--preflight')
 exec(compile(code, str(program), 'exec'), {'__file__': str(program), 'augment': augment})
