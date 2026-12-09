@@ -150,9 +150,6 @@
 		B2000001000000000000A007 /* PencilCanvas.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000001000000000000F007 /* PencilCanvas.swift */; };
 		B2000001000000000000A008 /* SceneFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000001000000000000F008 /* SceneFile.swift */; };
 		B2000001000000000000A009 /* SceneRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000001000000000000F009 /* SceneRenderer.swift */; };
-		D4200001000000000000A001 /* TestDestinationsPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4200001000000000000F001 /* TestDestinationsPolicy.swift */; };
-		D4200001000000000000A002 /* TestDestinationsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4200001000000000000F002 /* TestDestinationsModel.swift */; };
-		D4200001000000000000A003 /* TestDestinationsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4200001000000000000F003 /* TestDestinationsView.swift */; };
 		B2000001000000000000A013 /* CanvasPeleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000001000000000000F013 /* CanvasPeleView.swift */; };
 		B2000001000000000000A014 /* Pele in Resources */ = {isa = PBXBuildFile; fileRef = B2000001000000000000F014 /* Pele */; };
 		E7200001000000000000A001 /* OwnerBootstrapState.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7200001000000000000F001 /* OwnerBootstrapState.swift */; };
@@ -238,9 +235,6 @@
 		692330F22819543C672A4627 /* PencilCanvas.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000001000000000000F007 /* PencilCanvas.swift */; };
 		1FA506E49CA6FC22B8E6DBDC /* SceneFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000001000000000000F008 /* SceneFile.swift */; };
 		EA22FC2F0D4E43B6987C2EBC /* SceneRenderer.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000001000000000000F009 /* SceneRenderer.swift */; };
-		896C62CBA18F0ED33A685943 /* TestDestinationsPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4200001000000000000F001 /* TestDestinationsPolicy.swift */; };
-		CC9E39866B6DD69876A3A88E /* TestDestinationsModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4200001000000000000F002 /* TestDestinationsModel.swift */; };
-		8B4D9E8A5DAC7670F8D7B19F /* TestDestinationsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D4200001000000000000F003 /* TestDestinationsView.swift */; };
 		BC19A867F7B274D2FE4D33B8 /* CanvasPeleView.swift in Sources */ = {isa = PBXBuildFile; fileRef = B2000001000000000000F013 /* CanvasPeleView.swift */; };
 		88DE106CBA3D5BCA0658D3A4 /* Pele in Resources */ = {isa = PBXBuildFile; fileRef = B2000001000000000000F014 /* Pele */; };
 		6C23CBF449EF8C657EE497F0 /* OwnerBootstrapState.swift in Sources */ = {isa = PBXBuildFile; fileRef = E7200001000000000000F001 /* OwnerBootstrapState.swift */; };
@@ -400,9 +394,6 @@
 		B2000001000000000000F007 /* PencilCanvas.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PencilCanvas.swift; sourceTree = "<group>"; };
 		B2000001000000000000F008 /* SceneFile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneFile.swift; sourceTree = "<group>"; };
 		B2000001000000000000F009 /* SceneRenderer.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SceneRenderer.swift; sourceTree = "<group>"; };
-		D4200001000000000000F001 /* TestDestinationsPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestDestinations/TestDestinationsPolicy.swift; sourceTree = "<group>"; };
-		D4200001000000000000F002 /* TestDestinationsModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestDestinations/TestDestinationsModel.swift; sourceTree = "<group>"; };
-		D4200001000000000000F003 /* TestDestinationsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TestDestinations/TestDestinationsView.swift; sourceTree = "<group>"; };
 		B2000001000000000000F013 /* CanvasPeleView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CanvasPeleView.swift; sourceTree = "<group>"; };
 		B2000001000000000000F014 /* Pele */ = {isa = PBXFileReference; lastKnownFileType = folder; path = Pele; sourceTree = "<group>"; };
 		E7200001000000000000F001 /* OwnerBootstrapState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "OwnerBootstrapState.swift"; sourceTree = "<group>"; };
@@ -461,9 +452,6 @@
 				D4240001000000000000F001 /* IPadAppUpdate.swift */,
 				A1000001000000000000F011 /* StreamClient+Viewport.swift */,
 				A1000001000000000000F010 /* DiagnosticsHUD.swift */,
-				D4200001000000000000F001 /* TestDestinationsPolicy.swift */,
-				D4200001000000000000F002 /* TestDestinationsModel.swift */,
-				D4200001000000000000F003 /* TestDestinationsView.swift */,
 				A1000001000000000000F008 /* StreamScreen.swift */,
 				A1000001000000000000F00A /* PortraitStreamScreen.swift */,
 				A1000001000000000000F501 /* PhonePortraitLayout.swift */,
@@ -814,9 +802,6 @@
 				D4240001000000000000A001 /* IPadAppUpdate.swift in Sources */,
 				A1000001000000000000A011 /* StreamClient+Viewport.swift in Sources */,
 				A1000001000000000000A010 /* DiagnosticsHUD.swift in Sources */,
-				D4200001000000000000A001 /* TestDestinationsPolicy.swift in Sources */,
-				D4200001000000000000A002 /* TestDestinationsModel.swift in Sources */,
-				D4200001000000000000A003 /* TestDestinationsView.swift in Sources */,
 				A1000001000000000000A007 /* StreamScreen.swift in Sources */,
 				A1000001000000000000A009 /* PortraitStreamScreen.swift in Sources */,
 				A1000001000000000000A501 /* PhonePortraitLayout.swift in Sources */,
@@ -961,9 +946,6 @@
 				D4240001000000000000B001 /* IPadAppUpdate.swift in Sources */,
 				4F02749E779DC0FD4C8B8620 /* StreamClient+Viewport.swift in Sources */,
 				4A7B0B6188FCC59DACD77366 /* DiagnosticsHUD.swift in Sources */,
-				896C62CBA18F0ED33A685943 /* TestDestinationsPolicy.swift in Sources */,
-				CC9E39866B6DD69876A3A88E /* TestDestinationsModel.swift in Sources */,
-				8B4D9E8A5DAC7670F8D7B19F /* TestDestinationsView.swift in Sources */,
 				EC1A88FD83DB5889F52D612B /* StreamScreen.swift in Sources */,
 				371996F7903B6BC02EDD0133 /* PortraitStreamScreen.swift in Sources */,
 				AE9DD33E62CB7CF35C7F9B08 /* PhonePortraitLayout.swift in Sources */,
@@ -1208,7 +1190,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 92;
+				CURRENT_PROJECT_VERSION = 93;
 				DEVELOPMENT_ASSET_PATHS = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -1244,7 +1226,7 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 92;
+				CURRENT_PROJECT_VERSION = 93;
 				DEVELOPMENT_ASSET_PATHS = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;

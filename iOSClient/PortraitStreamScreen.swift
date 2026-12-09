@@ -163,7 +163,6 @@ struct PortraitStreamScreen: View {
     let menusOpened: () -> Void
     let menusClosed: () -> Void
     let openCanvas: () -> Void
-    let openTestDestinations: () -> Void
     /// The panel's open and close motion, scaled about the given point (see `StreamScreen`).
     let settingsTransition: (_ anchor: UnitPoint) -> AnyTransition
     /// The stream panel's size in points, for the viewport `StreamScreen` sends the host.
@@ -436,7 +435,7 @@ struct PortraitStreamScreen: View {
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
         let layout = IPadToolbarLayout(width: width, baseButtons: isPad ? 4 : 3, buttonWidth: metrics.buttonWidth,
                                       gap: 12, thumbWidth: metrics.thumbWidth,
-                                      isPad: isPad)
+                                      isPad: isPad, hasMenus: client.menus.hasMenus)
         return HStack(spacing: 12) {
             appsButton(width: layout.buttonWidth)
 
@@ -461,9 +460,6 @@ struct PortraitStreamScreen: View {
                     }
                 }
                 .accessibilityIdentifier("openCanvasBridge")
-                barButton(open: false, symbol: "globe", label: "테스트", width: layout.buttonWidth,
-                          accessibilityLabel: "프로젝트 테스트 열기", action: openTestDestinations)
-                    .accessibilityIdentifier("openTestDestinations")
             }
 
 
@@ -481,7 +477,7 @@ struct PortraitStreamScreen: View {
                                       radius: metrics.buttonRadius, iconSize: metrics.buttonIcon,
                                       spacing: metrics.buttonSpacing, settingsOpen: settingsOpen,
                                       openSettings: { setSettings(!settingsOpen, true) },
-                                      openCanvas: openCanvas, openTestDestinations: openTestDestinations,
+                                      openCanvas: openCanvas,
                                       onOpenChange: workspaceMenuChanged)
                         .tourTarget(.settings)
                 } else {

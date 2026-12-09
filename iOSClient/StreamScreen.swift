@@ -202,11 +202,6 @@ enum IPadViewportSizing {
     }
 }
 
-private enum IPadWorkspace: String, Identifiable {
-    case canvas, testDestinations
-    var id: String { rawValue }
-}
-
 /// Sill's hold on the device's own auto-lock (UIApplication.isIdleTimerDisabled) across its windows
 /// (DeviceIdlePolicy, PR #230). Each window's WindowSessionObserver says which session it shows and
 /// in which UIWindow, both weak as MacMenuHub's are, so a window that closed leaves nothing, whether
@@ -306,7 +301,7 @@ final class DeviceIdleTimer {
 
 struct StreamScreen: View {
     @ObservedObject var client: StreamClient
-    @State private var workspace: IPadWorkspace?
+    @State private var canvasPresented = false
     @State private var drawerOpen = false
     @State private var menuOpen = false
     @State private var workspaceMenuOpen = false
@@ -624,24 +619,19 @@ struct StreamScreen: View {
                 .allowsHitTesting(!overlayShown && tour == nil)
         }
         .background(Color.black)
-        .fullScreenCover(item: $workspace) { destination in
-            switch destination {
-            case .canvas:
-                VStack(spacing: 0) {
-                    HStack {
-                        Text("그림판")
-                        Spacer()
-                        Button("Mac 화면") { workspace = nil }
-                            .accessibilityIdentifier("closeCanvasBridge")
-                    }
-                    .padding(12)
-                    CanvasWorkspace()
+        .fullScreenCover(isPresented: $canvasPresented) {
+            VStack(spacing: 0) {
+                HStack {
+                    Text("그림판")
+                    Spacer()
+                    Button("Mac 화면") { canvasPresented = false }
+                        .accessibilityIdentifier("closeCanvasBridge")
                 }
-                .background(Color.black.ignoresSafeArea())
-                .preferredColorScheme(.dark)
-            case .testDestinations:
-                TestDestinationsView()
+                .padding(12)
+                CanvasWorkspace()
             }
+            .background(Color.black.ignoresSafeArea())
+            .preferredColorScheme(.dark)
         }
         .overlayPreferenceValue(WindowMenuAnchorKey.self) { anchor in
             if let anchor, let id = windowMenu, let window = client.windows.first(where: { $0.id == id }) {
@@ -1188,7 +1178,7 @@ struct StreamScreen: View {
         if tour != nil { takers.insert(.tour) }
         if drawerOpen { takers.insert(.drawer) }
         if menusOpen || menuOpen || displayMenuOpen || workspaceMenuOpen || windowMenu != nil { takers.insert(.menus) }
-        if workspace != nil || client.appUpdatePresented { takers.insert(.workspace) }
+        if canvasPresented || client.appUpdatePresented { takers.insert(.workspace) }
         if client.audioRouteChooserPresented { takers.insert(.audio) }
         if scenePhase != .active { takers.insert(.inactive) }
         return takers
@@ -1915,7 +1905,7 @@ struct StreamScreen: View {
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
         let layout = IPadToolbarLayout(width: width - 2 * bar.padding, baseButtons: isPad ? 5 : 4,
                                       buttonWidth: bar.buttonWidth, gap: bar.gap, thumbWidth: bar.thumbWidth,
-                                      isPad: isPad)
+                                      isPad: isPad, hasMenus: client.menus.hasMenus)
         return VStack(spacing: 0) {
             if !hidden {
                 TopBar(client: client, metrics: bar, stripWidth: stripWidth, drawerOpen: $drawerOpen,
@@ -1924,8 +1914,7 @@ struct StreamScreen: View {
                        settingsOpen: settingsOpen,
                        menusFit: layout.menusInline, workspaceInline: layout.workspaceInline,
                        buttonWidth: layout.buttonWidth,
-                       openCanvas: { workspace = .canvas },
-                       openTestDestinations: { workspace = .testDestinations },
+                       openCanvas: { canvasPresented = true },
                        toggleKeyboard: { overlay.toggleKeyboard() },
                        setSettings: { setSettings($0, restoreKeyboard: $1) },
                        menusOpened: menusOpened, menusClosed: menusClosed,
@@ -1948,8 +1937,7 @@ struct StreamScreen: View {
                              settingsOpen: settingsOpen,
                              setSettings: { setSettings($0, restoreKeyboard: $1) },
                              menusOpened: menusOpened, menusClosed: menusClosed,
-                             openCanvas: { workspace = .canvas },
-                             openTestDestinations: { workspace = .testDestinations },
+                             openCanvas: { canvasPresented = true },
                              settingsTransition: { settingsTransition(anchor: $0) },
                              onPanelSize: { if !preview { panelSize = $0 } },
                              displayMenuChanged: { displayMenuOpen = $0 },
@@ -2260,13 +2248,13 @@ struct IPadToolbarLayout {
     let menusInline: Bool
     let buttonWidth: CGFloat
 
-    init(width: CGFloat, baseButtons: Int, buttonWidth: CGFloat, gap: CGFloat, thumbWidth: CGFloat, isPad: Bool) {
+    init(width: CGFloat, baseButtons: Int, buttonWidth: CGFloat, gap: CGFloat, thumbWidth: CGFloat, isPad: Bool, hasMenus: Bool) {
         self.buttonWidth = isPad
             ? min(buttonWidth, max(44, (width - CGFloat(baseButtons) * gap - thumbWidth - 16) / CGFloat(baseButtons)))
             : buttonWidth
-        workspaceInline = isPad && MacMenuButton.fits(width: width, buttons: baseButtons + 2,
+        workspaceInline = isPad && MacMenuButton.fits(width: width, buttons: baseButtons + (hasMenus ? 2 : 1),
                                                      buttonWidth: self.buttonWidth, gap: gap, thumbWidth: thumbWidth)
-        menusInline = MacMenuButton.fits(width: width, buttons: baseButtons + (workspaceInline ? 2 : 0) + 1,
+        menusInline = MacMenuButton.fits(width: width, buttons: baseButtons + 1,
                                         buttonWidth: self.buttonWidth, gap: gap, thumbWidth: thumbWidth)
     }
 }
@@ -2281,7 +2269,6 @@ struct IPadWorkspaceMenu: View {
     let settingsOpen: Bool
     let openSettings: () -> Void
     let openCanvas: () -> Void
-    let openTestDestinations: () -> Void
 
     let onOpenChange: (Bool) -> Void
 
@@ -2299,7 +2286,7 @@ struct IPadWorkspaceMenu: View {
         .accessibilityHidden(true)
         .overlay {
             IPadWorkspaceMenuTrigger(settingsOpen: settingsOpen, openSettings: openSettings,
-                openCanvas: openCanvas, openTestDestinations: openTestDestinations,
+                openCanvas: openCanvas,
                 openAppUpdate: openAppUpdate,
                 onOpenChange: onOpenChange)
         }
@@ -2311,7 +2298,6 @@ private struct IPadWorkspaceMenuTrigger: UIViewRepresentable {
     let settingsOpen: Bool
     let openSettings: () -> Void
     let openCanvas: () -> Void
-    let openTestDestinations: () -> Void
     let openAppUpdate: () -> Void
     let onOpenChange: (Bool) -> Void
 
@@ -2322,7 +2308,7 @@ private struct IPadWorkspaceMenuTrigger: UIViewRepresentable {
         button.backgroundColor = .clear
         button.isAccessibilityElement = true
         button.accessibilityTraits = .button
-        button.accessibilityLabel = "더 보기. 설정, 그림판, 프로젝트 테스트, iPad 앱 업데이트"
+        button.accessibilityLabel = "더 보기. 설정, 그림판, iPad 앱 업데이트"
         button.accessibilityIdentifier = "workspaceOverflow"
         updateUIView(button, context: context)
         return button
@@ -2335,7 +2321,6 @@ private struct IPadWorkspaceMenuTrigger: UIViewRepresentable {
         button.menu = UIMenu(children: [
             UIAction(title: title, image: UIImage(systemName: "gearshape")) { _ in openSettings() },
             UIAction(title: "그림판", image: UIImage(systemName: "pencil.tip.crop.circle")) { _ in openCanvas() },
-            UIAction(title: "프로젝트 테스트", image: UIImage(systemName: "globe")) { _ in openTestDestinations() },
             UIAction(title: "iPad 앱 업데이트", image: UIImage(systemName: "arrow.down.app")) { _ in openAppUpdate() }
         ])
     }
@@ -2356,7 +2341,6 @@ private struct TopBar: View {
     let workspaceInline: Bool
     let buttonWidth: CGFloat
     let openCanvas: () -> Void
-    let openTestDestinations: () -> Void
     let toggleKeyboard: () -> Void
     /// Opens or closes the Settings panel; the second argument says whether closing puts the
     /// keyboard back (see `StreamScreen.setSettings`).
@@ -2397,9 +2381,6 @@ private struct TopBar: View {
                 button(open: false, symbol: "pencil.tip.crop.circle", label: "그림판",
                        accessibilityLabel: "그림판 열기", action: openCanvas)
                     .accessibilityIdentifier("openCanvasBridge")
-                button(open: false, symbol: "globe", label: "테스트",
-                       accessibilityLabel: "프로젝트 테스트 열기", action: openTestDestinations)
-                    .accessibilityIdentifier("openTestDestinations")
             }
 
             // Text size: the host sizes the Mac window to the panel divided by this scale, so a
@@ -2423,7 +2404,7 @@ private struct TopBar: View {
                     IPadWorkspaceMenu(width: buttonWidth, height: metrics.buttonHeight,
                                       spacing: metrics.buttonSpacing, settingsOpen: settingsOpen,
                                       openSettings: { setSettings(!settingsOpen, true) },
-                                      openCanvas: openCanvas, openTestDestinations: openTestDestinations,
+                                      openCanvas: openCanvas,
                                       onOpenChange: workspaceMenuChanged)
                 } else {
                     button(open: settingsOpen, symbol: "gearshape", label: "설정",

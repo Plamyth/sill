@@ -73,10 +73,10 @@ func checkToolbarBounds() {
         let available = width - 2 * padding
         for hasMenus in [false, true] {
             let layout = IPadToolbarLayout(width: available, baseButtons: base,
-                                          buttonWidth: button, gap: gap, thumbWidth: thumb, isPad: true)
-            precondition(layout.workspaceInline == workspace, "Wrong workspace placement at \(width) pt")
+                                          buttonWidth: button, gap: gap, thumbWidth: thumb, isPad: true, hasMenus: hasMenus)
+            precondition(layout.workspaceInline == (workspace || !hasMenus && menus), "Wrong workspace placement at \(width) pt")
             precondition(layout.menusInline == menus, "Wrong menu placement at \(width) pt")
-            let count = base + (layout.workspaceInline ? 2 : 0) + (hasMenus && layout.menusInline ? 1 : 0)
+            let count = base + (layout.workspaceInline ? 1 : 0) + (hasMenus && layout.menusInline ? 1 : 0)
             let controls = CGFloat(count) * (layout.buttonWidth + gap)
             precondition(controls <= available, "Controls overflow at \(width) pt")
             precondition(layout.buttonWidth >= 44 && height >= 44, "Touch target shrank")
@@ -101,14 +101,18 @@ func checkToolbarBounds() {
            height: regularLandscape.buttonHeight, gap: regularLandscape.gap, thumb: regularLandscape.thumbWidth,
            workspace: true, menus: true)
     for base in [4, 5] {
-        let threshold = CGFloat(base + 2) * (l.buttonWidth + l.gap) + l.thumbWidth + 16
-        for delta: CGFloat in [-1, 0, 1] {
-            let layout = IPadToolbarLayout(width: threshold + delta, baseButtons: base,
-                                          buttonWidth: l.buttonWidth, gap: l.gap, thumbWidth: l.thumbWidth, isPad: true)
-            precondition(layout.workspaceInline == (delta >= 0), "Workspace fit boundary is wrong")
+        for hasMenus in [false, true] {
+            let count = base + (hasMenus ? 2 : 1)
+            let threshold = CGFloat(count) * (l.buttonWidth + l.gap) + l.thumbWidth + 16
+            for delta: CGFloat in [-1, 0, 1] {
+                let layout = IPadToolbarLayout(width: threshold + delta, baseButtons: base,
+                                              buttonWidth: l.buttonWidth, gap: l.gap, thumbWidth: l.thumbWidth,
+                                              isPad: true, hasMenus: hasMenus)
+                precondition(layout.workspaceInline == (delta >= 0), "Workspace fit boundary is wrong")
+            }
         }
         let phone = IPadToolbarLayout(width: 2000, baseButtons: base, buttonWidth: l.buttonWidth,
-                                     gap: l.gap, thumbWidth: l.thumbWidth, isPad: false)
+                                     gap: l.gap, thumbWidth: l.thumbWidth, isPad: false, hasMenus: false)
         precondition(!phone.workspaceInline, "iPad workspace leaked into phone toolbar")
         precondition(phone.buttonWidth == l.buttonWidth, "Phone button width changed")
     }

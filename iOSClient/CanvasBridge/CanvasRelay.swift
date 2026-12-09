@@ -299,11 +299,6 @@ struct CanvasRelay {
         ControlRoomEventStream.updates(request:try request("/control-room/events"),retaining:projection)
     }
 
-    func testDestinations() async throws -> TestDestinationCatalog {
-        let envelope = try await response(request("/control-room/projection"), as: TestDestinationsEnvelope.self)
-        return try envelope.validated()
-    }
-
     private func vaultURL(_ endpoint: String, path: String) throws -> String {
         guard let root = URL(string:address),
               let url = URL(string:endpoint,relativeTo:root),
