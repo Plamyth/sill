@@ -787,6 +787,15 @@ import Foundation
                !reopened.allSent.contains(where: { $0.0 == .selectSource }),
                "과거 source가 \(previousSource)여도 새 연결은 창 복원 없이 물리 main")
     }
+    let automaticPathMove = fresh()
+    seed(automaticPathMove)
+    automaticPathMove.deliverIdleCatalog(idle)
+    automaticPathMove.deliverIdleCatalog(acknowledge(main))
+    automaticPathMove.connection = NWConnection()
+    automaticPathMove.beginAutomaticConnectionOpportunity(peer: automaticPathMove.connection, preservingExtendedDesktop: true)
+    automaticPathMove.deliverIdleCatalog(idle)
+    expect(picks(automaticPathMove).count == 1 && picks(automaticPathMove).first?.displayID == main.id,
+           "주 모니터 자동 시작 뒤 handoff가 이전 논리 연결의 secondary 캐시를 되살리지 않음")
     let pathMove = chooseSecondary()
     pathMove.connection = NWConnection()
     pathMove.beginAutomaticConnectionOpportunity(peer: pathMove.connection, preservingExtendedDesktop: true)

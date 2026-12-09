@@ -1766,8 +1766,8 @@ final class StreamClient: ObservableObject {
         #if os(iOS)
         let handoff: (intent: UInt64, deadline: TimeInterval?)? = preservingExtendedDesktop && wantsExtendedDesktop ?
             (explicitSourceIntent, pendingExtendedDesktop?.deadline ?? extendedDesktopHandoff?.deadline) : nil
-        preservesDisplayChoice = preservingExtendedDesktop
         if !preservingExtendedDesktop {
+            preservesDisplayChoice = false
             wantsExtendedDesktop = false
             resumeSource = nil
             expectedSourceIntent = nil
