@@ -60,10 +60,14 @@ public struct DisplayInfo: Codable, Equatable, Identifiable {
     public var height: Int
     public var isMain: Bool
     public var role: String?
+    public var stableIdentity: String?
+    public var bounds: DisplayBounds?
 
-    public init(id: UInt32, name: String, width: Int, height: Int, isMain: Bool, role: String? = nil) {
+    public init(id: UInt32, name: String, width: Int, height: Int, isMain: Bool, role: String? = nil, stableIdentity: String? = nil, bounds: DisplayBounds? = nil) {
         self.id = id; self.name = name; self.width = width; self.height = height; self.isMain = isMain
         self.role = role
+        self.stableIdentity = stableIdentity
+        self.bounds = bounds
     }
 }
 
