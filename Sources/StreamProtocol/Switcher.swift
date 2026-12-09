@@ -118,7 +118,11 @@ public struct AppInfo: Codable, Hashable, Identifiable {
     public var name: String
     public var bundleID: String
 
-    public init(name: String, bundleID: String) { self.name = name; self.bundleID = bundleID }
+    public var isRunning: Bool?
+
+    public init(name: String, bundleID: String, isRunning: Bool? = nil) {
+        self.name = name; self.bundleID = bundleID; self.isRunning = isRunning
+    }
 }
 
 public struct WindowList: Codable {
@@ -149,6 +153,7 @@ public struct WindowList: Codable {
     public var sentry: SentryState?
     public var audioForwarding: AudioForwardingCatalog?
     public var providerCalls: Int?
+    public var appActivation: Int?
     public var configuredCraftActions: Int?
     public var audioPrivacy: AudioPrivacyState?
 
@@ -183,7 +188,7 @@ public struct WindowList: Codable {
                 displaySelection: Int? = nil, displays: [DisplayInfo]? = nil, displayInventoryID: UUID? = nil,
                 activeDisplayID: UInt32? = nil, desktopSelectionRequired: Bool? = nil,
                 dockApps: [AppInfo]? = nil, providerCalls: Int? = nil, configuredCraftActions: Int? = nil,
-                sourceSelectionAdmission: SourceSelectionAdmission? = nil, extendedDesktopControl: Int? = nil) {
+                sourceSelectionAdmission: SourceSelectionAdmission? = nil, extendedDesktopControl: Int? = nil, appActivation: Int? = nil) {
         self.macName = macName; self.windows = windows; self.active = active; self.launchID = launchID
         self.hostVersion = hostVersion; self.protocol = `protocol`; self.gestures = gestures
         self.selectionRevision = selectionRevision
@@ -202,6 +207,7 @@ public struct WindowList: Codable {
         self.desktopSelectionRequired = desktopSelectionRequired
         self.dockApps = dockApps
         self.providerCalls = providerCalls
+        self.appActivation = appActivation
         self.configuredCraftActions = configuredCraftActions
         self.sourceSelectionAdmission = sourceSelectionAdmission
     }
