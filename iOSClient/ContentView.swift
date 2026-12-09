@@ -2020,6 +2020,8 @@ struct ConnectScreen: View {
     }
 }
 
+#endif
+
 /// This app's version and build, "Sill 0.6.2 (1400)" (VersionLabel), at the bottom of the connect
 /// screen's footer and as the Settings panel's last line (Noah, 2026-11-11; docs/version-label-plan.md),
 /// in the muted colour, at the size of the text around it (the footnote style both give it). One
@@ -2058,6 +2060,8 @@ extension VersionLabel {
         return VersionLabel(info: info)
     }()
 }
+
+#if DEBUG || !os(iOS)
 
 /// The connect screen's column inside the scroll view that sits above its footer. The column sits
 /// where it would without a footer: centred in `centreHeight` (the whole height, or the Duo's top
