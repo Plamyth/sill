@@ -32,8 +32,10 @@ final class Remote { var paired = true; func isPaired(_ fingerprint: Data) -> Bo
     var callbacks: [(NSRunningApplication?, Error?) -> Void] = []
     var opens = 0
     var installed = true
+    var onLookup: (() -> Void)?
     func urlForApplication(withBundleIdentifier id: String) -> URL? {
-        installed ? URL(fileURLWithPath: "/inert/app") : nil
+        onLookup?()
+        return installed ? URL(fileURLWithPath: "/inert/app") : nil
     }
     func openApplication(at url: URL, configuration: OpenConfiguration, completionHandler: @escaping (NSRunningApplication?, Error?) -> Void) {
         precondition(!configuration.activates)
@@ -55,7 +57,9 @@ final class AXUIElement {}
     static func raise(_ element: AXUIElement) -> Bool { raised += 1; onRaise?(); return raiseSuccess }
     static func makeKey(_ element: AXUIElement) { keyed += 1 }
 }
+struct Bundle { static let main = Bundle(); var bundleIdentifier: String? { "com.example.host" } }
 final class WindowCatalog {
+    static let ownPID: pid_t = 99
     var windows: [UInt32: Window] = [12: Window()]
     func window(id: UInt32) -> Window? { windows[id] }
     static func isPrivateApplication(_ bundleID: String) -> Bool { bundleID == "com.openai.sky.CUAService" }
@@ -70,6 +74,7 @@ final class WindowCatalog {
     var incarnation = UUID()
     var isClosed = false
     var rectReady = true
+    var hasPendingLaunch = false
     var selectionRevision = "unchanged"
     var displayID: UInt32? = 1
     func inputRect(generation: String?, epoch: UUID?) -> Int? {
@@ -101,7 +106,7 @@ final class Server {
     var remote: Remote? = Remote()
     let catalog = WindowCatalog()
     let sizer = WindowSizer()
-    let applicationActivation = ApplicationActivationController<ObjectIdentifier>()
+    var applicationActivation = ApplicationActivationController<ObjectIdentifier>()
     __PRODUCTION_ACTIVATION__
 
     func send(_ request: ActivateApplication, connection: NWConnection) {
@@ -126,7 +131,7 @@ final class Server {
                 host.inputFence.negotiate(id, supportsScoped: true)
             } else { precondition(!host.inputFence.contains(id)) }
             SessionLock.shared.allowed = true
-            NSWorkspace.shared.callbacks = []; NSWorkspace.shared.opens = 0; NSWorkspace.shared.installed = true
+            NSWorkspace.shared.callbacks = []; NSWorkspace.shared.opens = 0; NSWorkspace.shared.installed = true; NSWorkspace.shared.onLookup = nil
             NSRunningApplication.apps = [app]
             WindowSizer.raised = 0; WindowSizer.keyed = 0; WindowSizer.raiseSuccess = true; WindowSizer.onRaise = nil
             return (host, connection, lane, ActivateApplication(requestID: UUID(), bundleID: "com.example.app", generation: lane.generation, videoEpoch: lane.epoch?.id), app)
@@ -160,6 +165,37 @@ final class Server {
             host.send(request, connection: connection); await settle(app)
             precondition(app.activations == 1 && host.server.sent.last?.status == .activated)
         }
+        for idle in [false, true] {
+            let (host, connection, lane, request, app) = setup(idle: idle)
+            lane.hasPendingLaunch = true
+            host.send(request, connection: connection)
+            precondition(NSWorkspace.shared.opens == 0 && app.activations == 0 && host.server.sent.last?.status == .refused)
+            lane.hasPendingLaunch = false
+            var own = request; own.requestID = UUID(); own.bundleID = "com.example.host"
+            host.send(own, connection: connection)
+            precondition(NSWorkspace.shared.opens == 0 && host.server.sent.last?.status == .refused)
+            own.requestID = UUID(); own.bundleID = request.bundleID
+            host.send(own, connection: connection); app.processIdentifier = WindowCatalog.ownPID
+            await settle(app)
+            precondition(app.activations == 0 && host.server.sent.last?.status == .refused)
+        }
+        do {
+            let (host, connection, _, request, app) = setup()
+            host.applicationActivation = ApplicationActivationController<ObjectIdentifier>(timeout: .milliseconds(20))
+            NSWorkspace.shared.onLookup = { Thread.sleep(forTimeInterval: 0.04) }
+            host.send(request, connection: connection)
+            precondition(NSWorkspace.shared.opens == 0 && app.activations == 0, "deadline after lookup must stop initial OS open")
+            precondition(host.server.sent.last?.status == .failed)
+        }
+        do {
+            let (host, connection, _, original, app) = setup()
+            host.applicationActivation = ApplicationActivationController<ObjectIdentifier>(timeout: .milliseconds(20))
+            host.sizer.onResolve = { Thread.sleep(forTimeInterval: 0.04) }
+            var request = original; request.windowID = 12
+            host.send(request, connection: connection); await settle(app)
+            precondition(app.activations == 0 && WindowSizer.raised == 0 && WindowSizer.keyed == 0)
+            precondition(host.server.sent.last?.status == .failed)
+        }
         let cases: [(String, (Coordinator, NWConnection, Lane) -> Void)] = [
             ("stale connection", { h, _, _ in h.server.current = false }),
             ("replaced connection", { h, c, _ in h.connections[ObjectIdentifier(c)] = NWConnection() }),
@@ -169,6 +205,7 @@ final class Server {
             ("missing fingerprint", { h, c, _ in h.routes[ObjectIdentifier(c)]?.fingerprint = nil }),
             ("locked", { _, _, _ in SessionLock.shared.allowed = false }),
             ("closed lane", { _, _, l in l.isClosed = true }),
+            ("old launch started", { _, _, l in l.hasPendingLaunch = true }),
             ("stale generation", { _, _, l in l.generation = "new" }),
             ("stale epoch", { _, _, l in l.epoch = nil }),
             ("capture not ready", { _, _, l in l.rectReady = false }),

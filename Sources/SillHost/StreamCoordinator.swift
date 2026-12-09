@@ -1597,7 +1597,8 @@ package final class StreamCoordinator {
     private func applicationActivationIsCurrent(_ request: ActivateApplication, connection: NWConnection,
                                                 participation: ApplicationActivationParticipation) -> Bool {
         let id = ObjectIdentifier(connection)
-        guard !shuttingDown, !synthetic, server.connectionIsCurrent(connection),
+        guard request.bundleID != Bundle.main.bundleIdentifier,
+              !shuttingDown, !synthetic, server.connectionIsCurrent(connection),
               connections[id] === connection, connection.state == .ready,
               let route = routes[id], route.encrypted, let fingerprint = route.fingerprint,
               remote?.isPaired(fingerprint) == true,
@@ -1605,7 +1606,7 @@ package final class StreamCoordinator {
               SessionLock.shared.unlocked(testHost: false),
               server.sentryAdmission.allowsActions(id) else { return false }
         if independentStreamsEnabled {
-            guard let lane = peerStreams[id], lane.generation == request.generation else { return false }
+            guard let lane = peerStreams[id], !lane.hasPendingLaunch, lane.generation == request.generation else { return false }
             if lane.source == .none {
                 return request.videoEpoch == nil && lane.epoch == nil && lane.state.pending == nil
             }
@@ -1613,7 +1614,7 @@ package final class StreamCoordinator {
                 server.sentryAdmission.allows(id, epoch: request.videoEpoch) &&
                 lane.inputRect(generation: request.generation, epoch: request.videoEpoch) != nil
         }
-        guard !switching, inputGeneration == request.generation, inputFence.contains(id) else { return false }
+        guard !switching, pendingLaunch == nil, inputGeneration == request.generation, inputFence.contains(id) else { return false }
         if active == .none { return request.videoEpoch == nil && videoEpoch == nil && pendingLaunch == nil }
         return request.videoEpoch != nil && videoEpoch?.id == request.videoEpoch &&
             videoEpoch?.generation == request.generation && server.sentryAdmission.allows(id, epoch: request.videoEpoch)
@@ -1626,7 +1627,7 @@ package final class StreamCoordinator {
         applicationActivation.handle(request, from: ObjectIdentifier(connection), current: { [weak self, weak connection] in
             guard let self, let connection else { return false }
             return self.applicationActivationIsCurrent(request, connection: connection, participation: participation)
-        }, open: { [weak self, weak connection] bundleID, completion in
+        }, open: { [weak self, weak connection] bundleID, operationIsCurrent, completion in
             guard let self, let connection,
                   self.applicationActivationIsCurrent(request, connection: connection, participation: participation),
                   self.applicationActivationWindowIsCurrent(request),
@@ -1638,13 +1639,14 @@ package final class StreamCoordinator {
             let options = NSWorkspace.OpenConfiguration()
             options.activates = false
             guard self.applicationActivationIsCurrent(request, connection: connection, participation: participation),
-                  self.applicationActivationWindowIsCurrent(request) else { completion(nil); return }
+                  self.applicationActivationWindowIsCurrent(request), operationIsCurrent() else { completion(nil); return }
             NSWorkspace.shared.openApplication(at: url, configuration: options) { [weak self, weak connection] app, error in
                 Task { @MainActor in
                     guard error == nil, let app, app.bundleIdentifier == bundleID else { completion(nil); return }
-                    completion({ [weak self, weak connection] in
+                    completion({ [weak self, weak connection] operationIsCurrent in
                         guard let self, let connection else { return .refused }
-                        return self.performApplicationActivation(request, app: app, connection: connection, participation: participation)
+                        return self.performApplicationActivation(request, app: app, connection: connection,
+                            participation: participation, operationIsCurrent: operationIsCurrent)
                     })
                 }
             }
@@ -1667,11 +1669,13 @@ package final class StreamCoordinator {
 
     private func performApplicationActivation(_ request: ActivateApplication, app: NSRunningApplication,
                                                connection: NWConnection,
-                                               participation: ApplicationActivationParticipation) -> ApplicationActivationResult.Status {
+                                               participation: ApplicationActivationParticipation,
+                                               operationIsCurrent: @escaping @MainActor () -> Bool) -> ApplicationActivationResult.Status {
         func current() -> Bool {
-            applicationActivationIsCurrent(request, connection: connection, participation: participation)
+            applicationActivationIsCurrent(request, connection: connection, participation: participation) && operationIsCurrent()
         }
         guard current() else { return .refused }
+        guard app.processIdentifier != WindowCatalog.ownPID else { return .refused }
         guard !app.isTerminated, app.bundleIdentifier == request.bundleID,
               applicationActivationWindowIsCurrent(request, pid: app.processIdentifier) else { return .failed }
         let element: AXUIElement?

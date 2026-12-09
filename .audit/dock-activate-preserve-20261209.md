@@ -36,3 +36,15 @@ Dock getter 및 launch/terminate observer는 생산 함수 원문을 fake worksp
 초기 missing DTO 실패는 red.log에 보존했다. 검사 도구의 비교식 오인 regex와 fake Bundle enum의 생성 불가 오류를 수정했고 최종 전체 전용 검사는 통과했다. 해당 오류는 생산 코드 결함이나 SDK 실패가 아니다. 중간 도구 출력에서 전사한 실패 이력은 failure-history.json이며 최종 통과 로그와 구분한다.
 
 근거 디렉터리는 /Volumes/BT-Workspace/Development-Outputs/CCR-Vision/dock-activate-preserve-20261209이다. verification.json은 정확한 소스·검사 SHA와 일반/계약 SDK, loopback, 순수 검사, 실제 효과 0과 남은 미수용을 연결한다. 실행·focus·AX·설치·Host 재시작·공유 prefs 읽기/쓰기 효과는 0이다. 실제 paired TLS 활성화·frontmost·입력 초점·시각/기기 수용은 false이며 부모의 독립 검수·PR·통합은 별도다.
+
+## Pauli R1/R2/R3 후속 수정
+
+첫 후보 757b69b6e5c9abbd9a07a904160d75e8880d5d0e를 보존하고 별도 fix 커밋으로 수정한다. 독립 보고서 independent-source-review.json의 SHA-256은 1977cb910eb721a8b8779c6a809cdc57f3f2c96a6e31d139b2bae322d04a3ff3이며 덮어쓰지 않는다.
+
+Pstack Bug fix/architect로 기존 Record에 ContinuousClock deadline과 timeout Task를 추가한다. 기본 10초와 완료·disconnect 취소를 사용한다. callback뿐 아니라 실제 activate/AX 직전 검사에도 동일한 operation-current closure를 전달해 timer task가 늦게 실행되어도 만료 뒤 효과를 금지한다. 완료 결과와 tombstone은 유지한다. timeout은 실패 응답이며 callback이 없어도 inflight 슬롯을 돌려준다.
+
+Host 자신의 bundle ID는 dispatch current에서 거부하고 반환 앱의 own PID는 최종 효과에서 거부한다. PeerStreamSession에는 launchIntent 존재를 읽는 hasPendingLaunch만 추가하고 모든 scope에서 false를 요구한다. 기존 begin/finish/cancelLaunch 구현과 source 선택은 변경하지 않는다. 실제 session의 state.pending=nil과 별도 kind7 launchIntent가 공존하는 사례를 회귀 검사한다. 부모가 최종 delta 독립 검수를 맡는다.
+
+최종 후속 검사는 fix-r1-r2-r3/final-deadline/delta-checks.json에 연결했다. controller/coordinator 영향 검사, 일반·계약 SDK 증분 컴파일, 실제 PeerStreamSession 상태 회귀와 loopback이 모두 exit 0이며 최종 소스 SHA가 영수증과 일치한다. URL 조회 및 AX resolve 중 deadline 만료도 최초 open/focus 직전 직접 검사했다. 이전 final/delta-checks.json은 중간 후보의 영수증으로 보존하며 최종 후보 근거로 대체 사용하지 않는다.
+
+independent-delta-review.json의 reviewedProductSHA256와 최종 제품 세 파일 및 최종 검사 영수증이 정확히 일치한다. 독립 소스 검수는 R1/R2/R3 해소, 새 P1/P2 0이다. 최초 독립 보고서와 최종 delta 보고서는 수정하지 않았다. 첫 757b69b6 커밋을 보존한 별도 fix 커밋으로 인계하며, 부모가 commit 동일성 확인과 게시를 맡는다. 실제 OS/앱/Host/기기/입력/오디오/prefs 효과와 되돌릴 수 없는 삭제는 0이며 실제 UI 수용은 false이다.

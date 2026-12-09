@@ -51,6 +51,7 @@ final class PeerStreamSession {
     var selectionRevision: String { state.revision }
     var incarnation: UUID { state.incarnation }
     var isClosed: Bool { state.closed }
+    var hasPendingLaunch: Bool { launchIntent != nil }
     var softwareEncoder: Bool { driver.usesSoftwareEncoder }
     var currentDisplayID: UInt32? { state.display?.displayID }
 
