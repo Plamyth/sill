@@ -90,6 +90,8 @@ public enum StreamMessageKind: UInt8 {
     case providerCallState = 222
     case configuredCraftActionControl = 225
     case configuredCraftActionState = 226
+    case activateApplication = 227
+    case applicationActivationResult = 228
     case unknown = 255       // never sent: what parseHeader yields for a kind this build does not know
 }
 
@@ -117,6 +119,8 @@ public struct StreamMessage {
 
     public static func clientPayloadLimit(for kind: StreamMessageKind) -> Int {
         switch kind {
+        case .activateApplication: return 4096
+        case .applicationActivationResult: return -1
         case .microphoneControl: return 2048
         case .microphoneFrame: return 2033
         case .microphoneState, .microphoneReceipt: return -1
@@ -133,6 +137,8 @@ public struct StreamMessage {
 
     public static func hostPayloadLimit(for kind: StreamMessageKind) -> Int {
         switch kind {
+        case .applicationActivationResult: return 4096
+        case .activateApplication: return -1
         case .microphoneState, .microphoneReceipt, .sentryState: return 4096
         case .activateSentry: return -1
         case .forwardingState, .providerCallState, .configuredCraftActionState: return 16384

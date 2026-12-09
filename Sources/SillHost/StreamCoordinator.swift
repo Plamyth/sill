@@ -371,6 +371,7 @@ package final class StreamCoordinator {
     private var peerMenus: [ObjectIdentifier: MenuMirror] = [:]
     private let peerMenuReader = MenuReader()
     private let peerInputQueue = PeerInputQueue()
+    private let applicationActivation = ApplicationActivationController<ObjectIdentifier>()
     private var peerDriverFactory: (@MainActor () -> any PeerCaptureDriver)?
     private var independentStreamsEnabled: Bool { !synthetic || peerDriverFactory != nil }
     #if PEER_STREAM_CONTRACT
@@ -420,6 +421,7 @@ package final class StreamCoordinator {
     private var menuFrontCheckPending = false
     /// Under the AppKit loop, while a device subscribes: app activations on the Mac.
     private var frontmostObserver: NSObjectProtocol?
+    private var dockAppObservers: [NSObjectProtocol] = []
 
     /// `config` is validated, and its virtual display forced off without the AppKit loop, which
     /// the display needs (VirtualDisplay.swift, "Event loop"). `appKitLoop`: see the property.
@@ -690,6 +692,7 @@ package final class StreamCoordinator {
                 self.settingsArrivals[ObjectIdentifier(connection)] = nil
                 self.settingsIgnoredLineAt[ObjectIdentifier(connection)] = nil
                 let id = ObjectIdentifier(connection)
+                self.applicationActivation.disconnect(id)
                 self.extendedDesktop.release(id)
                 self.extendedDesktopEligible.remove(id)
                 self.extendedDesktopViewports[id] = nil
@@ -896,6 +899,7 @@ package final class StreamCoordinator {
     /// a device connecting, not a login.
     package func start(preselect: String?, promptForPermissions: Bool = true) async {
         sentry?.start()
+        if !synthetic { watchDockApplications(true) }
         for line in testHookLines { print(line) }
         if !synthetic, promptForPermissions { InputInjector.ensureAccessibility() }   // prompts once; input is dropped silently without it
         if softwareOnly {
@@ -1196,6 +1200,10 @@ package final class StreamCoordinator {
 
     private func handle(_ message: StreamMessage, from connection: NWConnection) async {
         guard server.connectionIsCurrent(connection) else { return }
+        if message.kind == .activateApplication {
+            activateApplication(message, from: connection)
+            return
+        }
         if message.kind == .activateSentry {
             await activateSentry(message, from: connection)
             return
@@ -1571,6 +1579,118 @@ package final class StreamCoordinator {
     }
 
     // MARK: Source switching
+
+    private enum ApplicationActivationParticipation: Equatable {
+        case peer(ObjectIdentifier, UUID)
+        case legacy(UUID)
+    }
+
+    private func applicationActivationParticipation(_ connection: NWConnection) -> ApplicationActivationParticipation? {
+        let id = ObjectIdentifier(connection)
+        if independentStreamsEnabled {
+            guard let lane = peerStreams[id], !lane.isClosed else { return nil }
+            return .peer(ObjectIdentifier(lane), lane.incarnation)
+        }
+        return inputFence.participationToken(for: id).map(ApplicationActivationParticipation.legacy)
+    }
+
+    private func applicationActivationIsCurrent(_ request: ActivateApplication, connection: NWConnection,
+                                                participation: ApplicationActivationParticipation) -> Bool {
+        let id = ObjectIdentifier(connection)
+        guard !shuttingDown, !synthetic, server.connectionIsCurrent(connection),
+              connections[id] === connection, connection.state == .ready,
+              let route = routes[id], route.encrypted, let fingerprint = route.fingerprint,
+              remote?.isPaired(fingerprint) == true,
+              applicationActivationParticipation(connection) == participation,
+              SessionLock.shared.unlocked(testHost: false),
+              server.sentryAdmission.allowsActions(id) else { return false }
+        if independentStreamsEnabled {
+            guard let lane = peerStreams[id], lane.generation == request.generation else { return false }
+            if lane.source == .none {
+                return request.videoEpoch == nil && lane.epoch == nil && lane.state.pending == nil
+            }
+            return request.videoEpoch != nil && lane.epoch?.id == request.videoEpoch &&
+                server.sentryAdmission.allows(id, epoch: request.videoEpoch) &&
+                lane.inputRect(generation: request.generation, epoch: request.videoEpoch) != nil
+        }
+        guard !switching, inputGeneration == request.generation, inputFence.contains(id) else { return false }
+        if active == .none { return request.videoEpoch == nil && videoEpoch == nil && pendingLaunch == nil }
+        return request.videoEpoch != nil && videoEpoch?.id == request.videoEpoch &&
+            videoEpoch?.generation == request.generation && server.sentryAdmission.allows(id, epoch: request.videoEpoch)
+    }
+
+    private func activateApplication(_ message: StreamMessage, from connection: NWConnection) {
+        guard message.payload.count <= StreamMessage.clientPayloadLimit(for: .activateApplication),
+              let request = Wire.decode(ActivateApplication.self, from: message.payload),
+              let participation = applicationActivationParticipation(connection) else { return }
+        applicationActivation.handle(request, from: ObjectIdentifier(connection), current: { [weak self, weak connection] in
+            guard let self, let connection else { return false }
+            return self.applicationActivationIsCurrent(request, connection: connection, participation: participation)
+        }, open: { [weak self, weak connection] bundleID, completion in
+            guard let self, let connection,
+                  self.applicationActivationIsCurrent(request, connection: connection, participation: participation),
+                  self.applicationActivationWindowIsCurrent(request),
+                  !WindowCatalog.isPrivateApplication(bundleID),
+                  let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else {
+                completion(nil)
+                return
+            }
+            let options = NSWorkspace.OpenConfiguration()
+            options.activates = false
+            guard self.applicationActivationIsCurrent(request, connection: connection, participation: participation),
+                  self.applicationActivationWindowIsCurrent(request) else { completion(nil); return }
+            NSWorkspace.shared.openApplication(at: url, configuration: options) { [weak self, weak connection] app, error in
+                Task { @MainActor in
+                    guard error == nil, let app, app.bundleIdentifier == bundleID else { completion(nil); return }
+                    completion({ [weak self, weak connection] in
+                        guard let self, let connection else { return .refused }
+                        return self.performApplicationActivation(request, app: app, connection: connection, participation: participation)
+                    })
+                }
+            }
+        }, reply: { [weak self, weak connection] result in
+            guard let self, let connection, self.server.connectionIsCurrent(connection),
+                  self.connections[ObjectIdentifier(connection)] === connection else { return }
+            self.server.send(StreamMessage(kind: .applicationActivationResult, timestamp: Date().timeIntervalSince1970,
+                isKeyframe: false, payload: Wire.encode(result)), to: connection)
+        })
+    }
+
+    private func applicationActivationWindowIsCurrent(_ request: ActivateApplication, pid: pid_t? = nil) -> Bool {
+        guard let windowID = request.windowID else { return true }
+        guard let window = catalog.window(id: windowID), let owner = window.owningApplication,
+              owner.bundleIdentifier == request.bundleID else { return false }
+        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: request.bundleID).filter { !$0.isTerminated }
+        return apps.count == 1 && apps[0].processIdentifier == owner.processID &&
+            (pid == nil || pid == owner.processID)
+    }
+
+    private func performApplicationActivation(_ request: ActivateApplication, app: NSRunningApplication,
+                                               connection: NWConnection,
+                                               participation: ApplicationActivationParticipation) -> ApplicationActivationResult.Status {
+        func current() -> Bool {
+            applicationActivationIsCurrent(request, connection: connection, participation: participation)
+        }
+        guard current() else { return .refused }
+        guard !app.isTerminated, app.bundleIdentifier == request.bundleID,
+              applicationActivationWindowIsCurrent(request, pid: app.processIdentifier) else { return .failed }
+        let element: AXUIElement?
+        if let windowID = request.windowID {
+            guard let window = catalog.window(id: windowID), let target = sizer.element(for: window, input: true) else { return .failed }
+            element = target
+        } else { element = nil }
+        guard applicationActivationWindowIsCurrent(request, pid: app.processIdentifier) else { return .failed }
+        guard current() else { return .refused }
+        guard app.activate(options: []) else { return .failed }
+        guard let element else { return .activated }
+        guard applicationActivationWindowIsCurrent(request, pid: app.processIdentifier) else { return .failed }
+        guard current() else { return .refused }
+        guard WindowSizer.raise(element) else { return .failed }
+        guard applicationActivationWindowIsCurrent(request, pid: app.processIdentifier) else { return .failed }
+        guard current() else { return .refused }
+        WindowSizer.makeKey(element)
+        return .activated
+    }
 
     private func sourcePeerIsLive(_ connection: NWConnection, participation: UUID? = nil) -> Bool {
         let id = ObjectIdentifier(connection)
@@ -2617,6 +2737,7 @@ package final class StreamCoordinator {
         injector.releaseAll()
         server.goodbyeAll(Goodbye(reason: Goodbye.quit), within: 0.1)
         shuttingDown = true
+        watchDockApplications(false)
         extendedDesktop.shutdown()
         extendedDesktopEligible.removeAll()
         extendedDesktopViewports.removeAll()
@@ -2627,6 +2748,7 @@ package final class StreamCoordinator {
     /// every key and button a device holds down on the Mac goes up, and nothing else happens (no
     /// goodbye, nothing printed), as before.
     package func releaseKeysForExit() {
+        watchDockApplications(false)
         screenDemandPublisher.stop()
         remote?.stopMobileEnrollment()
         forwardingRuntime?.stop()
@@ -3149,23 +3271,47 @@ package final class StreamCoordinator {
                                                       desktopSelectionRequired: synthetic ? nil : catalog.displayInventory.requiresSelection,
                                                       dockApps: synthetic ? nil : dockApps(), providerCalls: synthetic ? nil : 1,
                                                       configuredCraftActions: synthetic || configuredCraftRuntime == nil ? nil : (injector.configuredCraftReady ? 2 : 1),
-                                                      extendedDesktopControl: synthetic ? nil : 1)))
+                                                      extendedDesktopControl: synthetic ? nil : 1, appActivation: synthetic ? nil : 1)))
     }
 
     /// Read only the current user's Dock app tiles; no Dock preference is changed.
     private func dockApps() -> [AppInfo] {
-        var result = [AppInfo(name: "Finder", bundleID: "com.apple.finder")]
-        var seen: Set<String> = ["com.apple.finder"]
+        let snapshot = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }
+        let runningBundleIDs = Set(snapshot.compactMap(\.bundleIdentifier))
+        var excluded = Set(snapshot.filter { $0.processIdentifier == WindowCatalog.ownPID ||
+            WindowCatalog.isPrivateApplication($0.bundleIdentifier ?? "") }.compactMap(\.bundleIdentifier))
+        if let ownBundleID = Bundle.main.bundleIdentifier { excluded.insert(ownBundleID) }
         let tiles = UserDefaults(suiteName: "com.apple.dock")?.array(forKey: "persistent-apps") as? [[String: Any]] ?? []
+        var pinned = [AppInfo(name: "Finder", bundleID: "com.apple.finder")]
         for tile in tiles {
             guard let data = tile["tile-data"] as? [String: Any],
-                  let bundleID = data["bundle-identifier"] as? String,
-                  !WindowCatalog.isPrivateApplication(bundleID),
-                  !bundleID.isEmpty, seen.insert(bundleID).inserted else { continue }
-            let name = data["file-label"] as? String ?? bundleID
-            result.append(AppInfo(name: name, bundleID: bundleID))
+                  let bundleID = data["bundle-identifier"] as? String else { continue }
+            if WindowCatalog.isPrivateApplication(bundleID) { excluded.insert(bundleID) }
+            pinned.append(AppInfo(name: data["file-label"] as? String ?? bundleID, bundleID: bundleID))
         }
-        return result
+        let running = snapshot.compactMap { app -> AppInfo? in
+            guard app.activationPolicy == .regular, let bundleID = app.bundleIdentifier else { return nil }
+            return AppInfo(name: app.localizedName ?? bundleID, bundleID: bundleID)
+        }
+        return DockAppSnapshot.make(pinned: pinned, running: running, runningBundleIDs: runningBundleIDs,
+                                    excludedBundleIDs: excluded)
+    }
+
+    private func watchDockApplications(_ on: Bool) {
+        let center = NSWorkspace.shared.notificationCenter
+        if on, dockAppObservers.isEmpty {
+            dockAppObservers = [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification].map { name in
+                center.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
+                    Task { @MainActor in
+                        guard let self, !self.shuttingDown else { return }
+                        self.broadcastList()
+                    }
+                }
+            }
+        } else if !on {
+            for observer in dockAppObservers { center.removeObserver(observer) }
+            dockAppObservers.removeAll()
+        }
     }
 
     package func retryMicrophoneCleanup(grantID: UUID) {
