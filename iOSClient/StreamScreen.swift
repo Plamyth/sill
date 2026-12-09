@@ -2057,56 +2057,47 @@ struct StreamScreen: View {
 struct RemoteDock: View {
     @ObservedObject var client: StreamClient
     var body: some View {
-        HStack(spacing: 8) {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 10) {
-                    ForEach(client.dockApps) { app in
-                        Menu {
-                            Button("열기") { open(app) }
-                            let windows = client.windows.filter { $0.bundleID == app.bundleID }
-                            if !windows.isEmpty {
-                                ForEach(windows) { window in
-                                    Button(window.title.isEmpty ? app.name : window.title) {
-                                        client.select(.window(window.id))
-                                    }
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 8) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 10) {
+                        ForEach(client.dockApps) { app in
+                            Button { client.activateApplication(bundleID: app.bundleID) } label: {
+                                VStack(spacing: 3) {
+                                    AppIcon(image: client.icons[app.bundleID], name: app.name,
+                                            size: 44, radius: 10, fontSize: 13)
+                                    Text(app.name)
+                                        .font(.system(size: 10))
+                                        .lineLimit(1)
+                                        .frame(width: 60)
+                                    Circle().fill(app.isRunning == true ? Palette.text : Color.clear)
+                                        .frame(width: 4, height: 4)
+                                        .accessibilityHidden(true)
                                 }
+                                .foregroundStyle(Palette.text)
+                                .frame(width: 64, height: 67)
                             }
-                        } label: {
-                            VStack(spacing: 3) {
-                                AppIcon(image: client.icons[app.bundleID], name: app.name,
-                                        size: 44, radius: 10, fontSize: 13)
-                                Text(app.name)
-                                    .font(.system(size: 10))
-                                    .lineLimit(1)
-                                    .frame(width: 60)
-                            }
-                            .foregroundStyle(Palette.text)
-                            .frame(width: 64, height: 67)
+                            .disabled(!client.canActivateApplication)
+                            .accessibilityLabel("\(app.name) 활성화")
+                            .accessibilityValue(app.isRunning.map { $0 ? "실행 중" : "실행 안 함" } ?? "실행 상태 알 수 없음")
                         }
-                        .accessibilityLabel("\(app.name) Dock 메뉴")
                     }
                 }
+                .frame(height: 67)
+                if client.dockApps.isEmpty {
+                    Text("Mac Dock 항목을 불러오는 중")
+                        .font(.caption)
+                        .foregroundStyle(Palette.text)
+                }
             }
-            .frame(height: 67)
-            if client.dockApps.isEmpty {
-                Text("Mac Dock 항목을 불러오는 중")
-                    .font(.caption)
-                    .foregroundStyle(Palette.text)
+            if let message = client.applicationActivationMessage {
+                Text(message).font(.caption).foregroundStyle(Palette.text)
             }
-
         }
         .padding(10)
         .background(Palette.bar.opacity(0.96), in: RoundedRectangle(cornerRadius: 18))
         .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.white.opacity(0.18)))
         .shadow(color: .black.opacity(0.55), radius: 18, y: 8)
-    }
-
-    private func open(_ app: AppInfo) {
-        if let window = client.windows.first(where: { $0.bundleID == app.bundleID }) {
-            client.select(.window(window.id))
-        } else {
-            client.launch(bundleID: app.bundleID)
-        }
     }
 }
 
@@ -2721,7 +2712,7 @@ struct WindowStrip: View {
                                     width: width, height: height, radius: radius, badge: badge,
                                     menuOpen: menuFor == window.id,
                                     lifted: lifted == window.id,
-                                    onSelect: { client.select(.window(window.id)) },
+                                    onSelect: { client.activateApplication(bundleID: window.bundleID, windowID: window.id) },
                                     onCommand: { client.command($0, window: window.id) },
                                     onMove: { step in
                                         client.moveWindow(window.id, to: index + step)
@@ -2729,7 +2720,7 @@ struct WindowStrip: View {
                                     })
                         .overlay {
                             HoldDragOverlay(minimumHold: hold,
-                                            onTap: { if menuFor != nil { closeMenu() } else { client.select(.window(window.id)) } },
+                                            onTap: { if menuFor != nil { closeMenu() } else { client.activateApplication(bundleID: window.bundleID, windowID: window.id) } },
                                             onHold: { openMenu(for: window.id) },
                                             onMove: { t in holdMoved(window: window, index: index, count: windows.count, slot: slot, translation: t) },
                                             onEnd: { holdEnded(window: window) })
@@ -3113,6 +3104,9 @@ struct AppDrawer: View {
                 }
                 .scrollIndicators(.hidden)
             }
+            if client.lockWhy == nil, !client.lockView, let message = client.applicationActivationMessage {
+                Text(message).font(.caption).padding(.top, 4)
+            }
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Palette.bar))
@@ -3190,11 +3184,11 @@ struct AppDrawer: View {
         let count = open.map { "\($0.windows.count)개 창" }
         return DrawerRow(height: 46, highlighted: app.bundleID == activeBundleID, title: app.name,
                          trailing: count, action: {
-                            if let open { show(open) }
-                            else { client.launch(bundleID: app.bundleID) }
+                            client.activateApplication(bundleID: app.bundleID)
                          }) {
             AppIcon(image: client.icons[app.bundleID], name: app.name, size: 32, radius: 9, fontSize: 12)
         }
+        .disabled(client.lockView || !client.canActivateApplication)
     }
 
     /// A locked Mac (`StreamClient.lockWhy`): one line in place of the search field and both lists, read
@@ -3315,18 +3309,6 @@ struct AppDrawer: View {
     private func matches(_ name: String) -> Bool {
         let query = search.trimmingCharacters(in: .whitespacesAndNewlines)
         return query.isEmpty || name.range(of: query, options: .caseInsensitive) != nil
-    }
-
-    /// First window of the app, or the next one if this app is already showing.
-    private func show(_ app: OpenApp) {
-        guard !app.windows.isEmpty else { return }
-        var target = app.windows[0]
-        if case .window(let id) = client.active,
-           let index = app.windows.firstIndex(where: { $0.id == id }) {
-            target = app.windows[(index + 1) % app.windows.count]
-        }
-        client.select(.window(target.id))
-        withAnimation(.easeOut(duration: 0.18)) { drawerOpen = false }
     }
 }
 

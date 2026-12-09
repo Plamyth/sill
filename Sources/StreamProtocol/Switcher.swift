@@ -120,7 +120,11 @@ public struct AppInfo: Codable, Hashable, Identifiable {
     public var name: String
     public var bundleID: String
 
-    public init(name: String, bundleID: String) { self.name = name; self.bundleID = bundleID }
+    /// nil is unknown; never infer running state from window presence.
+    public var isRunning: Bool?
+    public init(name: String, bundleID: String, isRunning: Bool? = nil) {
+        self.name = name; self.bundleID = bundleID; self.isRunning = isRunning
+    }
 }
 
 public struct FetchCatalog: Codable, Equatable {
@@ -230,6 +234,8 @@ public struct WindowList: Codable {
     public var desktopSelectionRequired: Bool?
     /// Apps pinned to the Mac Dock, in Dock order. Absent on older hosts.
     public var dockApps: [AppInfo]?
+    /// Version 1 permits source-preserving application activation (kinds 227/228).
+    public var appActivation: Int?
 
     public init(macName: String, windows: [WindowInfo], active: StreamSource, launchID: String? = nil,
                 hostVersion: String? = nil, protocol: Int? = nil, gestures: Int? = nil,
@@ -240,7 +246,7 @@ public struct WindowList: Codable {
                 catalogRefresh: Int? = nil, responseRequestID: UUID? = nil, providerCalls: Int? = nil,
                 sourceSelectionAdmission: SourceSelectionAdmission? = nil, extendedDesktopControl: Int? = nil,
                 providerCallKinds: [String]? = nil, configuredCraftActions: Int? = nil,
-                clipboard: Int? = nil) {
+                clipboard: Int? = nil, appActivation: Int? = nil) {
         self.macName = macName; self.windows = windows; self.active = active; self.launchID = launchID
         self.hostVersion = hostVersion; self.protocol = `protocol`; self.gestures = gestures
         self.remoteAudio = remoteAudio
@@ -264,6 +270,7 @@ public struct WindowList: Codable {
         self.activeDisplayID = activeDisplayID
         self.desktopSelectionRequired = desktopSelectionRequired
         self.dockApps = dockApps
+        self.appActivation = appActivation
         self.clipboard = clipboard
     }
 }
@@ -372,6 +379,34 @@ public enum LockedMac {
     }
 
     private static func name(_ mac: String) -> String { mac.isEmpty ? "Mac" : mac }
+}
+
+/// Device → host: activate an app or its exact current window, without selecting a capture source.
+public struct ActivateApplication: Codable, Equatable, Sendable {
+    public static let maximumPayload = 4096
+    public var requestID: UUID
+    public var bundleID: String
+    public var generation: String
+    /// Required for desktop/window; nil only for a stable no-source generation.
+    public var videoEpoch: UUID?
+    public var windowID: UInt32?
+
+    public init(requestID: UUID, bundleID: String, generation: String, videoEpoch: UUID?, windowID: UInt32? = nil) {
+        self.requestID = requestID; self.bundleID = bundleID; self.generation = generation
+        self.videoEpoch = videoEpoch; self.windowID = windowID
+    }
+}
+
+public struct ApplicationActivationResult: Codable, Equatable, Sendable {
+    public static let maximumPayload = 4096
+    public enum Status: String, Codable, Sendable { case activated, refused, failed }
+    public var requestID: UUID
+    public var status: Status
+    public var note: String?
+
+    public init(requestID: UUID, status: Status, note: String? = nil) {
+        self.requestID = requestID; self.status = status; self.note = note
+    }
 }
 
 public struct LaunchApp: Codable {

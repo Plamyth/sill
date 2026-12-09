@@ -493,6 +493,31 @@ final class StreamClient: ObservableObject {
     @Published var macName = ""
     @Published var windows: [WindowInfo] = []          // front to back, in the host's order
     @Published var dockApps: [AppInfo] = []
+    @Published private(set) var applicationActivationCapability: Int?
+    @Published private(set) var applicationActivationStatus: String?
+    private struct ApplicationActivationCatalog: Equatable {
+        let peer: ObjectIdentifier
+        let source: StreamSource
+        let generation: String
+        let epoch: VideoEpoch?
+    }
+    private struct ApplicationActivationTarget: Equatable {
+        let peer: NWConnection
+        let catalog: ApplicationActivationCatalog
+        let permit: UUID?
+        static func == (lhs: Self, rhs: Self) -> Bool {
+            lhs.peer === rhs.peer && lhs.catalog == rhs.catalog && lhs.permit == rhs.permit
+        }
+    }
+    private struct PendingApplicationActivation {
+        let request: ActivateApplication
+        let target: ApplicationActivationTarget
+        let submission: SessionLink.Submission
+    }
+    private var applicationActivationCatalog: ApplicationActivationCatalog?
+    private var pendingApplicationActivation: PendingApplicationActivation?
+    private var applicationActivationExpiry: DispatchWorkItem?
+
     /// The device's own arrangement of the bar (press, hold and drag), persisted per Mac. Windows
     /// the user has not arranged follow in the host's order.
     @Published private(set) var windowOrder: [UInt32] = []
@@ -521,7 +546,7 @@ final class StreamClient: ObservableObject {
     private var choicesSent = 0
     @Published var active: StreamSource = .none {
         didSet {
-            if oldValue != active { revokeMenuRequests() }
+            if oldValue != active { revokeMenuRequests(); cancelApplicationActivation(clearCatalog: true) }
             #if os(visionOS)
             if oldValue != active { revokeVisionTextDrafts() }
             #endif
@@ -987,7 +1012,7 @@ final class StreamClient: ObservableObject {
     /// Main thread.
     var inputPaused = false {
         didSet {
-            if !oldValue, inputPaused { revokeMenuRequests() }
+            if !oldValue, inputPaused { revokeMenuRequests(); cancelApplicationActivation() }
             #if os(iOS)
             if oldValue != inputPaused { reconcileDesiredAudio() }
             #endif
@@ -1267,7 +1292,7 @@ final class StreamClient: ObservableObject {
     /// only home, once the network lists its Mac (`moveHomeIfListed`).
     private var moving: Move? {
         didSet {
-            if moving != nil { revokeMenuRequests() }
+            if moving != nil { revokeMenuRequests(); cancelApplicationActivation() }
             #if os(visionOS)
             if moving != nil { revokeVisionTextDrafts() }
             #endif
@@ -2059,6 +2084,8 @@ final class StreamClient: ObservableObject {
         set {
             if link.connection !== newValue {
                 revokeMenuRequests()
+                cancelApplicationActivation(clearCatalog: true)
+                applicationActivationCapability = nil
                 #if os(iOS)
                 cancelOwnerEnrollment()
                 invalidateIPadSentryReturn()
@@ -2131,7 +2158,7 @@ final class StreamClient: ObservableObject {
     private var visionWireSource: StreamSource?
     private var visionMediaPS: (epoch: UUID, ps: ParameterSets)?
     private var visionInputPermit: UUID? {
-        didSet { if oldValue != visionInputPermit { revokeMenuRequests(); onInputAdmissionChanged?() } }
+        didSet { if oldValue != visionInputPermit { revokeMenuRequests(); cancelApplicationActivation(); onInputAdmissionChanged?() } }
     }
     #if os(visionOS)
     private var visionTextForeground = false
@@ -2213,7 +2240,10 @@ final class StreamClient: ObservableObject {
     #endif
     @Published private(set) var visionInputBinding = VisionInputBinding.awaitingCatalog {
         didSet {
-            if oldValue != visionInputBinding { revokeMenuRequests() }
+            if oldValue != visionInputBinding {
+                revokeMenuRequests()
+                cancelApplicationActivation(clearCatalog: oldValue.epoch != visionInputBinding.epoch || oldValue.isModern != visionInputBinding.isModern)
+            }
             #if os(visionOS)
             if oldValue != visionInputBinding { revokeVisionTextDrafts() }
             #endif
@@ -2226,6 +2256,7 @@ final class StreamClient: ObservableObject {
 
     #if os(iOS)
     private func invalidatePresentedInput() {
+        cancelApplicationActivation(clearCatalog: true)
         visionInputPermit = nil
         link.setInputPermit(nil)
         cancelVisionInputs()
@@ -2365,6 +2396,7 @@ final class StreamClient: ObservableObject {
         pendingIPadDesktopGesture = desktopGesture
         resumeIPadDesktopGesture()
         #endif
+        observeApplicationActivationCatalog(list, from: peer)
         return true
     }
 
@@ -2614,6 +2646,7 @@ final class StreamClient: ObservableObject {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
                 guard let self, ours(note) else { return }
                 self.revokeMenuRequests()
+                self.cancelApplicationActivation()
                 self.keyframeRecovery.leftForeground()
                 self.keyframeAskWork?.cancel(); self.keyframeAskWork = nil
             }
@@ -2660,7 +2693,7 @@ final class StreamClient: ObservableObject {
     /// the device's own pointer move held or let go (PictureInPicturePolicy). Main thread.
     func pictureInPictureChanged(from old: PictureInPicturePolicy.State, to new: PictureInPicturePolicy.State) {
         pictureInPictureState = new
-        if shownOnlyInPictureInPicture { revokeMenuRequests() }
+        if shownOnlyInPictureInPicture { revokeMenuRequests(); cancelApplicationActivation() }
         let frozen = PictureInPicturePolicy.frozen(new)
         let view = displayView
         view.setPictureInPictureActive(new.active)
@@ -2714,7 +2747,7 @@ final class StreamClient: ObservableObject {
         let running = PictureInPicturePolicy.running(appForeground: !appInBackground, pip: pictureInPictureState)
         guard running != appInForeground else { return }
         appInForeground = running
-        if !running { revokeMenuRequests() }
+        if !running { revokeMenuRequests(); cancelApplicationActivation() }
         #if DEBUG
         if appInBackground, Self.pictureInPictureOn {
             print("pip: Sill " + (running ? "runs as in the foreground: Picture in Picture keeps it running" : "is in the background"))
@@ -5703,6 +5736,9 @@ final class StreamClient: ObservableObject {
         macName = ""
         windows = []
         dockApps = []
+        cancelApplicationActivation(clearCatalog: true)
+        applicationActivationCapability = nil
+        applicationActivationStatus = nil
         lockWhy = nil
         lockView = false
         lockShade = nil
@@ -5989,6 +6025,132 @@ final class StreamClient: ObservableObject {
     }
 
     private static func orderKey(for mac: String) -> String { "Sill.windowOrder." + mac }
+
+    /// Source-preserving app activation. This never creates a source intent or chooses a capture.
+    var canActivateApplication: Bool {
+        pendingApplicationActivation == nil && captureApplicationActivationTarget() != nil
+    }
+
+    var applicationActivationMessage: String? {
+        guard applicationActivationCapability == 1 else { return "이 Mac은 앱 활성화를 지원하지 않습니다." }
+        if pendingApplicationActivation != nil { return "Mac 앱을 활성화하는 중입니다." }
+        if let applicationActivationStatus { return applicationActivationStatus }
+        if captureApplicationActivationTarget() == nil { return "현재 Mac 화면이나 연결이 준비되지 않았습니다." }
+        return nil
+    }
+
+    private func observeApplicationActivationCatalog(_ list: WindowList, from peer: NWConnection) {
+        guard connection === peer else { return }
+        let next: ApplicationActivationCatalog?
+        if list.appActivation == 1, let generation = list.inputGeneration, !generation.isEmpty,
+           (list.active == .none && list.videoEpoch == nil) ||
+            (list.videoEpoch?.matches(source: list.active, generation: generation) == true) {
+            next = ApplicationActivationCatalog(peer: ObjectIdentifier(peer), source: list.active,
+                generation: generation, epoch: list.videoEpoch)
+        } else { next = nil }
+        if applicationActivationCatalog != next || list.appActivation != 1 {
+            cancelApplicationActivation(clearCatalog: true)
+        }
+        applicationActivationCapability = list.appActivation
+        applicationActivationCatalog = next
+        if let pending = pendingApplicationActivation, let id = pending.request.windowID,
+           !list.windows.contains(where: { $0.id == id && $0.bundleID == pending.request.bundleID }) {
+            cancelApplicationActivation()
+        }
+    }
+
+    private func captureApplicationActivationTarget() -> ApplicationActivationTarget? {
+        guard !revokingMenuRequests, !deviceInputHeld, appInForeground, sceneInFront, connected, moving == nil,
+              applicationActivationCapability == 1, let peer = connection, let catalog = applicationActivationCatalog,
+              catalog.peer == ObjectIdentifier(peer), catalog.source == active else { return nil }
+        if active == .none {
+            // Separate app-action capability, not an input/presentation permit. Host rechecks stable idle.
+            guard catalog.epoch == nil else { return nil }
+            return ApplicationActivationTarget(peer: peer, catalog: catalog, permit: nil)
+        }
+        guard let shown = captureMenuTarget(), case .presented(let epoch) = shown.binding,
+              epoch == catalog.epoch, epoch.source == active else { return nil }
+        return ApplicationActivationTarget(peer: peer, catalog: catalog, permit: shown.permit)
+    }
+
+    func activateApplication(bundleID: String, windowID: UInt32? = nil) {
+        guard pendingApplicationActivation == nil else { return }
+        guard let target = captureApplicationActivationTarget() else {
+            applicationActivationStatus = applicationActivationCapability == 1
+                ? "현재 Mac 화면이나 연결이 준비되지 않았습니다." : "이 Mac은 앱 활성화를 지원하지 않습니다."
+            return
+        }
+        if let windowID {
+            guard windows.contains(where: { $0.id == windowID && $0.bundleID == bundleID }) else {
+                applicationActivationStatus = "선택한 창이 변경되었습니다."
+                return
+            }
+        } else {
+            guard !bundleID.isEmpty,
+                  dockApps.contains(where: { $0.bundleID == bundleID }) || apps.contains(where: { $0.bundleID == bundleID }) ||
+                    windows.contains(where: { $0.bundleID == bundleID }) else {
+                applicationActivationStatus = "앱 목록이 변경되었습니다."
+                return
+            }
+        }
+        let request = ActivateApplication(requestID: UUID(), bundleID: bundleID,
+            generation: target.catalog.generation, videoEpoch: target.catalog.epoch?.id, windowID: windowID)
+        let payload = Wire.encode(request)
+        guard payload.count <= ActivateApplication.maximumPayload else {
+            applicationActivationStatus = "앱 활성화 요청이 너무 큽니다."
+            return
+        }
+        onCaretMayMove?()
+        guard captureApplicationActivationTarget() == target else { return }
+        noteAction()
+        let submission = SessionLink.Submission { [weak self] outcome in
+            guard let self, self.pendingApplicationActivation?.request.requestID == request.requestID else { return }
+            if outcome == .cancelled { self.cancelApplicationActivation() }
+        }
+        pendingApplicationActivation = PendingApplicationActivation(request: request, target: target, submission: submission)
+        applicationActivationStatus = nil
+        let expiry = DispatchWorkItem { [weak self] in self?.expireApplicationActivation(request.requestID) }
+        applicationActivationExpiry = expiry
+        DispatchQueue.main.asyncAfter(deadline: .now() + settingsTimeout, execute: expiry)
+        let bytes = StreamMessage(kind: .activateApplication, timestamp: Date().timeIntervalSince1970,
+                                  isKeyframe: false, payload: payload).serialized()
+        let link = self.link
+        queue.async { [weak self] in
+            guard let self else { link.cancel(submission); return }
+            self.flushPendingMove()
+            _ = link.send(bytes, onlyOn: target.peer, permit: target.permit, submission: submission)
+        }
+    }
+
+    private func receiveApplicationActivation(_ result: ApplicationActivationResult, from peer: NWConnection) {
+        guard connection === peer, let pending = pendingApplicationActivation, pending.target.peer === peer,
+              pending.request.requestID == result.requestID else { return }
+        guard captureApplicationActivationTarget() == pending.target else { cancelApplicationActivation(); return }
+        pendingApplicationActivation = nil
+        applicationActivationExpiry?.cancel(); applicationActivationExpiry = nil
+        switch result.status {
+        case .activated: applicationActivationStatus = "Mac에서 앱을 활성화했습니다."
+        case .refused: applicationActivationStatus = result.note.map { String($0.prefix(300)) } ?? "Mac이 앱 활성화를 허용하지 않았습니다."
+        case .failed: applicationActivationStatus = result.note.map { String($0.prefix(300)) } ?? "Mac 앱을 활성화하지 못했습니다."
+        }
+    }
+
+    private func cancelApplicationActivation(clearCatalog: Bool = false) {
+        if clearCatalog { applicationActivationCatalog = nil; applicationActivationStatus = nil }
+        let pending = pendingApplicationActivation
+        pendingApplicationActivation = nil
+        applicationActivationExpiry?.cancel(); applicationActivationExpiry = nil
+        if let pending {
+            link.cancel(pending.submission)
+            applicationActivationStatus = "앱 활성화 요청이 취소되었습니다."
+        }
+    }
+
+    private func expireApplicationActivation(_ id: UUID) {
+        guard pendingApplicationActivation?.request.requestID == id else { return }
+        cancelApplicationActivation()
+        applicationActivationStatus = "Mac의 앱 활성화 응답이 없습니다."
+    }
 
     /// Ask the host to launch an installed app; the host selects its first window itself.
     func launch(bundleID: String) {
@@ -6981,6 +7143,12 @@ final class StreamClient: ObservableObject {
             DispatchQueue.main.async {
                 guard self.connection === from else { return }
                 self.receiveClipboard(data)
+            }
+        case .applicationActivationResult:
+            guard data.count <= ApplicationActivationResult.maximumPayload,
+                  let result = Wire.decode(ApplicationActivationResult.self, from: data) else { return }
+            DispatchQueue.main.async { [weak self] in
+                self?.receiveApplicationActivation(result, from: peer)
             }
         case .macMenu:
             // The Mac's menus: a top level, or the answer to one of this connection's kind 27s or 25s

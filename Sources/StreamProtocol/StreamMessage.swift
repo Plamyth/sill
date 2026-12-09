@@ -127,6 +127,8 @@ public enum StreamMessageKind: UInt8 {
     case sentryReturnState = 224
     case configuredCraftActionControl = 225
     case configuredCraftActionState = 226
+    case activateApplication = 227 // paired device → host; preserves the capture selection
+    case applicationActivationResult = 228 // host → device; matching request only
     case unknown = 255       // never sent: what parseHeader yields for a kind this build does not know
 }
 
@@ -154,6 +156,8 @@ public struct StreamMessage {
 
     public static func clientPayloadLimit(for kind: StreamMessageKind) -> Int {
         switch kind {
+        case .activateApplication: return ActivateApplication.maximumPayload
+        case .applicationActivationResult: return -1
         case .microphoneControl: return 2048
         case .microphoneFrame: return 2033
         case .microphoneState, .microphoneReceipt: return -1
@@ -173,6 +177,8 @@ public struct StreamMessage {
 
     public static func hostPayloadLimit(for kind: StreamMessageKind) -> Int {
         switch kind {
+        case .applicationActivationResult: return ApplicationActivationResult.maximumPayload
+        case .activateApplication: return -1
         case .sentryReturnState: return SentryReturnState.maximumPayload
         case .sentryReturnRequest: return -1
         case .forwardingState, .providerCallState, .configuredCraftActionState: return 16384

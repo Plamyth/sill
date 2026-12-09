@@ -22,17 +22,30 @@ def extract(s, marker):
     return s[start:end]
 
 source = (root/'iOSClient/StreamClient.swift').read_text()
+screen = (root/'iOSClient/StreamScreen.swift').read_text()
+dock = extract(screen, 'struct RemoteDock: View')
+assert 'client.select(' not in dock and 'client.launch(' not in dock and 'Menu {' not in dock
+assert 'app.isRunning == true' in dock and 'client.windows' not in dock
+assert 'client.select(.window' not in screen and 'client.launch(bundleID:' not in screen
+for marker in ['struct WindowStrip:', 'struct AppDrawer:']:
+    assert 'activateApplication(bundleID:' in extract(screen, marker)
+assert 'client.selectDisplay(display)' in screen and 'client.select(.desktop)' in screen
+
 # 메인 스레드 철회 hook도 실제 소스에 있어야 한다. 테스트용 callback만으로 통과시키지 않는다.
 for marker in ['@Published var active:', 'var connection: NWConnection?',
                'private var visionInputPermit:', '@Published private(set) var visionInputBinding', 'private var moving:']:
     assert 'revokeMenuRequests()' in extract(source, marker), marker
+    assert 'cancelApplicationActivation(' in extract(source, marker), marker
 assert 'self.receiveMenus(menu, from: from)' in source
 methods = ['func subscribeToMenus()', 'func fetchTopMenu(', 'func fetchMenu(_ row:',
            'private func fetchMenu(id:', 'func pressMenuItem(', 'private func captureMenuTarget()',
            'private func menuRequestTarget()', 'private func sendMenuRequest(', 'private func revokeMenuRequests()',
            'private func receiveMenus(', 'private func finishMenus(', 'private var menusTimeout:',
            'private func scheduleMenusExpiry()', 'private func expireMenus()', 'func resetMenus()',
-           'func menusMoved()', 'private func nextMenuToken()', 'private func runningChanged()', 'func pictureInPictureChanged(']
+           'func menusMoved()', 'private func nextMenuToken()', 'private func runningChanged()', 'func pictureInPictureChanged(', 'var canActivateApplication:', 'var applicationActivationMessage:',
+           'private func observeApplicationActivationCatalog(', 'private func captureApplicationActivationTarget()',
+           'func activateApplication(', 'private func receiveApplicationActivation(', 'private func cancelApplicationActivation(',
+           'private func expireApplicationActivation(', 'private func invalidatePresentedInput()']
 selected = select_platform('\n'.join(extract(source, m) for m in methods), vision=False, ios=True)
 fields = extract(source, 'private struct MenuTarget:') + '''
     private var menuTarget: MenuTarget?
@@ -70,6 +83,7 @@ final class DisplayProbe {
     func setPictureInPictureActive(_ value: Bool) { calls += 1 }
     func setFrozen(_ value: Bool) { calls += 1 }
     func checkLayer(_ reason: String) { calls += 1 }
+    func setPresentation(epoch: VideoEpoch?, peer: ObjectIdentifier?, modern: Bool) { calls += 1 }
 }
 final class SoundProbe {
     var calls = 0
@@ -85,6 +99,32 @@ final class StreamClient {
     var appInBackground = false
     func considerKeyframeAsk() {}
     func pictureBackInSill() {}
+    var applicationActivationCapability: Int?
+    var applicationActivationStatus: String?
+    private var applicationActivationCatalog: ApplicationActivationCatalog?
+    private var pendingApplicationActivation: PendingApplicationActivation?
+    private var applicationActivationExpiry: DispatchWorkItem?
+    var windows: [WindowInfo] = []
+    var dockApps: [AppInfo] = []
+    var apps: [AppInfo] = []
+    var sourceIntents = 101, choicesSent = 202
+    var actions = 0
+    func noteAction() { actions += 1 }
+    func activationCatalog(_ epoch: VideoEpoch?, peer: NWConnection, capability: Int? = 1, generation: String? = nil) {
+        windows = [WindowInfo(id: 42, title: "Test", appName: "Finder", bundleID: "com.apple.finder", width: 100, height: 100)]
+        dockApps = [AppInfo(name: "Finder", bundleID: "com.apple.finder")]
+        apps = [AppInfo(name: "Closed", bundleID: "org.test.closed")]
+        observeApplicationActivationCatalog(WindowList(macName: "Test", windows: windows, active: active,
+            inputGeneration: generation ?? epoch?.generation, videoEpoch: epoch, dockApps: dockApps, appActivation: capability), from: peer)
+    }
+    func finishActivation(_ result: ApplicationActivationResult, from peer: NWConnection) { receiveApplicationActivation(result, from: peer) }
+    func expireActivation() { if let pending = pendingApplicationActivation { expireApplicationActivation(pending.request.requestID) } }
+    var activationPending: Bool { pendingApplicationActivation != nil }
+    func showActivationEpoch(_ epoch: VideoEpoch) {
+        visionInputBinding = .presented(epoch)
+        visionInputPermit = UUID()
+        _ = link.setInputPermit(visionInputPermit, epoch: epoch.id)
+    }
     let link = SessionLink()
     let queue = DispatchQueue(label: "pure.menu.scope")
     var connected = true, appInForeground = true
@@ -131,9 +171,14 @@ final class StreamClient {
     func revoke() { visionInputPermit = nil }
     func nowExpire() { settingsTimeout = -1; expireMenus() }
     func becameBackground() { appInBackground = true; runningChanged() }
+    func beginActivationSelection() { invalidatePresentedInput() }
 }
 '''
-fixture = fixture.rstrip()[:-1] + '\n'+fields+'\n'+permit+'\n'+binding+'\n'+pause+'\n'+held+'\n'+pip_only+'\n'+scene_observer+'\n'+selected+'\n}\n'
+activation_fields = '\n'.join(extract(source, marker) for marker in [
+    'private struct ApplicationActivationCatalog:', 'private struct ApplicationActivationTarget:', 'private struct PendingApplicationActivation {'])
+receiver = source.split('        case .applicationActivationResult:\n', 1)[1].split('        case .macMenu:', 1)[0]
+activation_fields += '\nfunc deliverActivation(_ data: Data, peer: NWConnection) {\n' + receiver + '\n}\n'
+fixture = fixture.rstrip()[:-1] + '\n'+activation_fields+'\n'+fields+'\n'+permit+'\n'+binding+'\n'+pause+'\n'+held+'\n'+pip_only+'\n'+scene_observer+'\n'+selected+'\n}\n'
 # b5bb9dd5 PeerStreamState.accepts 원문과 같은 predicate. capture/AX는 실행하지 않는다.
 fixture += r'''
 struct Host246Lane {
@@ -328,6 +373,119 @@ func check(_ ok: @autoclosure () -> Bool, _ name: String) {
         _ = pausedFetch.link.unhold(pausedFetchPeer); await drain(pausedFetch)
         check(pausedCallbacks == 2 && pausedFetchPeer.writes.isEmpty, "pause settles joined fetch callbacks once and cancels queued fetch")
 
+        check(StreamMessageKind.activateApplication.rawValue == 227 && StreamMessageKind.applicationActivationResult.rawValue == 228, "activation wire kinds exact")
+        check(StreamMessage.clientPayloadLimit(for: .activateApplication) == 4096 && StreamMessage.hostPayloadLimit(for: .applicationActivationResult) == 4096, "activation payload caps exact")
+        check(StreamMessage.clientPayloadLimit(for: .applicationActivationResult) == -1 && StreamMessage.hostPayloadLimit(for: .activateApplication) == -1, "wrong activation direction rejected")
+        let activate = StreamClient(), activatePeer = NWConnection()
+        activate.install(e, peer: activatePeer); activate.activationCatalog(e, peer: activatePeer, capability: nil)
+        activate.activateApplication(bundleID: "com.apple.finder"); await drain(activate)
+        check(activatePeer.writes.isEmpty && activate.applicationActivationMessage?.contains("지원하지") == true, "old host receives no fallback and shows unsupported")
+        activate.activationCatalog(e, peer: activatePeer, capability: 2)
+        activate.activateApplication(bundleID: "com.apple.finder"); await drain(activate)
+        check(activatePeer.writes.isEmpty, "unknown capability fails closed")
+        activate.activationCatalog(e, peer: activatePeer)
+        let originalSource = activate.active, originalPermit = activate.capturedPermit
+        activate.activateApplication(bundleID: "com.apple.finder"); await drain(activate)
+        let appRequest = payload(activatePeer.writes.last!, ActivateApplication.self)
+        check(StreamMessage.parseHeader(activatePeer.writes.last!)?.kind == .activateApplication, "app activation uses only kind227")
+        check(appRequest.generation == e.generation && appRequest.videoEpoch == e.id && appRequest.bundleID == "com.apple.finder" && appRequest.windowID == nil, "app activation carries exact admitted source")
+        check(activate.active == originalSource && activate.capturedPermit == originalPermit && activate.sourceIntents == 101 && activate.choicesSent == 202, "app activation never changes capture or creates source intent")
+        let requestCount = activatePeer.writes.count
+        activate.activateApplication(bundleID: "com.apple.finder"); await drain(activate)
+        check(activatePeer.writes.count == requestCount, "pending activation is not duplicated")
+        activate.finishActivation(.init(requestID: UUID(), status: .activated), from: activatePeer)
+        activate.finishActivation(.init(requestID: appRequest.requestID, status: .activated), from: NWConnection())
+        check(activate.activationPending, "wrong nonce or peer cannot finish activation")
+        activate.finishActivation(.init(requestID: appRequest.requestID, status: .activated), from: activatePeer)
+        check(!activate.activationPending && activate.applicationActivationStatus == "Mac에서 앱을 활성화했습니다.", "matching host result alone reports activation")
+        activate.finishActivation(.init(requestID: appRequest.requestID, status: .failed), from: activatePeer)
+        check(activate.applicationActivationStatus == "Mac에서 앱을 활성화했습니다.", "duplicate late result cannot overwrite terminal status")
+        activate.activateApplication(bundleID: "com.apple.finder", windowID: 42); await drain(activate)
+        let windowRequest = payload(activatePeer.writes.last!, ActivateApplication.self)
+        check(windowRequest.windowID == 42 && windowRequest.videoEpoch == e.id, "window tap preserves precise windowID and source epoch")
+        activate.finishActivation(.init(requestID: windowRequest.requestID, status: .refused, note: "거부됨"), from: activatePeer)
+        check(activate.applicationActivationStatus == "거부됨", "refused is explicit, never launch/select fallback")
+        let beforeBadWindow = activatePeer.writes.count
+        activate.activateApplication(bundleID: "org.test.closed", windowID: 42)
+        activate.activateApplication(bundleID: "com.apple.finder", windowID: 99); await drain(activate)
+        check(activatePeer.writes.count == beforeBadWindow && !activate.activationPending, "foreign/stale window cannot silently pick another window")
+        activate.activateApplication(bundleID: "org.test.closed"); await drain(activate)
+        let closedRequest = payload(activatePeer.writes.last!, ActivateApplication.self)
+        check(closedRequest.bundleID == "org.test.closed" && StreamMessage.parseHeader(activatePeer.writes.last!)?.kind == .activateApplication, "closed-app entry uses same activation, not kind7")
+        activate.finishActivation(.init(requestID: closedRequest.requestID, status: .failed), from: activatePeer)
+        check(activate.applicationActivationStatus == "Mac 앱을 활성화하지 못했습니다.", "failed result shown without fake success")
+        let awaiting = StreamClient(), awaitingPeer = NWConnection()
+        awaiting.install(e, peer: awaitingPeer, presented: false); awaiting.activationCatalog(e, peer: awaitingPeer)
+        awaiting.activateApplication(bundleID: "com.apple.finder"); await drain(awaiting)
+        check(awaitingPeer.writes.isEmpty, "catalog epoch without displayed proof cannot activate")
+        awaiting.showActivationEpoch(e)
+        awaiting.activateApplication(bundleID: "com.apple.finder"); await drain(awaiting)
+        check(awaitingPeer.writes.count == 1, "same catalog survives actual awaiting-to-presented observer and admits fresh proof")
+        let none = StreamClient(), nonePeer = NWConnection()
+        none.install(nil, peer: nonePeer, presented: false); none.active = .none
+        none.activationCatalog(nil, peer: nonePeer, generation: "idle-A")
+        none.activateApplication(bundleID: "com.apple.finder"); await drain(none)
+        let idleRequest = payload(nonePeer.writes.last!, ActivateApplication.self)
+        check(idleRequest.generation == "idle-A" && idleRequest.videoEpoch == nil && none.capturedPermit == nil, "stable none uses generation without inventing input permission")
+        none.finishActivation(.init(requestID: idleRequest.requestID, status: .activated), from: nonePeer)
+        check(none.active == .none && none.sourceIntents == 101 && none.choicesSent == 202, "none activation never selects capture")
+        none.activationCatalog(nil, peer: nonePeer)
+        let noneCount = nonePeer.writes.count
+        none.activateApplication(bundleID: "com.apple.finder"); await drain(none)
+        check(nonePeer.writes.count == noneCount, "none missing generation rejected")
+        none.activationCatalog(nil, peer: nonePeer, generation: "idle-B")
+        check(none.link.hold(nonePeer), "none selection holds real link")
+        none.activateApplication(bundleID: "com.apple.finder"); none.queue.sync {}
+        none.beginActivationSelection(); _ = none.link.unhold(nonePeer); await drain(none)
+        check(nonePeer.writes.count == noneCount && !none.activationPending, "actual local selection boundary cancels none request")
+        none.activateApplication(bundleID: "com.apple.finder"); await drain(none)
+        check(nonePeer.writes.count == noneCount, "none cannot reuse old catalog while selection is pending")
+        let legacyActivation = StreamClient(), legacyActivationPeer = NWConnection()
+        legacyActivation.install(nil, peer: legacyActivationPeer, legacy: true); legacyActivation.activationCatalog(nil, peer: legacyActivationPeer, generation: "legacy")
+        legacyActivation.activateApplication(bundleID: "com.apple.finder"); await drain(legacyActivation)
+        check(legacyActivationPeer.writes.isEmpty, "window/desktop legacy cannot upgrade absent video epoch")
+        let cancelledApp = StreamClient(), cancelledAppPeer = NWConnection()
+        cancelledApp.install(e, peer: cancelledAppPeer); cancelledApp.activationCatalog(e, peer: cancelledAppPeer)
+        check(cancelledApp.link.hold(cancelledAppPeer), "activation held by real link")
+        cancelledApp.activateApplication(bundleID: "com.apple.finder"); cancelledApp.queue.sync {}
+        cancelledApp.inputPaused = true; _ = cancelledApp.link.unhold(cancelledAppPeer); await drain(cancelledApp)
+        check(cancelledAppPeer.writes.isEmpty && !cancelledApp.activationPending, "pause cancels held activation")
+        cancelledApp.inputPaused = false
+        cancelledApp.activateApplication(bundleID: "com.apple.finder"); await drain(cancelledApp)
+        check(cancelledAppPeer.writes.count == 1, "fresh activation works after pause, without replay")
+        let pendingNonce = payload(cancelledAppPeer.writes.last!, ActivateApplication.self).requestID
+        cancelledApp.revoke()
+        cancelledApp.finishActivation(.init(requestID: pendingNonce, status: .activated), from: cancelledAppPeer)
+        check(cancelledApp.applicationActivationStatus == "앱 활성화 요청이 취소되었습니다.", "permit loss rejects late activated result")
+        let switchedApp = StreamClient(), switchedPeer = NWConnection(), replacementPeer = NWConnection()
+        switchedApp.install(e, peer: switchedPeer); switchedApp.activationCatalog(e, peer: switchedPeer)
+        check(switchedApp.link.hold(switchedPeer), "peer replacement holds activation")
+        switchedApp.activateApplication(bundleID: "com.apple.finder"); switchedApp.queue.sync {}
+        switchedApp.connection = replacementPeer; _ = switchedApp.link.adopt(replacementPeer); await drain(switchedApp)
+        check(switchedPeer.writes.isEmpty && replacementPeer.writes.isEmpty, "activation never migrates to replacement peer")
+        let timeout = StreamClient(), timeoutPeer = NWConnection()
+        timeout.install(e, peer: timeoutPeer); timeout.activationCatalog(e, peer: timeoutPeer)
+        check(timeout.link.hold(timeoutPeer), "timeout holds activation")
+        timeout.activateApplication(bundleID: "com.apple.finder"); timeout.queue.sync {}; timeout.expireActivation()
+        _ = timeout.link.unhold(timeoutPeer); await drain(timeout)
+        check(timeoutPeer.writes.isEmpty && timeout.applicationActivationStatus == "Mac의 앱 활성화 응답이 없습니다.", "timeout cancels queued effect without retry")
+        let wireReceiver = StreamClient(), wirePeer = NWConnection()
+        wireReceiver.install(e, peer: wirePeer); wireReceiver.activationCatalog(e, peer: wirePeer)
+        wireReceiver.activateApplication(bundleID: "com.apple.finder"); await drain(wireReceiver)
+        let wireNonce = payload(wirePeer.writes.last!, ActivateApplication.self).requestID
+        wireReceiver.deliverActivation(Data(repeating: 32, count: 4097), peer: wirePeer)
+        wireReceiver.deliverActivation(Data(("{\"requestID\":\""+wireNonce.uuidString+"\",\"status\":\"unknown\"}").utf8), peer: wirePeer)
+        await drain(wireReceiver)
+        check(wireReceiver.activationPending, "actual receiver rejects oversized and unknown status")
+        wireReceiver.deliverActivation(Wire.encode(ApplicationActivationResult(requestID: wireNonce, status: .activated)), peer: wirePeer)
+        await drain(wireReceiver)
+        check(!wireReceiver.activationPending, "actual result decode reaches scoped receiver")
+        let oldApp = Wire.decode(AppInfo.self, from: Data(#"{"name":"A","bundleID":"a"}"#.utf8))!
+        check(oldApp.isRunning == nil, "old host running state remains unknown")
+        for running in [false, true] {
+            let app = AppInfo(name: "A", bundleID: "a", isRunning: running)
+            check(Wire.decode(AppInfo.self, from: Wire.encode(app))?.isRunning == running, "running tri-state wire preserved")
+        }
         for wire in [Wire.encode(MacMenu(generation: e.generation, videoEpoch: e.id)),
                      Wire.encode(FetchMenu(generation: e.generation, videoEpoch: e.id)),
                      Wire.encode(PressMenuItem(generation: e.generation, videoEpoch: e.id))] {
