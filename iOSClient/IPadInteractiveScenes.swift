@@ -221,6 +221,7 @@ private struct IPadSecondaryScene: View {
     }
 
     private func updateInput() {
+        client.setSecondarySceneForeground(phase == .active)
         overlay.update(takers: phase == .active ? [] : [.inactive])
         if phase != .active { overlay.inputAdmissionChanged() }
     }

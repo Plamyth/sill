@@ -303,6 +303,7 @@ check(inputs(ownerPeer).last?.event == .pointer(.rightUp, x: 0.2, y: 0.3), "seco
 let auxiliary = StreamClient(), auxiliaryPeer = NWConnection()
 auxiliary.isSecondaryScene = true
 auxiliary.connection = auxiliaryPeer
+auxiliary.setSecondarySceneForeground(true)
 let auxiliaryEpoch = makeEpoch("aux-display")
 present(auxiliary, auxiliaryPeer, auxiliaryEpoch)
 let deniedAuxInput = auxiliary.captureInputSender()
@@ -318,4 +319,43 @@ check(inputs(auxiliaryPeer).count == 1 && inputs(auxiliaryPeer).last?.videoEpoch
 auxiliary.secondaryPhysicalInputReady = false
 allowedAuxInput(.text("보조 창 폐기 후")); auxiliary.flush()
 check(inputs(auxiliaryPeer).count == 1, "보조 창 대상 폐기 뒤 이미 캡처한 입력도 차단")
+// A secondary scene can deactivate while the primary and the app remain foreground.
+let sceneClient = StreamClient(), scenePeer = NWConnection()
+sceneClient.isSecondaryScene = true
+sceneClient.secondaryPhysicalInputReady = true
+sceneClient.connection = scenePeer
+sceneClient.displayView.onRevoke = { [weak sceneClient] in sceneClient?.ready(nil) }
+sceneClient.setSecondarySceneForeground(true)
+let sceneEpoch = makeEpoch("secondary-scene")
+present(sceneClient, scenePeer, sceneEpoch)
+let capturedBeforeInactive = sceneClient.captureInputSender()
+sceneClient.sendInput(.pointer(.leftDown, x: 0.4, y: 0.5)); sceneClient.flush()
+let sentDown = inputs(scenePeer).count
+_ = sceneClient.link.hold(scenePeer)
+sceneClient.sendInput(.key(hidUsage: 5, down: true, modifiers: 0)); sceneClient.flush()
+check(inputs(scenePeer).count == sentDown, "비활성 전 queued key는 아직 실제 down이 아님")
+sceneClient.setSecondarySceneForeground(false)
+sceneClient.flush(); _ = sceneClient.link.unhold(scenePeer)
+check(inputs(scenePeer).count == sentDown + 1 && inputs(scenePeer).last?.event == .pointer(.leftUp, x: 0.4, y: 0.5)
+      && inputs(scenePeer).last?.videoEpoch == sceneEpoch.id, "보조 비활성은 실제 전송 down만 기존 epoch로 해제")
+check(sceneClient.visionInputPermit == nil && !sceneClient.displayView.foreground, "보조 비활성은 permit과 native presentation을 닫음")
+let inactiveCount = inputs(scenePeer).count
+sceneClient.setAppPresentationForeground(true)
+check(!sceneClient.displayView.foreground && sceneClient.visionInputPermit == nil, "주 창 또는 app 활성 알림만으로 보조를 열지 않음")
+sceneClient.ready(VisionPresentation.Ticket(epoch: sceneEpoch, peer: ObjectIdentifier(scenePeer), layer: ObjectIdentifier(layer)))
+capturedBeforeInactive(.text("비활성 뒤 옛 입력")); sceneClient.flush()
+check(inputs(scenePeer).count == inactiveCount && sceneClient.visionInputPermit == nil, "늦은 presentation과 캡처 입력은 비활성 중 거부")
+sceneClient.setSecondarySceneForeground(true)
+check(sceneClient.displayView.foreground && sceneClient.visionInputPermit == nil, "자기 scene 활성만으로는 표시 proof 없이 입력을 열지 않음")
+sceneClient.ready(VisionPresentation.Ticket(epoch: sceneEpoch, peer: ObjectIdentifier(scenePeer), layer: ObjectIdentifier(layer)))
+capturedBeforeInactive(.text("재개 뒤 옛 입력")); sceneClient.flush()
+check(inputs(scenePeer).count == inactiveCount, "재개 뒤에도 이전 token으로 잡힌 입력 거부")
+sceneClient.sendInput(.text("실제 표시 확인 뒤 새 입력")); sceneClient.flush()
+check(inputs(scenePeer).count == inactiveCount + 1, "동일 영상 epoch의 새 presentation 확인 뒤 입력 재개")
+let primaryScene = StreamClient(), primaryScenePeer = NWConnection()
+primaryScene.connection = primaryScenePeer
+present(primaryScene, primaryScenePeer, makeEpoch("primary-scene"))
+primaryScene.setSecondarySceneForeground(false)
+primaryScene.sendInput(.text("주 창 유지")); primaryScene.flush()
+check(inputs(primaryScenePeer).count == 1 && primaryScene.displayView.foreground, "보조 경계 함수는 주 창 입력과 presentation을 바꾸지 않음")
 print("iPad 입력 epoch \(checks)/\(checks)")

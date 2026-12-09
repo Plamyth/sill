@@ -26,7 +26,8 @@ def fixture():
         markers += ['private func sendPresentedInput(', 'func captureInputSender()', 'private func sendInput(_ event: InputEvent, binding:']
     core = ['private func replacePresentationConnection(', 'private func invalidatePresentedInput(',
             'private func observeVisionInputCatalog(', 'private func applyVisionInputCatalog(',
-            'private func visionPresentationChanged(', 'func cancelVisionInputs(', 'private static func visionInputBytes(']
+            'private func visionPresentationChanged(', 'func cancelVisionInputs(', 'private static func visionInputBytes(',
+            'func setSecondarySceneForeground(', 'private func setAppPresentationForeground(']
     current = (ROOT / 'iOSClient/StreamClient.swift').read_text()
     body = '\n'.join(select(block(stream, m)) for m in markers)
     body += '\n' + '\n'.join(select(block(current, m)) for m in core)
@@ -62,6 +63,7 @@ func CACurrentMediaTime() -> Double { ProcessInfo.processInfo.systemUptime }
 final class StreamClient {
     let link = SessionLink()
     var isSecondaryScene = false
+    var secondarySceneForeground = false
     var secondaryPhysicalInputReady = false
     var secondaryPendingAck: (list: WindowList, peer: NWConnection)?
     func observeDisplaySelection(_ list: WindowList, peer: NWConnection) {}
@@ -112,6 +114,12 @@ final class FixtureDisplay {
     var epoch: VideoEpoch?
     var peer: ObjectIdentifier?
     var mainOnly = true
+    var foreground = true
+    func setPresentationForeground(_ foreground: Bool) {
+        mainOnly = mainOnly && Thread.isMainThread
+        self.foreground = foreground
+        if !foreground { onRevoke?() }
+    }
     var onRevoke: (() -> Void)?
     func setPresentation(epoch: VideoEpoch?, peer: ObjectIdentifier?, modern: Bool) {
         mainOnly = mainOnly && Thread.isMainThread

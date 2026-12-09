@@ -2369,6 +2369,14 @@ final class StreamClient: ObservableObject {
     }
 
     private func visionPresentationChanged(_ ticket: VisionPresentation.Ticket?) {
+        #if os(iOS)
+        if ticket != nil, isSecondaryScene, !secondarySceneForeground {
+            visionInputPermit = nil
+            link.setInputPermit(nil)
+            cancelVisionInputs()
+            return
+        }
+        #endif
         if let ticket, let peer = connection, ObjectIdentifier(peer) == ticket.peer,
            case .awaitingPresentation(let epoch) = visionInputBinding, epoch == ticket.epoch {
             guard link.setInputPermit(ticket.id, epoch: ticket.epoch.id) else { return }
@@ -2598,6 +2606,7 @@ final class StreamClient: ObservableObject {
     private(set) var macGroupsSeeded = false
 
     #if os(iOS)
+    private var secondarySceneForeground = false
     private var secondaryPendingAck: (list: WindowList, peer: NWConnection)?
     private var secondaryTarget: IPadInteractiveTarget?
     private var secondaryAdmission: (() -> Bool)?
@@ -2627,13 +2636,33 @@ final class StreamClient: ObservableObject {
     }
 
     private var secondaryPhysicalInputReady: Bool {
-        guard let selection = secondarySelection, let peer = connection,
+        guard secondarySceneForeground, let selection = secondarySelection, let peer = connection,
               secondaryPeerIsAllowed(peer, macID: session?.macID),
               selection.peer == ObjectIdentifier(peer), selection.inventory == displayInventoryID,
               selection.display == activeDisplayID, selection.epoch == visionInputBinding.epoch?.id else { return false }
         return active == .desktop && visionInputBinding.isModern && visionInputBinding.isConfirmed &&
             visionInputBinding.epoch?.source == .desktop && sceneInFront &&
             displays.filter { $0.id == selection.display && $0.role == nil }.count == 1
+    }
+
+    /// Only this secondary scene may re-open its presentation. App/other-window activation is insufficient.
+    func setSecondarySceneForeground(_ foreground: Bool) {
+        guard isSecondaryScene else { return }
+        secondarySceneForeground = foreground
+        if !foreground {
+            visionInputPermit = nil
+            link.setInputPermit(nil)
+            cancelVisionInputs()
+        }
+        displayView.setPresentationForeground(foreground && appInForeground)
+    }
+
+    private func setAppPresentationForeground(_ foreground: Bool) {
+        if isSecondaryScene, !foreground {
+            setSecondarySceneForeground(false)
+            return
+        }
+        displayView.setPresentationForeground(foreground && (!isSecondaryScene || secondarySceneForeground))
     }
 
     func connectSecondaryScene(_ target: IPadInteractiveTarget, current: @escaping () -> Bool) {
@@ -2707,9 +2736,9 @@ final class StreamClient: ObservableObject {
             self?.wentToBackground()
         }
         #else
-        displayView.setPresentationForeground(UIApplication.shared.applicationState == .active)
+        setAppPresentationForeground(UIApplication.shared.applicationState == .active)
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.displayView.setPresentationForeground(true)
+            self?.setAppPresentationForeground(true)
             #if os(iOS)
             self?.resumeIPadSentryReturn()
             self?.resumeExtendedDesktopIntent()
@@ -2723,7 +2752,7 @@ final class StreamClient: ObservableObject {
             #endif
             self?.link.setInputPermit(nil)
             self?.cancelVisionInputs()
-            self?.displayView.setPresentationForeground(false)
+            self?.setAppPresentationForeground(false)
         }
         NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
             self?.resetLiveness()
@@ -2750,12 +2779,19 @@ final class StreamClient: ObservableObject {
         let center = NotificationCenter.default
         // A scene's notification counts only for this session's window (any, before it has one).
         let ours: (Notification) -> Bool = { [weak self] note in
-            guard let scene = note.object as? UIScene, let own = self?.displayView.window?.windowScene else { return true }
+            guard let scene = note.object as? UIScene else { return true }
+            guard let own = self?.displayView.window?.windowScene else { return self?.isSecondaryScene != true }
             return scene === own
         }
         for name in [UIApplication.didBecomeActiveNotification, UIScene.didActivateNotification] {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
                 guard let self, ours(note) else { return }
+                #if os(iOS)
+                if self.isSecondaryScene {
+                    if note.name == UIScene.didActivateNotification { self.setSecondarySceneForeground(true) }
+                    guard self.secondarySceneForeground else { return }
+                }
+                #endif
                 // A layer iOS stopped meanwhile is flushed now: a still window sends no frame that
                 // would show it. And an ask held back while away goes out.
                 let view = self.displayView
@@ -2769,6 +2805,9 @@ final class StreamClient: ObservableObject {
         for name in [UIApplication.willResignActiveNotification, UIScene.willDeactivateNotification] {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
                 guard let self, ours(note) else { return }
+                #if os(iOS)
+                if self.isSecondaryScene { self.setSecondarySceneForeground(false) }
+                #endif
                 self.revokeMenuRequests()
                 self.cancelApplicationActivation()
                 self.keyframeRecovery.leftForeground()
