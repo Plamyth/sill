@@ -19,6 +19,10 @@ lease = extract.block((root / 'visionOSClient/VisionCableBootstrap.swift').read_
 methods = '\n'.join(extract.block(owner, x) for x in [
     'static func issueDisplayOpening(', 'func openingTargets()', 'func openingScene(',
     'func claim(', 'func owns(', 'func release(', 'func suspendPresentation()', 'func trackWindowTarget('])
+observer = extract.block(view, '.onChange(of: client.visionDisplaySelection.revision)')
+observer = observer[observer.index('{ _, _ in') + len('{ _, _ in'):-1]
+root_close = extract.block(extract.block(view, 'private struct SillVisionWindow: View'), '.onDisappear')
+root_close = root_close[root_close.index('{'):]
 fixture = '''import Foundation
 import StreamProtocol
 __LEASE__
@@ -31,6 +35,8 @@ final class StreamClient {
     var session: Session? = .init(macID: "mac")
     var connected = true
     var visionDisplaySelection = VisionDisplaySelection()
+    enum InputBinding { case awaiting, presented(VideoEpoch) }
+    var visionInputBinding = InputBinding.awaiting
     var disconnects = 0
     var stoppedReconnects = 0
     func stopSavedMacAutoConnect() { stoppedReconnects += 1 }
@@ -63,13 +69,24 @@ final class Workspace {
     var phase = ScenePhase.active
     var transitions = Transition()
     var opened: [(String, VisionDisplaySelection.WindowTarget)] = []
-    init(_ session: VisionAppSession) { self.session = session; client = session.client }
+    var windowTarget: VisionDisplaySelection.WindowTarget?
+    let lease: VisionWindowLease
+    var draftClears = 0
+    var inputReleases = 0
+    func clearDraft() { draftClears += 1 }
+    func releaseInput() { inputReleases += 1 }
+    func revisionChanged() { __OBSERVER__ }
+    __PIN__
+    func pin() { pinCurrentWindow() }
+    init(_ session: VisionAppSession) { self.session = session; client = session.client; lease = session.windowLease!; windowTarget = client.visionDisplaySelection.windowTarget }
     func withWindowOwnership(_ action: () -> Void) { if session.windowLease != nil { action() } }
     func openWindow(id: String, value: VisionDisplaySelection.WindowTarget) { opened.append((id, value)) }
     __OPENER__
     func open(_ target: VisionDisplaySelection.WindowTarget) { openDisplayWindow(target) }
 }
-'''.replace('__LEASE__', lease).replace('__METHODS__', methods).replace('__OPENER__', extract.block(view, 'private func openDisplayWindow('))
+
+func rootClose(_ session: VisionAppSession, lease: VisionWindowLease) -> () -> Void { return __ROOT_CLOSE__ }
+'''.replace('__ROOT_CLOSE__', root_close).replace('__LEASE__', lease).replace('__METHODS__', methods).replace('__OBSERVER__', observer).replace('__PIN__', extract.block(view, 'private func pinCurrentWindow()')).replace('__OPENER__', extract.block(view, 'private func openDisplayWindow('))
 (out / 'Fixture.swift').write_text(fixture)
 paths = ['visionOSClient/VisionDisplaySelection.swift', 'visionOSClient/VisionSpatialMonitorLayout.swift',
          'visionOSClient/VisionMonitorWindows.swift', 'visionOSClient/VisionPointer.swift', 'iOSClient/KeyChords.swift', 'visionOSClient/VisionRemoteAudioIntent.swift', 'visionOSClient/VisionRemoteAudioAuthority.swift',

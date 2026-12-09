@@ -60,6 +60,9 @@ final class VisionAppSession: ObservableObject {
         client = StreamClient()
         #endif
         client.visionDisplaySelection.windowTarget = target
+        client.visionDisplayTargetAdmission = { [weak self] target in
+            self?.trackWindowTarget(target) == true
+        }
         if let target, Self.displayOpenings.consume(target, now: ProcessInfo.processInfo.systemUptime) {
             client.visionDisplaySelection.admitInitialWindowSelection(target)
         }
@@ -146,7 +149,7 @@ final class VisionAppSession: ObservableObject {
 
     @discardableResult
     func trackWindowTarget(_ target: VisionDisplaySelection.WindowTarget) -> Bool {
-        guard let lease = windowLease, Self.monitorWindows.update(target, lease: lease) else { return false }
+        guard let lease = windowLease, Self.monitorWindows.update(target, lease: lease, now: ProcessInfo.processInfo.systemUptime) else { return false }
         return true
     }
 

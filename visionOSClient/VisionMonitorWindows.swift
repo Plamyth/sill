@@ -32,13 +32,15 @@ struct VisionMonitorWindows {
     private mutating func expire(_ now: TimeInterval) {
         pending = pending.filter { now >= $0.value.at && now - $0.value.at < 15 }
     }
-    func contains(_ target: Target, except lease: VisionWindowLease? = nil) -> Bool {
-        pending[target] != nil || windows.values.contains { $0.lease != lease && $0.target == target }
+    mutating func contains(_ target: Target, except lease: VisionWindowLease? = nil, now: TimeInterval) -> Bool {
+        guard now.isFinite, now >= 0 else { return true }
+        expire(now)
+        return pending[target] != nil || windows.values.contains { $0.lease != lease && $0.target == target }
     }
     mutating func reserve(_ target: Target, scene: SceneID, now: TimeInterval) -> Bool {
         guard now.isFinite, now >= 0, target.openingID != nil else { return false }
         expire(now)
-        guard !contains(target) else { return false }
+        guard !contains(target, now: now) else { return false }
         pending[target] = Pending(target: target, scene: scene, at: now)
         return true
     }
@@ -59,9 +61,11 @@ struct VisionMonitorWindows {
         return true
     }
     @discardableResult
-    mutating func update(_ target: Target, lease: VisionWindowLease) -> Bool {
+    mutating func update(_ target: Target, lease: VisionWindowLease, now: TimeInterval) -> Bool {
+        guard now.isFinite, now >= 0 else { return false }
+        expire(now)
         guard var entry = windows[lease.window], entry.lease == lease,
-              !contains(target, except: lease) else { return false }
+              !contains(target, except: lease, now: now) else { return false }
         entry.target = target
         windows[lease.window] = entry
         return true
@@ -102,7 +106,7 @@ struct VisionMonitorWindows {
         return selection.choices.compactMap { display in
             guard display.id != selection.observedDisplay,
                   let target = selection.windowTarget(macID: macID, displayID: display.id),
-                  !contains(target) else { return nil }
+                  !contains(target, now: now) else { return nil }
             return target
         }
     }

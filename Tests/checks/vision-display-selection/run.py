@@ -99,6 +99,7 @@ def prepare(root):
         'Network.swift': (root / 'Tests/checks/vision-input-controls/Network.swift').read_text(),
         'SwiftUI.swift': (root / 'Tests/checks/vision-input-controls/SwiftUI.swift').read_text()}
     for path in ['visionOSClient/VisionDisplaySelection.swift', 'visionOSClient/StreamClient+VisionDisplaySelection.swift',
+                 'visionOSClient/VisionMonitorWindows.swift', 'visionOSClient/VisionSpatialMonitorLayout.swift',
                  'iOSClient/SessionLink.swift', 'Tests/checks/vision-display-selection/main.swift'] + [
                      'Sources/StreamProtocol/' + name + '.swift' for name in PROTOCOL]:
         files[path] = (root / path).read_text()
@@ -168,7 +169,8 @@ def main():
                 [str(generated / path) for path in paths] + ['-emit-module-path', str(output / (name + '.swiftmodule')),
                 '-o', str(output / (name + '.o'))], 'compile-' + name)
         sources = ['Client.swift', 'Lease.swift', 'iOSClient/SessionLink.swift', 'visionOSClient/VisionDisplaySelection.swift',
-                   'visionOSClient/StreamClient+VisionDisplaySelection.swift', 'Tests/checks/vision-display-selection/main.swift']
+                   'visionOSClient/StreamClient+VisionDisplaySelection.swift', 'visionOSClient/VisionMonitorWindows.swift',
+                   'visionOSClient/VisionSpatialMonitorLayout.swift', 'Tests/checks/vision-display-selection/main.swift']
         # Swift's executable entry file must be named main.swift even when its parent is nested.
         run(base + ['-D', 'VISION_DISPLAY_CHECKS', '-I', str(output)] + [str(generated / path) for path in sources] +
             [str(output / (name + '.o')) for name, _ in modules] + ['-o', str(output / 'checks')], 'compile-checks')

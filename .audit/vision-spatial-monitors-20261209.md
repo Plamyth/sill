@@ -50,3 +50,36 @@ Pstack Feature + architect, Ponytail full. 기존 WindowTarget, OpeningIntents, 
 차단·필요 승인: 코드/격리 단계 차단 없음. 이번 범위는 실기/운영 Host 변경을 금지하므로 실물 시험을 수행하지 않았다.
 다음 행동: 부모가 정확 커밋을 독립 검수하고 Host 86b4b900 DTO와 통합한다. 실제 첫 창/좌우상하/비율, 각 창 입력·동시 연결·개별 reconnect·오디오/통화 단일 소유의 사용자 폼팩터 수용은 별도 승인된 단계에서 이어간다.
 공유 자원 반납: 공유 Host·기기·화면·음성 자원을 점유하지 않았다. 새 서비스/상주 감시/Goal 없음.
+
+## 단일 fix writer 인계 · 검수 delta 1
+
+기준 구현은 `8540ed2734f9aff2f0bd861136e44921dc85831a` / tree `244ff871bd569b9a816982e8cfabb0448c245337`, 원래 base e977은 보존한다. 이전 writer 종료와 단독 쓰기 권한은 사용자 인계에 따른다. 독립 보고서와 handoff는 읽기 전용으로 재사용하며 hash를 fix-review-1/preserved-evidence.json에 남긴다. root progress.json은 쓰지 않는다.
+
+Pstack Feature fix + architect, Ponytail reuse. 구조 선택은 (A) 뒤늦은 observer에서 lease 종료/복구를 추가하는 대신 (B) 기존 순수 selection의 후보 값을 계산하고 typed registry가 승인한 후보만 생산 adapter에 적용한다. B는 source 전송 전에 중복을 거절하며 기존 창·선택·복구 상태와 registry 배타성을 함께 보존한다. nil identity 첫 화면은 현재 launch/inventory/display와 presented epoch를 확인한 pin만 수동 근거로 인정하고 재연결 identity는 만들지 않는다. registry contains/update는 명시 now의 TTL 경계를 공유한다. 닫힘 callback은 각 render의 let lease를 캡처한다.
+
+- [x] Blocking first steps. 지정 worker, clean/head/tree, 기존 audit/handoff/Volta 보고서와 생산자→소비자→observer/opener/source/lifecycle 추적.
+- [x] Independent workstreams. n/a: 단일 fix writer. 부모가 동일 reviewer의 최종 delta 검수를 소유하며 새 에이전트는 생성하지 않음.
+- [x] Shared mutable state. 기존 registry만 단일 소유. 실제 Host/앱/기기/포커스/오디오/설정/키/권한 조작 없음.
+- [x] Smallest safe decomposition. 세 결함과 render lease 전달이 같은 창 수명주기에 연결되어 한 후보로 수정. 새 feature/transport/RealityKit 없음.
+- [x] 수정 전 생산 경로 실패 → 최소 fix → 영향 spatial/opener/display/실제 SessionLink/startup/lifecycle 검사.
+- [x] normal XROS27 unsigned Release 증분 검사 및 변경 code/tests/generator membership hash 확인.
+- [x] 소유 변경만 추가 fix commit, clean/full SHA·영수증·상속 실패·실기 미검증 인계. 최종 commit/tree/clean readback은 fix-review-1/handoff.json에 연결한다. PR/통합/설치와 최종 독립 검수는 부모 범위.
+
+기존 Audio72 및 DisplayBounds SHA, workspace fixture5/audio adapter fixture의 baseline-equivalence 근거는 변화 없는 범위에 재사용하며 새 전체 통과로 표시하지 않는다.
+
+
+### fix delta 실행 근거
+
+- VISION-P2-001: `selectVisionDisplay`가 기존 순수 모델에서 후보를 만들고, `VisionAppSession`이 설치한 typed registry admission이 승인한 경우에만 후보를 적용한다. live 중복은 `.displayInUse`로 명시 거부하며 기존 target/token/복구·입력 차단 상태, 초안과 연결을 보존한다. 거부 전후 input-release callback·SessionLink 송신 수가 변하지 않음을 실제 adapter 검사로 확인했다. 성공한 retarget은 같은 registry를 전송 전에 갱신한다. revision observer의 실패를 lease 종료로 처리하지 않는다.
+- VISION-P2-002: 첫 `.presented` epoch와 현 catalog의 source/generation/launch/inventory/display를 확인한 `pinPresentedWindowTarget`을 기존 pin에 연결했다. nil stable identity도 같은 범위의 manualWindowTarget과 일치해야 표시를 허용한다. geometry/role/stable identity가 모두 nil인 구형 Host 계약에서도 실제 pin→openingTargets→opener가 보조 표준 창을 연다. peer 교체 뒤 자동 복구 권한은 되살아나지 않는다. 인증된 Mac ID는 기존 client.session에서 공급하며 이름·번호 순서로 identity/geometry를 만들지 않는다.
+- VISION-P2-003: registry `contains/update`에 typed `now`를 전달한다. t=2 예약의 t=16.999 배타성, t=17 정확 만료, 다른 live lease 보호, invalid clock 및 stale admission/late close 거부를 검사했다.
+- 조건부 닫힘 위험: root의 동적 @State claimedLease를 제거했다. `if let lease` render가 만든 실제 `.onDisappear { session.release(lease) }` closure를 추출해 L1 종료→L2 claim→오래된 closure 실행 순서에서도 L2와 다른 session이 유지됨을 확인했다. 새 전역 오디오 cleanup은 없다. 실제 SwiftUI callback 역전이나 실기 동작을 관측했다는 뜻은 아니다.
+- 수정 전 `pre-fix-repro`는 생산 observer/pin/registry 경로에서 `RESULT_ASSERTIONS 77 FAILURES 4`를 출력했다. 첫 baseline 시도는 테스트끼리 registry 예약을 공유해 nil 강제 해제 실패를 만들었으므로 확정 근거로 사용하지 않는다. 이후 테스트를 분리했다.
+- 수정 후 `spatial-2`: `RESULT_ASSERTIONS 93 FAILURES 0`. 초기 추가 검사 중 순수 모델에 없는 외부 Mac 신뢰 판별 기대를 제거하고, 실제로 제공하는 nil Mac/epoch 경계와 기존 adapter의 인증 Mac 계약을 사용했다. 제품 출력에 맞춘 compile fixture 가짜 성공은 추가하지 않았다.
+- `display-2`: 실제 adapter·SessionLink·실제 registry/geometry를 함께 컴파일하고 256개 통과. 첫 추가 runner 시도는 생성 파일을 compile input 목록에 빠뜨려 실패했으며 명시 source membership을 보완했다. 제품 source를 fixture에 맞추지 않았다.
+- `startup-1`: 기존 실제 추출 start/claim/release/reconnect/lifecycle 184개 통과. 이 runner는 기존 inert fixture를 사용하므로 전체 native UI 수용으로 확대하지 않는다.
+- `sdk-release-incremental.log`: 일반 SillVision / Release / generic visionOS / XROS 27.0 / unsigned 증분 빌드 exit 0. 기존 검증 DerivedData를 재사용했으며 새 로그·영수증은 fix-review-1에 둔다. 서명·설치·실행은 하지 않았다.
+- 기존 Audio72와 DisplayBounds SHA, 상속 workspace fixture5/audio adapter fixture baseline-equivalence를 재사용한다. 정책 파일·generator·project exact bytes와 변경 제품 7개 파일의 일반/격리 두 Sources membership을 확인했다. source-validation.json에 해시를 남긴다.
+- `git diff --check` 통과. 기존 독립 보고서/handoff/baseline 문서 SHA 보존. root progress.json 쓰기0, 새 agent0, ARENA0, Goal0, Host246/iPad 운영 연결/Vision앱·기기·포커스·입력·오디오·설정·키·권한·착용 요청0.
+
+미검증은 기존과 동일하게 실제 Vision 창 배치/비율·시선/키보드·기기 입력·다중 Host 연결·가청 오디오와 callback 역전이다. source/격리/SDK 성공을 설치·기기 수용으로 표시하지 않는다. 최종 독립 delta 검수는 부모가 동일 reviewer에 전달하며 이 writer가 반복하거나 별도 장벽을 만들지 않는다.

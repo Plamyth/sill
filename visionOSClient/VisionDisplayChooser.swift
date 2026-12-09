@@ -76,6 +76,7 @@ struct VisionDisplayChooser: View {
         case .windowRequired, .admissionChanged: return "현재 조작 창에서 다시 선택하세요."
         case .staleScope, .inventoryChanged, .sourceChanged: return "Mac 화면 정보가 바뀌었습니다. 최신 목록에서 다시 선택하세요."
         case .conflictingID: return "같은 요청 번호의 내용이 달라 요청을 거절했습니다. 다시 선택하세요."
+        case .displayInUse: return "이 모니터는 이미 다른 공간 창에서 열려 있습니다. 현재 창은 유지됩니다."
         case .busy: return "진행 중인 선택을 기다리거나 취소하세요."
         case .legacyOnly: return "이전 Mac 호스트에서는 기존 전체 화면 동작을 사용하세요."
         case .unsupportedCapability: return "이 Mac의 모니터 선택 버전은 지원되지 않습니다."

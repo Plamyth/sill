@@ -1,10 +1,12 @@
 import Foundation
 import StreamProtocol
 
+setbuf(stdout, nil)
 var assertions = 0
+var failures = 0
 func check(_ value: @autoclosure () -> Bool, _ label: String) {
     assertions += 1
-    if !value() { print("FAIL \(label)"); exit(1) }
+    if !value() { print("FAIL \(label)"); failures += 1 }
 }
 let inventory = UUID()
 func monitor(_ id: UInt32, _ x: Double, _ y: Double, _ w: Double, _ h: Double,
@@ -101,7 +103,7 @@ check(registry.claim(opening, scene: .left, lease: leftLease, now: 4), "claim ex
 check(!registry.claim(opening, scene: .right, lease: .init(window: UUID()), now: 4), "restore cannot duplicate live target")
 let staleLease = VisionWindowLease(window: leftLease.window)
 check(!registry.release(staleLease), "stale close token cannot close current window")
-check(registry.release(leftLease) && registry.contains(targets[0]), "close secondary preserves primary")
+check(registry.release(leftLease) && registry.contains(targets[0], now: 20), "close secondary preserves primary")
 check(!registry.release(leftLease), "duplicate close inert")
 var changed = displays
 changed[1].id = 222
@@ -119,7 +121,7 @@ check(Set(pendingTarget).count == 3, "expired reservations no longer hide availa
 var geometryChanged = selected
 var nextGeometry = displays; nextGeometry[1].bounds?.x = -1000
 geometryChanged.observe(.init(list(nextGeometry, inventory: UUID())))
-check(registry.contains(targets[0]) && registry.primaryTarget(macID: "mac") == targets[0], "geometry change never moves or recreates live windows")
+check(registry.contains(targets[0], now: 20) && registry.primaryTarget(macID: "mac") == targets[0], "geometry change never moves or recreates live windows")
 
 // The production session claim/release and UI opener execute against inert I/O.
 let unbound = VisionAppSession()
@@ -201,4 +203,91 @@ authority.update(audioSecondary, context: nil)
 _ = authority.advance(cleanupReady: true)
 check(authority.owner == audioMain && authority.epoch == audioEpoch && authority.isCurrent(micTicket), "secondary close preserves main audio ticket and owner")
 check(authority.permits(audioMain, direction: .microphone) && authority.permits(audioMain, direction: .playback), "single owner permissions survive secondary close")
-print("RESULT_ASSERTIONS \(assertions) FAILURES 0")
+// Reproduce the review's production observer, initial pin and expiry paths.
+VisionAppSession.monitorWindows = VisionMonitorWindows()
+let collisionOwner = VisionAppSession()
+collisionOwner.client.visionDisplaySelection = selected
+collisionOwner.client.visionDisplaySelection.windowTarget = targets[0]
+collisionOwner.claim(UUID())
+let collision = VisionAppSession()
+collision.client.visionDisplaySelection = selected
+collision.client.visionDisplaySelection.windowTarget = targets[2]
+collision.claim(UUID())
+let collisionLease = collision.windowLease!
+let collisionUI = Workspace(collision)
+let collisionCommand = VisionDisplaySelection.Command(requestID: UUID(), displayID: 1,
+    token: collision.client.visionDisplaySelection.token!)
+_ = collision.client.visionDisplaySelection.begin(collisionCommand, macID: "mac")
+collisionUI.revisionChanged()
+check(collision.owns(collisionLease) && collision.client.disconnects == 0,
+      "P2-001 duplicate target observer preserves current lease and recovery UI")
+
+let legacyMain = VisionAppSession()
+var legacyRows = displays
+for i in legacyRows.indices { legacyRows[i].stableIdentity = nil; legacyRows[i].bounds = nil; legacyRows[i].role = nil }
+legacyMain.client.visionDisplaySelection = selection(legacyRows)
+legacyMain.claim(UUID())
+legacyMain.client.visionInputBinding = .presented(legacyMain.client.visionDisplaySelection.catalog!.epoch!)
+let legacyUI = Workspace(legacyMain)
+legacyUI.pin()
+check(legacyMain.client.visionDisplaySelection.windowTarget != nil,
+      "P2-002 first nil-identity presented display pins in current scope")
+check(legacyMain.openingTargets().count == 3,
+      "P2-002 explicit legacy secondary opening remains available without geometry")
+
+var expired = VisionMonitorWindows()
+let expiringLease = VisionWindowLease(window: UUID())
+_ = expired.claim(targets[0], scene: .primary, lease: expiringLease, now: 1)
+var expiringTarget = targets[1]; expiringTarget.openingID = UUID()
+_ = expired.reserve(expiringTarget, scene: .left, now: 2)
+check(expired.update(targets[1], lease: expiringLease, now: 17), "P2-003 expired pending no longer refuses normal update")
+legacyUI.open(legacyMain.openingTargets()[0])
+check(legacyUI.opened.count == 1 && legacyUI.opened[0].0 == "mac",
+      "P2-002 actual UI opener uses a manual native scene when geometry is nil")
+let pinnedLegacy = legacyMain.client.visionDisplaySelection
+check(pinnedLegacy.windowTargetPresented(macID: "mac", epoch: pinnedLegacy.catalog!.epoch!),
+      "P2-002 scoped nil-identity pin admits current source and epoch")
+var legacyPeerChange = pinnedLegacy
+legacyPeerChange.bind(peerEpoch: UUID()); legacyPeerChange.admit(lease: .init(window: UUID()), foreground: true)
+legacyPeerChange.observe(.init(list(legacyRows)))
+check(!legacyPeerChange.windowTargetPresented(macID: "mac", epoch: legacyPeerChange.catalog!.epoch!),
+      "P2-002 nil identity never restores automatically across peers")
+var stalePin = selection(legacyRows)
+check(stalePin.pinPresentedWindowTarget(macID: nil, epoch: stalePin.catalog!.epoch!) == nil,
+      "P2-002 missing authenticated Mac cannot pin a presented display")
+check(stalePin.pinPresentedWindowTarget(macID: "mac", epoch: VideoEpoch(generation: "stale", source: .desktop, geometry: .init(x: 0, y: 0, width: 1, height: 1), width: 1, height: 1)) == nil,
+      "P2-002 stale epoch cannot pin a presented display")
+
+var exactExpiry = VisionMonitorWindows()
+_ = exactExpiry.claim(targets[0], scene: .primary, lease: expiringLease, now: 1)
+_ = exactExpiry.reserve(expiringTarget, scene: .left, now: 2)
+check(!exactExpiry.update(targets[1], lease: expiringLease, now: 16.999), "P2-003 pending is exclusive just before TTL")
+check(exactExpiry.contains(targets[1], now: 16.999), "P2-003 contains sees live pending")
+check(!exactExpiry.contains(targets[1], now: 17), "P2-003 contains expires pending exactly at TTL without another registry call")
+check(exactExpiry.update(targets[1], lease: expiringLease, now: 17), "P2-003 update accepts target at exact TTL")
+let competing = VisionWindowLease(window: UUID())
+_ = exactExpiry.claim(targets[0], scene: .primary, lease: competing, now: 18)
+check(!exactExpiry.update(targets[1], lease: competing, now: 1000), "P2-003 real live lease remains exclusive after TTL")
+check(!exactExpiry.update(targets[2], lease: VisionWindowLease(window: expiringLease.window), now: 1000),
+      "P2-003 stale admission cannot retarget current lease")
+check(!exactExpiry.update(targets[2], lease: expiringLease, now: .nan), "P2-003 invalid clock fails closed")
+check(!exactExpiry.release(VisionWindowLease(window: expiringLease.window)), "P2-003 late close remains inert")
+
+let closing = VisionAppSession()
+closing.claim(UUID())
+let firstLease = closing.windowLease!
+let oldClose = rootClose(closing, lease: firstLease)
+closing.release(firstLease)
+closing.claim(firstLease.window)
+let nextLease = closing.windowLease!
+let nextClose = rootClose(closing, lease: nextLease)
+oldClose()
+check(closing.owns(nextLease) && closing.client.disconnects == 1,
+      "actual UI onDisappear closure passes old immutable lease after a newer claim")
+nextClose()
+check(closing.windowLease == nil && closing.client.disconnects == 2,
+      "current UI onDisappear releases only its own lane")
+check(primary.owns(primaryToken) && primary.client.disconnects == 0,
+      "UI close does not clean up another session or global audio")
+print("RESULT_ASSERTIONS \(assertions) FAILURES \(failures)")
+exit(failures == 0 ? 0 : 1)

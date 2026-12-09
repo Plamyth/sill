@@ -45,7 +45,6 @@ struct SillVisionApp: App {
 private struct SillVisionWindow: View {
     @StateObject private var session: VisionAppSession
     @State private var window = UUID()
-    @State private var claimedLease: VisionWindowLease?
     @Binding private var target: VisionDisplaySelection.WindowTarget?
 
     init(target: Binding<VisionDisplaySelection.WindowTarget?>, scene: VisionMonitorWindows.SceneID) {
@@ -57,6 +56,7 @@ private struct SillVisionWindow: View {
         Group {
             if let lease = session.windowLease, lease.window == window {
                 SillVisionWorkspace(session: session, lease: lease, target: $target).id(lease.admission)
+                    .onDisappear { session.release(lease) }
             }
             else {
                 VStack(spacing: 16) {
@@ -64,8 +64,7 @@ private struct SillVisionWindow: View {
                 }.padding(30)
             }
         }
-        .onAppear { session.claim(window); claimedLease = session.windowLease }
-        .onDisappear { if let claimedLease { session.release(claimedLease) } }
+        .onAppear { session.claim(window) }
     }
 }
 
@@ -167,7 +166,6 @@ struct SillVisionWorkspace: View {
         .onChange(of: client.visionDisplaySelection.revision) { _, _ in
             if let current = client.visionDisplaySelection.windowTarget {
                 guard session.trackWindowTarget(current) else {
-                    clearDraft(); releaseInput(); session.release(lease)
                     return
                 }
                 windowTarget = current
@@ -195,8 +193,8 @@ struct SillVisionWorkspace: View {
             VisionDisplayChooser(client: client, choose: { command in
                 withWindowOwnership {
                     guard phase == .active, !transitions.isPending else { return }
-                    clearDraft()
-                    _ = client.selectVisionDisplay(command)
+                    let result = client.selectVisionDisplay(command)
+                    if result.code != .displayInUse { clearDraft() }
                     updateInputAdmission()
                 }
             }, cancel: { withWindowOwnership { client.cancelVisionDisplaySelection() } },
@@ -415,12 +413,10 @@ struct SillVisionWorkspace: View {
     private func pinCurrentWindow() {
         guard session.owns(lease), windowTarget == nil,
               client.visionDisplaySelection.windowTarget == nil,
-              case .presented(let epoch) = client.visionInputBinding,
-              let displayID = client.visionDisplaySelection.observedDisplay,
-              let target = client.visionDisplaySelection.windowTarget(macID: client.session?.macID, displayID: displayID) else { return }
+              case .presented(let epoch) = client.visionInputBinding else { return }
         var selection = client.visionDisplaySelection
-        selection.windowTarget = target
-        guard selection.windowTargetPresented(macID: client.session?.macID, epoch: epoch) else { return }
+        guard let target = selection.pinPresentedWindowTarget(macID: client.session?.macID, epoch: epoch),
+              selection.windowTargetPresented(macID: client.session?.macID, epoch: epoch) else { return }
         guard session.trackWindowTarget(target) else { return }
         windowTarget = target
         client.visionDisplaySelection = selection
