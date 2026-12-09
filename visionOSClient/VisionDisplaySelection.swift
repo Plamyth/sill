@@ -27,6 +27,11 @@ struct VisionDisplaySelection {
             }
         }
 
+        func sameOpeningScope(as other: Self) -> Bool {
+            macID == other.macID && launchID == other.launchID && inventoryID == other.inventoryID &&
+                displayID == other.displayID && stableDisplayIdentity == other.stableDisplayIdentity
+        }
+
         func resolvedDisplayID(macID: String?, catalog: Catalog?) -> UInt32? {
             guard self.macID == macID, let catalog, catalog.capability == 1, catalog.validInventory,
                   let launch = catalog.launchID, !launch.isEmpty, launch.utf8.count <= 128 else { return nil }
@@ -61,9 +66,7 @@ struct VisionDisplaySelection {
         mutating func consume(_ target: WindowTarget, now: TimeInterval) -> Bool {
             guard let id = target.openingID, let (issued, at) = pending.removeValue(forKey: id),
                   now.isFinite, now >= at, now - at < 15 else { return false }
-            return issued.macID == target.macID && issued.launchID == target.launchID &&
-                issued.inventoryID == target.inventoryID && issued.displayID == target.displayID &&
-                issued.stableDisplayIdentity == target.stableDisplayIdentity
+            return issued.sameOpeningScope(as: target)
         }
     }
 

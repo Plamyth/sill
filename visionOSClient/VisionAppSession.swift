@@ -4,10 +4,31 @@ import StreamProtocol
 
 @MainActor
 final class VisionAppSession: ObservableObject {
+    private static var monitorWindows = VisionMonitorWindows() {
+        didSet { VisionMonitorPlacementDirectory.shared.publish(monitorWindows) }
+    }
+    private let scene: VisionMonitorWindows.SceneID
+
+    func openingTargets() -> [VisionDisplaySelection.WindowTarget] {
+        guard let lease = windowLease, owns(lease), client.connected, let macID = client.session?.macID,
+              let current = client.visionDisplaySelection.windowTarget,
+              current.matches(macID: macID, catalog: client.visionDisplaySelection.catalog) else { return [] }
+        return Self.monitorWindows.targetsToOpen(selection: client.visionDisplaySelection, macID: macID,
+                                                now: ProcessInfo.processInfo.systemUptime)
+    }
+
+    func openingScene(_ target: VisionDisplaySelection.WindowTarget) -> VisionMonitorWindows.SceneID {
+        Self.monitorWindows.scene(for: target, selection: client.visionDisplaySelection)
+    }
+
     private static var displayOpenings = VisionDisplaySelection.OpeningIntents()
 
-    static func issueDisplayOpening(_ target: VisionDisplaySelection.WindowTarget) -> VisionDisplaySelection.WindowTarget? {
-        displayOpenings.issue(target, now: ProcessInfo.processInfo.systemUptime)
+    static func issueDisplayOpening(_ target: VisionDisplaySelection.WindowTarget,
+                                    scene: VisionMonitorWindows.SceneID = .primary) -> VisionDisplaySelection.WindowTarget? {
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let opening = displayOpenings.issue(target, now: now),
+              monitorWindows.reserve(opening, scene: scene, now: now) else { return nil }
+        return opening
     }
     let client: StreamClient
     let input = VisionInputSession()
@@ -27,7 +48,8 @@ final class VisionAppSession: ObservableObject {
     #endif
     private let launch: VisionCableBootstrap<FoundMac>.Launch
 
-    init(target: VisionDisplaySelection.WindowTarget? = nil) {
+    init(target: VisionDisplaySelection.WindowTarget? = nil, scene: VisionMonitorWindows.SceneID = .primary) {
+        self.scene = scene
         launch = .parse(CommandLine.arguments)
         #if DEBUG && targetEnvironment(simulator)
         if VisionReleaseTestContext.isText {
@@ -73,6 +95,7 @@ final class VisionAppSession: ObservableObject {
     }
 
     isolated deinit {
+        if let lease = windowLease { Self.monitorWindows.release(lease) }
         let events = controlEvents
         DispatchQueue.main.async { events.release() }
         #if DEBUG && targetEnvironment(simulator)
@@ -89,26 +112,42 @@ final class VisionAppSession: ObservableObject {
     }
 
     func claim(_ window: UUID) {
-        if windowLease == nil { windowLease = VisionWindowLease(window: window); controlEvents.claim() }
+        if windowLease == nil {
+            let lease = VisionWindowLease(window: window)
+            guard Self.monitorWindows.claim(client.visionDisplaySelection.windowTarget, scene: scene, lease: lease,
+                                            now: ProcessInfo.processInfo.systemUptime) else {
+                message = "이미 다른 공간 창에서 이 모니터를 열고 있습니다."
+                return
+            }
+            windowLease = lease
+            controlEvents.claim()
+        }
         guard VisionReleaseTestContext.usesSceneLifecycle else { return }
         client.admitVisionDisplays(lease: windowLease, foreground: foreground)
     }
 
     func owns(_ lease: VisionWindowLease) -> Bool { windowLease == lease }
 
-    func release(_ window: UUID) {
-        guard windowOwner == window else { return }
+    func release(_ lease: VisionWindowLease) {
+        guard owns(lease) else { return }
+        Self.monitorWindows.release(lease)
         windowLease = nil
         controlEvents.release()
         client.stopSavedMacAutoConnect()
         suspendPresentation()
         input.allowed = false
+        input.releaseAll()
+        // Only this window's transport. Host lane teardown releases its owned input debt.
+        client.disconnect()
         #if DEBUG && targetEnvironment(simulator)
-        if VisionReleaseTestContext.isRemote {
-            client.disconnect()
-            remotePeer?.stop()
-        }
+        remotePeer?.stop()
         #endif
+    }
+
+    @discardableResult
+    func trackWindowTarget(_ target: VisionDisplaySelection.WindowTarget) -> Bool {
+        guard let lease = windowLease, Self.monitorWindows.update(target, lease: lease) else { return false }
+        return true
     }
 
     func setScenePhase(_ phase: ScenePhase) {

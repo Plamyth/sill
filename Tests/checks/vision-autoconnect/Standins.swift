@@ -111,7 +111,9 @@ final class HomeDialer {
 /* REAL_ROW */
 /* REAL_ASK */
 
+final class FixtureCraftAction { func cancel() {}; func refresh() {} }
 final class StreamClient {
+    let visionConfiguredCraftAction = FixtureCraftAction()
     func resumeOwnerEnrollment() {}
     func cancelOwnerEnrollment() {}
     // 최초 등록은 별도 전송 계약 검사에서 확인한다. 이 fixture는 기존 저장 신뢰의 수명주기만 실행한다.
@@ -261,6 +263,8 @@ final class FixtureLaunchClient {
     var retired = false
     let transport = StreamClient(.ordinary)
     func retireVisionWindow() { transport.retireVisionWindow(); retired = true }
+    var disconnects = 0
+    func disconnect() { disconnects += 1; transport.disconnect() }
     func admitVisionDisplays(lease: VisionWindowLease?, foreground: Bool) {}
     let visionAudio = FixtureAudio()
     let bootstrap = VisionCableBootstrap<Int>(launch: .cable(.init(pin: Data(repeating: 1, count: 32), service: "fixture")))
@@ -303,7 +307,14 @@ final class FixtureControlEvents {
     func setForeground(_ active: Bool) {}
 }
 final class FixtureControlEnrollment { func restore() {} }
+struct FixtureRegistry {
+    mutating func claim(_ target: FixtureWindowTarget?, scene: Int, lease: VisionWindowLease, now: TimeInterval) -> Bool { true }
+    @discardableResult mutating func release(_ lease: VisionWindowLease) -> Bool { true }
+}
 final class FixtureAppOwner {
+    private static var monitorWindows = FixtureRegistry()
+    private let scene = 0
+    private var message = ""
     var windowLease: VisionWindowLease?
     var windowOwner: UUID? { windowLease?.window }
     var foreground = false

@@ -1270,6 +1270,24 @@
 			<key>fileRef</key>
 			<string>D6F83D34F8B2EE1ECC332D57</string>
 		</dict>
+		<key>892B7D575E8B86A9A8EE0526</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>visionOSClient/VisionConfiguredCraftAction.swift</string>
+			<key>sourceTree</key>
+			<string>SOURCE_ROOT</string>
+		</dict>
+		<key>340E4DD39188640CADB896C4</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>892B7D575E8B86A9A8EE0526</string>
+		</dict>
 		<key>0C6D16372AD58DE724D8AF23</key>
 		<dict>
 			<key>isa</key>
@@ -1576,6 +1594,42 @@
 			<key>fileRef</key>
 			<string>DAAC04120B2C84FEAE04DCCA</string>
 		</dict>
+		<key>3899F4471E60480443C92018</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>visionOSClient/VisionSpatialMonitorLayout.swift</string>
+			<key>sourceTree</key>
+			<string>SOURCE_ROOT</string>
+		</dict>
+		<key>77116367C9CB72549253F2E2</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>3899F4471E60480443C92018</string>
+		</dict>
+		<key>EF432E02F51F15A2737DFFFD</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXFileReference</string>
+			<key>lastKnownFileType</key>
+			<string>sourcecode.swift</string>
+			<key>path</key>
+			<string>visionOSClient/VisionMonitorWindows.swift</string>
+			<key>sourceTree</key>
+			<string>SOURCE_ROOT</string>
+		</dict>
+		<key>CD3BA4FC8231843FDFDC1F47</key>
+		<dict>
+			<key>isa</key>
+			<string>PBXBuildFile</string>
+			<key>fileRef</key>
+			<string>EF432E02F51F15A2737DFFFD</string>
+		</dict>
 		<key>22F88B8FE5619E195EDF306A</key>
 		<dict>
 			<key>isa</key>
@@ -1860,6 +1914,8 @@
 				<string>1F1548F2952FADA5E99255D6</string>
 				<string>45367E63B25A435BCF4C0237</string>
 				<string>DAAC04120B2C84FEAE04DCCA</string>
+				<string>3899F4471E60480443C92018</string>
+				<string>EF432E02F51F15A2737DFFFD</string>
 				<string>22F88B8FE5619E195EDF306A</string>
 				<string>505936BB69A49546F2464573</string>
 				<string>9FB141513285023003F08664</string>
@@ -1971,6 +2027,8 @@
 				<string>7748DBD153CAC047DEB83D40</string>
 				<string>5B607DCE6240AE7BCB5CB3AD</string>
 				<string>2D8EDDCB8DC3AE39E9AC602F</string>
+				<string>77116367C9CB72549253F2E2</string>
+				<string>CD3BA4FC8231843FDFDC1F47</string>
 				<string>64ED039BE88BFAC833997639</string>
 				<string>8BA2911306AF7E40ADECE888</string>
 				<string>81ADD1BEF5B2C3D271813467</string>
@@ -2501,6 +2559,8 @@ fi
 				<string>7748DBD153CAC047DEB83D40</string>
 				<string>5B607DCE6240AE7BCB5CB3AD</string>
 				<string>2D8EDDCB8DC3AE39E9AC602F</string>
+				<string>77116367C9CB72549253F2E2</string>
+				<string>CD3BA4FC8231843FDFDC1F47</string>
 				<string>64ED039BE88BFAC833997639</string>
 				<string>8BA2911306AF7E40ADECE888</string>
 				<string>81ADD1BEF5B2C3D271813467</string>
@@ -2781,24 +2841,6 @@ fi
 			<array>
 				<string>582681C2EAE02B3F3D399C0C</string>
 			</array>
-		</dict>
-		<key>892B7D575E8B86A9A8EE0526</key>
-		<dict>
-			<key>isa</key>
-			<string>PBXFileReference</string>
-			<key>lastKnownFileType</key>
-			<string>sourcecode.swift</string>
-			<key>path</key>
-			<string>visionOSClient/VisionConfiguredCraftAction.swift</string>
-			<key>sourceTree</key>
-			<string>SOURCE_ROOT</string>
-		</dict>
-		<key>340E4DD39188640CADB896C4</key>
-		<dict>
-			<key>isa</key>
-			<string>PBXBuildFile</string>
-			<key>fileRef</key>
-			<string>892B7D575E8B86A9A8EE0526</string>
 		</dict>
 	</dict>
 	<key>rootObject</key>

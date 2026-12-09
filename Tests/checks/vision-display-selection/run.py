@@ -16,7 +16,7 @@ import subprocess
 import sys
 import time
 
-PROTOCOL = ['Switcher', 'StreamMessage', 'AudioRouting', 'AudioPrivacy', 'Compatibility', 'Sentry', 'SentryControl', 'TestDestinations']
+PROTOCOL = ['DisplayBounds', 'Switcher', 'StreamMessage', 'AudioRouting', 'AudioPrivacy', 'Compatibility', 'Sentry', 'SentryControl', 'TestDestinations']
 
 
 def block(source, marker):
@@ -66,7 +66,7 @@ def prepare(root):
         'new window picker preserves audio and current source': all(term not in block(view, 'private func openAdditionalDisplayChooser()') for term in
             ['setVisionDisplayModal', 'clearDraft', 'visionAudio', 'microphoneSourceWillChange', 'selectVisionDisplay']),
         'window uses typed explicit opening value': 'for: VisionDisplaySelection.WindowTarget.self' in view and
-            'VisionAppSession.issueDisplayOpening(target)' in view and 'openWindow(id: "mac", value: opening)' in view and 'openWindow(id: "mac")' not in view,
+            'VisionAppSession.issueDisplayOpening(target, scene: scene)' in view and 'openWindow(id: scene.rawValue, value: opening)' in view and 'openWindow(id: "mac")' not in view,
         'pending and modal gate native input': '!client.visionDisplaySelection.inputBlocked' in (root / 'visionOSClient/VisionInputSession.swift').read_text(),
         'pending gates source and draft': '!visionDisplaySelection.inputBlocked' in request and '!visionDisplaySelection.inputBlocked' in block(stream, 'func captureVisionTextTarget()'),
         'automatic paths guarded for Vision': '#if os(visionOS)\n                if self.visionDisplaySelection.blocksDesktopRequest' in stream,
