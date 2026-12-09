@@ -10,15 +10,35 @@ struct SillVisionApp: App {
     }
 
     var body: some Scene {
-        WindowGroup(id: "mac", for: VisionDisplaySelection.WindowTarget.self) { target in
+        monitorScene(.primary)
+        monitorScene(.left)
+        monitorScene(.right)
+        monitorScene(.above)
+        monitorScene(.below)
+    }
+
+    private func monitorScene(_ scene: VisionMonitorWindows.SceneID) -> some Scene {
+        WindowGroup(id: scene.rawValue, for: VisionDisplaySelection.WindowTarget.self) { target in
             if VisionReleaseTestContext.isTestBundle && VisionReleaseTestContext.current == nil {
                 Text("격리 테스트 실행 정보가 없거나 일치하지 않습니다.")
             } else {
-                SillVisionWindow(target: target)
+                SillVisionWindow(target: target, scene: scene)
             }
         }
         .defaultSize(width: 1280, height: 800)
         .windowResizability(.contentMinSize)
+        .defaultWindowPlacement { _, context in
+            guard VisionMonitorPlacementDirectory.shared.canPlace(scene, contextIDs: context.windows.map(\.id),
+                                                              now: ProcessInfo.processInfo.systemUptime),
+                  let anchor = context.windows.first(where: { $0.id == "mac" }) else { return WindowPlacement() }
+            switch scene {
+            case .left: return WindowPlacement(.leading(anchor))
+            case .right: return WindowPlacement(.trailing(anchor))
+            case .above: return WindowPlacement(.above(anchor))
+            case .below: return WindowPlacement(.below(anchor))
+            case .primary: return WindowPlacement()
+            }
+        }
     }
 }
 
@@ -27,24 +47,24 @@ private struct SillVisionWindow: View {
     @State private var window = UUID()
     @Binding private var target: VisionDisplaySelection.WindowTarget?
 
-    init(target: Binding<VisionDisplaySelection.WindowTarget?>) {
+    init(target: Binding<VisionDisplaySelection.WindowTarget?>, scene: VisionMonitorWindows.SceneID) {
         _target = target
-        _session = StateObject(wrappedValue: VisionAppSession(target: target.wrappedValue))
+        _session = StateObject(wrappedValue: VisionAppSession(target: target.wrappedValue, scene: scene))
     }
 
     var body: some View {
         Group {
             if let lease = session.windowLease, lease.window == window {
                 SillVisionWorkspace(session: session, lease: lease, target: $target).id(lease.admission)
+                    .onDisappear { session.release(lease) }
             }
             else {
                 VStack(spacing: 16) {
-                    ProgressView("Mac 연결을 준비하고 있습니다.")
+                    ProgressView(session.message)
                 }.padding(30)
             }
         }
         .onAppear { session.claim(window) }
-        .onDisappear { session.release(window) }
     }
 }
 
@@ -144,7 +164,12 @@ struct SillVisionWorkspace: View {
         .onChange(of: testDestinationsShown) { _, _ in updateInputAdmission() }
         .onChange(of: client.visionInputBinding, initial: true) { _, _ in pinCurrentWindow() }
         .onChange(of: client.visionDisplaySelection.revision) { _, _ in
-            if let current = client.visionDisplaySelection.windowTarget { windowTarget = current }
+            if let current = client.visionDisplaySelection.windowTarget {
+                guard session.trackWindowTarget(current) else {
+                    return
+                }
+                windowTarget = current
+            }
             pinCurrentWindow()
         }
         .onChange(of: client.videoSize) { _, _ in releaseInput() }
@@ -168,8 +193,8 @@ struct SillVisionWorkspace: View {
             VisionDisplayChooser(client: client, choose: { command in
                 withWindowOwnership {
                     guard phase == .active, !transitions.isPending else { return }
-                    clearDraft()
-                    _ = client.selectVisionDisplay(command)
+                    let result = client.selectVisionDisplay(command)
+                    if result.code != .displayInUse { clearDraft() }
                     updateInputAdmission()
                 }
             }, cancel: { withWindowOwnership { client.cancelVisionDisplaySelection() } },
@@ -177,15 +202,8 @@ struct SillVisionWorkspace: View {
         }
         .sheet(isPresented: $newWindowChooserShown) {
             VisionDisplayChooser(client: client, openInNewWindow: { target in
-                withWindowOwnership {
-                    guard phase == .active,
-                          let displayID = target.resolvedDisplayID(macID: client.session?.macID, catalog: client.visionDisplaySelection.catalog),
-                          client.visionDisplaySelection.windowTarget(macID: client.session?.macID, displayID: displayID) == target,
-                          client.visionDisplaySelection.observedDisplay != target.displayID else { return }
-                    guard let opening = VisionAppSession.issueDisplayOpening(target) else { return }
-                    openWindow(id: "mac", value: opening)
-                    newWindowChooserShown = false
-                }
+                openDisplayWindow(target)
+                newWindowChooserShown = false
             }, choose: { _ in }, cancel: {}, close: { newWindowChooserShown = false })
         }
         .onChange(of: newWindowChooserShown) { _, _ in updateInputAdmission() }
@@ -227,6 +245,10 @@ struct SillVisionWorkspace: View {
                 .disabled(phase != .active || draftShown || recoveryShown || changingSource || testDestinationsShown ||
                           displayChooserShown || macAudioModalShown || transitions.isPending)
                 .accessibilityHint("Codex와 Cursor의 원본 세션·실행 상태를 읽기 전용 패널에서 확인합니다.")
+                Button("모니터 모두 열기") {
+                    for target in session.openingTargets() { openDisplayWindow(target) }
+                }
+                .disabled(!client.connected || !client.visionDisplaySelection.independentWindowsAvailable)
                 Button("다른 모니터 창", action: openAdditionalDisplayChooser)
                     .disabled(!client.connected || !client.visionDisplaySelection.independentWindowsAvailable)
                     .accessibilityHint("모니터를 선택한 뒤 그 모니터에 고정된 공간 창을 엽니다.")
@@ -391,12 +413,11 @@ struct SillVisionWorkspace: View {
     private func pinCurrentWindow() {
         guard session.owns(lease), windowTarget == nil,
               client.visionDisplaySelection.windowTarget == nil,
-              case .presented(let epoch) = client.visionInputBinding,
-              let displayID = client.visionDisplaySelection.observedDisplay,
-              let target = client.visionDisplaySelection.windowTarget(macID: client.session?.macID, displayID: displayID) else { return }
+              case .presented(let epoch) = client.visionInputBinding else { return }
         var selection = client.visionDisplaySelection
-        selection.windowTarget = target
-        guard selection.windowTargetPresented(macID: client.session?.macID, epoch: epoch) else { return }
+        guard let target = selection.pinPresentedWindowTarget(macID: client.session?.macID, epoch: epoch),
+              selection.windowTargetPresented(macID: client.session?.macID, epoch: epoch) else { return }
+        guard session.trackWindowTarget(target) else { return }
         windowTarget = target
         client.visionDisplaySelection = selection
     }
@@ -418,6 +439,17 @@ struct SillVisionWorkspace: View {
     }
 
     private var macAudioModalShown: Bool { macAudioShown }
+
+    private func openDisplayWindow(_ target: VisionDisplaySelection.WindowTarget) {
+        withWindowOwnership {
+            guard phase == .active, !transitions.isPending,
+                  let current = session.openingTargets().first(where: { $0 == target }),
+                  current.sameOpeningScope(as: target) else { return }
+            let scene = session.openingScene(target)
+            guard let opening = VisionAppSession.issueDisplayOpening(target, scene: scene) else { return }
+            openWindow(id: scene.rawValue, value: opening)
+        }
+    }
 
     private func openAdditionalDisplayChooser() {
         guard session.owns(lease), phase == .active, !draftShown, !transitions.isPending,

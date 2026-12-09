@@ -933,6 +933,7 @@ final class StreamClient: ObservableObject {
         return false
     }
     @Published var visionDisplaySelection = VisionDisplaySelection()
+    var visionDisplayTargetAdmission: ((VisionDisplaySelection.WindowTarget) -> Bool)?
     var visionDisplayPeer: NWConnection?
     var visionDisplaySubmission: SessionLink.Submission?
     var visionDisplayDeadline: DispatchWorkItem?

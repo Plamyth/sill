@@ -925,5 +925,42 @@ check(retarget.begin(toA, macID: "mac-A").code == .releasing && retarget.windowT
 check(!retarget.windowTargetPresented(macID: "mac-A", epoch: originalEpoch),
       "explicit retarget never admits the old B image as A")
 
+// Real adapter + SessionLink with the actual typed registry admission boundary.
+let (guarded, guardedPeer) = client()
+guarded.session = .init(macID: "mac-A"); guarded.trustedDisplayPeer = true
+guarded.visionDisplaySelection.windowTarget = persistentB
+guarded.observeVisionDisplays(currentB, from: guardedPeer)
+guarded.visionInputBinding = .presented(originalEpoch)
+guarded.confirmVisionDisplayPresentation()
+guarded.cancelVisionDisplaySelection()
+var admitted = VisionMonitorWindows()
+let guardedLease = guarded.visionDisplaySelection.lease!
+let otherLease = VisionWindowLease(window: UUID())
+_ = admitted.claim(persistentB, scene: .primary, lease: guardedLease, now: 1)
+let occupiedA = guarded.visionDisplaySelection.windowTarget(macID: "mac-A", displayID: 11)!
+_ = admitted.claim(occupiedA, scene: .left, lease: otherLease, now: 1)
+guarded.visionDisplayTargetAdmission = { admitted.update($0, lease: guardedLease, now: 20) }
+let beforeTarget = guarded.visionDisplaySelection.windowTarget
+let beforeToken = guarded.visionDisplaySelection.token
+let beforeBlocked = guarded.visionDisplaySelection.inputBlocked
+let beforeCallbacks = guarded.releaseCallbacks.count
+let beforeSent = guardedPeer.sent.count
+let occupiedCommand = command(guarded.visionDisplaySelection, 11)
+check(guarded.selectVisionDisplay(occupiedCommand).code == .displayInUse, "P2-001 real adapter explicitly rejects occupied display")
+check(guarded.visionDisplaySelection.windowTarget == beforeTarget && guarded.visionDisplaySelection.token == beforeToken &&
+      guarded.visionDisplaySelection.inputBlocked == beforeBlocked,
+      "P2-001 rejection preserves selected target, admission, and recovery state")
+check(guarded.releaseCallbacks.count == beforeCallbacks && guardedPeer.sent.count == beforeSent,
+      "P2-001 duplicate rejected before input-release callback or wire submission")
+check(guarded.selectVisionDisplay(occupiedCommand).code == .displayInUse && guarded.releaseCallbacks.count == beforeCallbacks,
+      "P2-001 duplicate rejection remains idempotent")
+_ = admitted.release(otherLease)
+let availableCommand = command(guarded.visionDisplaySelection, 11)
+check(guarded.selectVisionDisplay(availableCommand).code == .releasing &&
+      admitted.contains(occupiedA, now: 20) && !admitted.contains(persistentB, now: 20),
+      "P2-001 accepted retarget atomically updates registry before actual source submission")
+guarded.releaseCallbacks.last!(true); drain()
+check(guardedPeer.sent.count > beforeSent, "P2-001 now-free target follows existing SessionLink submission")
+
 print("RESULT_ASSERTIONS \(assertions)")
 exit(failures == 0 ? 0 : 1)

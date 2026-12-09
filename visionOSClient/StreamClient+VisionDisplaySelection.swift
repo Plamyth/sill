@@ -115,17 +115,24 @@ extension StreamClient {
         if !visionDisplayApplicationIsActive() {
             admitVisionDisplays(lease: visionDisplaySelection.lease, foreground: false)
         }
+        let known = visionDisplaySelection.known(command.requestID)
+        var selection = visionDisplaySelection
+        #if os(visionOS)
+        let presented = connection === visionDisplayPeer ? visionPresentedPeerEpoch : nil
+        let result = selection.begin(command, presented: presented, macID: visionAutomaticDisplayMacID)
+        #else
+        let result = selection.begin(command, macID: visionAutomaticDisplayMacID)
+        #endif
+        if !known, result.code == .releasing || result.code == .unchanged,
+           let target = selection.windowTarget, let admit = visionDisplayTargetAdmission, !admit(target) {
+            return visionDisplaySelection.rejectOccupiedTarget(command)
+        }
         if command.automaticRevision == nil {
             visionDisplaySelection.stopAutomatic()
             reconcileVisionDisplaySubmission()
         }
-        let known = visionDisplaySelection.known(command.requestID)
-        #if os(visionOS)
-        let presented = connection === visionDisplayPeer ? visionPresentedPeerEpoch : nil
-        let result = visionDisplaySelection.begin(command, presented: presented, macID: visionAutomaticDisplayMacID)
-        #else
-        let result = visionDisplaySelection.begin(command, macID: visionAutomaticDisplayMacID)
-        #endif
+        visionDisplaySelection = selection
+        reconcileVisionDisplaySubmission()
         guard !known, result.code == .releasing else { return result }
         guard let expected = connection, expected === visionDisplayPeer else {
             cancelVisionDisplaySelection(.peerChanged); return visionDisplaySelection.lastResult ?? result

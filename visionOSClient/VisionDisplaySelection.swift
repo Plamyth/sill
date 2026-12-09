@@ -27,6 +27,11 @@ struct VisionDisplaySelection {
             }
         }
 
+        func sameOpeningScope(as other: Self) -> Bool {
+            macID == other.macID && launchID == other.launchID && inventoryID == other.inventoryID &&
+                displayID == other.displayID && stableDisplayIdentity == other.stableDisplayIdentity
+        }
+
         func resolvedDisplayID(macID: String?, catalog: Catalog?) -> UInt32? {
             guard self.macID == macID, let catalog, catalog.capability == 1, catalog.validInventory,
                   let launch = catalog.launchID, !launch.isEmpty, launch.utf8.count <= 128 else { return nil }
@@ -61,9 +66,7 @@ struct VisionDisplaySelection {
         mutating func consume(_ target: WindowTarget, now: TimeInterval) -> Bool {
             guard let id = target.openingID, let (issued, at) = pending.removeValue(forKey: id),
                   now.isFinite, now >= at, now - at < 15 else { return false }
-            return issued.macID == target.macID && issued.launchID == target.launchID &&
-                issued.inventoryID == target.inventoryID && issued.displayID == target.displayID &&
-                issued.stableDisplayIdentity == target.stableDisplayIdentity
+            return issued.sameOpeningScope(as: target)
         }
     }
 
@@ -90,11 +93,23 @@ struct VisionDisplaySelection {
                             stableDisplayIdentity: unique ? identity : nil)
     }
 
+    mutating func pinPresentedWindowTarget(macID: String?, epoch: VideoEpoch) -> WindowTarget? {
+        guard windowTarget == nil, token != nil, foreground, !inputBlocked,
+              let catalog, catalog.source == .desktop, catalog.epoch == epoch,
+              epoch.matches(source: .desktop, generation: catalog.generation),
+              let displayID = catalog.activeDisplay,
+              let target = windowTarget(macID: macID, displayID: displayID) else { return nil }
+        windowTarget = target
+        manualWindowTarget = target
+        return target
+    }
+
     func windowTargetPresented(macID: String?, epoch: VideoEpoch?) -> Bool {
         guard let windowTarget else { return true }
         guard let displayID = windowTarget.resolvedDisplayID(macID: macID, catalog: catalog), let catalog, let epoch else { return false }
         if windowTarget.stableDisplayIdentity == nil {
-            guard manualWindowTarget?.matches(macID: macID, catalog: catalog) == true else { return false }
+            guard manualWindowTarget == windowTarget,
+                  manualWindowTarget?.matches(macID: macID, catalog: catalog) == true else { return false }
         }
         return independentWindowsAvailable && catalog.source == .desktop && catalog.activeDisplay == displayID &&
             catalog.epoch == epoch && epoch.matches(source: .desktop, generation: catalog.generation)
@@ -141,7 +156,7 @@ struct VisionDisplaySelection {
         case ready, releasing, queued, observing, observed, unchanged
         case disconnected, foregroundRequired, windowRequired, catalogRequired
         case legacyOnly, unsupportedCapability, invalidInventory, unknownDisplay
-        case staleScope, conflictingID, busy, releaseFailed, cancelled, timedOut
+        case displayInUse, staleScope, conflictingID, busy, releaseFailed, cancelled, timedOut
         case peerChanged, admissionChanged, inventoryChanged, sourceChanged, sendCancelled
     }
     struct Result: Codable, Equatable {
@@ -523,6 +538,11 @@ struct VisionDisplaySelection {
     }
     mutating func cancel(_ code: Code = .cancelled) { if pending != nil { finish(code) } }
     mutating func timeout(_ id: UUID) { if pending?.command.requestID == id { finish(.timedOut) } }
+    mutating func rejectOccupiedTarget(_ command: Command) -> Result {
+        let result = Result(requestID: command.requestID, code: .displayInUse)
+        remember(command, result)
+        return result
+    }
     private mutating func update(_ code: Code) {
         guard let command = pending?.command else { return }
         remember(command, Result(requestID: command.requestID, code: code))
