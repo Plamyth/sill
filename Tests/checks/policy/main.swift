@@ -20,7 +20,7 @@
 // grid also spans refused listings and failed moves up, and its rule for reconnectNow is the new one).
 import Foundation
 //   swiftc -O iOSClient/DiscoveryPolicy.swift Tests/checks/policy/main.swift Tests/checks/policy/home.swift \
-//     -o .build/checks/policy/check && .build/checks/policy/check
+//     Tests/checks/policy/sleep.swift Tests/checks/policy/records.swift -o .build/checks/policy/check && .build/checks/policy/check
 typealias P = DiscoveryPolicy
 var fails = 0, passes = 0
 func check(_ name: String, _ ok: Bool) { if !ok { fails += 1; print("FAIL", name) } else { passes += 1; print("ok  ", name) } }
@@ -353,7 +353,7 @@ func ifs(_ list: [(String, I.Kind)]) -> [I] { list.map { I(name: $0.0, type: $0.
 func net(_ list: [(String, I.Kind)]) -> P.Method? { P.method(direct: false, interfaces: ifs(list)) }
 let en0: (String, I.Kind) = ("en0", .wifi), en2: (String, I.Kind) = ("en2", .wiredEthernet)
 let awdl0: (String, I.Kind) = ("awdl0", .wifi), llw0: (String, I.Kind) = ("llw0", .wifi)
-check("method: the words are Wired, Wi\u{2011}Fi and Direct", P.Method.wired.word == "Wired" && P.Method.direct.word == "Direct"
+check("method: the words are Wired, Wi\u{2011}Fi and Direct", P.Method.wired.word == "유선" && P.Method.direct.word == "직접 연결"
       && P.Method.wifi.word == "Wi\u{2011}Fi")
 check("method: Wi-Fi's hyphen is U+2011, which never breaks a line (no U+002D, no U+2010)",
       P.Method.wifi.word.unicodeScalars.map(\.value) == [0x57, 0x69, 0x2011, 0x46, 0x69])
@@ -1272,8 +1272,15 @@ for door in [P.HomeDoor.plain, .pairingRequired, .open] {
 }
 check("home trust: every door, removal, new key and build: pinned to the saved key exactly when a tap's dial is, never plain", homeTrustGrid)
 
+// Issue #69 (docs/reconnect-after-sleep-plan.md): the browsers made again, the reconnect's dials of a
+// row that stays listed, the Desktop after a stop, in sleep.swift.
+afterSleepPolicy()
+
 // Pairing at home (docs/home-pairing-plan.md): sessions and pairing at home over TLS, in home.swift.
 homePolicy()
+
+// A row keeps its TXT record while its name stays listed (the cable pulled, 2026-10-27), in records.swift.
+rowRecordsPolicy()
 
 print(fails == 0 ? "ALL PASS (\(passes))" : "\(fails) FAIL, \(passes) pass")
 if fails > 0 { exit(1) }

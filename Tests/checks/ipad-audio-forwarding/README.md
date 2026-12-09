@@ -1,4 +1,8 @@
-# iPad 공통 음성 계약 소비 검사
+# `ipad-audio-forwarding`
+
+**Checks:** 오디오 전달 의도·소유권·실패 복구. 실제 장치 입출력은 검증하지 않는다.
+
+**Compiles:** StreamProtocol, IPadDesiredAudio와 IPadAudioForwarding 관련 순수 검사.
 
 기준은 `4eff2c0bd2fa70de9acdd1fdf25d19c97f307012`이다. 공통 DTO는 읽기 정본의 `a14842b3a3a794f51d8ae0d90dbb8182a57ad8ea:Sources/StreamProtocol/AudioForwarding.swift` 468줄 원본 바이트를 사용한다. 같은 커밋의 공식 `Tests/checks/audio-forwarding-wire/Main.swift`에 있는 own intent 7 / binding 11 → resume intent 7 / binding 12 예제와 호스트 원담당의 확정 CAS·freshness·단일 inflight 규칙을 소비한다. Node 서버를 이 검사에서 실행한 것은 아니다.
 

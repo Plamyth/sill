@@ -8,7 +8,6 @@ import StreamProtocol
 final class HEVCDisplayView: UIView {
     override class var layerClass: AnyClass { CALayer.self }
     private var nativeLayer: AVSampleBufferDisplayLayer?
-    private var displayLayer: AVSampleBufferDisplayLayer { nativeLayer! }
     private enum NativeBinding: Equatable {
         case closed
         case legacy
@@ -20,14 +19,61 @@ final class HEVCDisplayView: UIView {
     private var retiring: (id: UUID, layer: AVSampleBufferDisplayLayer)?
     private var presentationObservers: [NSObjectProtocol] = []
     private var presentationForeground = true
+    /// PiP가 시작할 때 승인된 epoch·peer만 백그라운드 영상에 사용한다. 입력 승인이 아니다.
+    private var pictureInPictureBinding: NativeBinding?
+    private var inputPresentation: VisionPresentation.Ticket?
+
+    private var canRenderNativeMedia: Bool {
+        (presentationForeground && window != nil) || rendersInPictureInPicture
+    }
+
+    private var rendersInPictureInPicture: Bool {
+        guard case .epoch = nativeBinding else { return false }
+        return pictureInPictureBinding == nativeBinding
+    }
     private let presentationShield = CALayer()
     private var pendingNativePS: ParameterSets?
+    /// epoch 없는 legacy에만 쓰는 IDR 슬롯. modern은 마지막 수신 화면까지의 GOP를 보존한다.
     private var pendingNativeIDR: Data?
+    private struct NativeRecoveryGOP {
+        static let maxFrames = 512
+        static let maxBytes = StreamMessage.maxFramePayload
+        private(set) var frames: [Data] = []
+        private(set) var bytes = 0
+        private(set) var hasGap = true
+        private(set) var revision = UUID()
+
+        mutating func reset() {
+            frames = []; bytes = 0; hasGap = true; revision = UUID()
+        }
+
+        mutating func append(_ data: Data, keyframe: Bool) -> Bool {
+            if keyframe { reset(); hasGap = false }
+            guard !hasGap else { return false }
+            guard frames.count < Self.maxFrames, data.count <= Self.maxBytes - bytes else {
+                reset()
+                return false
+            }
+            frames.append(data); bytes += data.count; revision = UUID()
+            return true
+        }
+    }
+    private var nativeRecovery = NativeRecoveryGOP()
+    private var mayReplayNativeGOP = false
+    private var nativeRecoveryNeeded = false
+    private var replayingNativeGOP = false
+    private var recoveredDisplay: (ticket: VisionPresentation.Ticket, revision: UUID)?
     var onPresentation: ((VisionPresentation.Ticket?) -> Void)?
+    /// PiP에는 현재 승인 세대의 영상 레이어만 노출한다. 없으면 이전 레이어를 재사용하지 않는다.
+    var sampleBufferLayer: AVSampleBufferDisplayLayer? { nativeLayer }
+    var onSampleBufferLayerChange: ((AVSampleBufferDisplayLayer?) -> Void)?
 
     private var formatDescription: CMVideoFormatDescription?
     private var waitingForKeyframe = true
     private var lastParameterSets: Data?
+    /// Picture in Picture paused (PictureInPicturePolicy.frozen): no frame goes onto the layer, which keeps
+    /// the last one it showed, until it plays again (`setFrozen`). On `renderQueue`.
+    private var frozen = false
 
     /// The streamed frame's pixel size, reported on main whenever new parameter sets arrive.
     /// Input needs it: touches are normalized against the video, not against this view.
@@ -37,6 +83,23 @@ final class HEVCDisplayView: UIView {
     /// (`StreamClient.pointerFrameChanged`). Two hooks instead of a chain, so re-hosting after a
     /// rotation cannot stack closures.
     var onVideoSizeForPointer: ((CGSize) -> Void)?
+    /// The queue `apply` and `enqueue` run on (the client's network queue): the layer's own
+    /// notifications, which come on whatever thread AVFoundation posts them, are looked at there.
+    var renderQueue: DispatchQueue?
+    /// The picture was interrupted: the layer was flushed and waits for a keyframe (`checkLayer`),
+    /// which a still window on the Mac never sends by itself. The client asks for one
+    /// (KeyframeRecovery). On `renderQueue`.
+    var onNeedsKeyframe: (() -> Void)?
+    /// A keyframe ended a wait: the picture is back (after an interruption, or a new source's first).
+    /// When the layer still read interrupted at that keyframe, `checkLayer` throws it away with its
+    /// flush and says so first, then `onNeedsKeyframe`: for the client the picture came back and was
+    /// lost again at once, so it asks again, as for a repeat (KeyframeRecovery). On `renderQueue`.
+    var onPictureBack: (() -> Void)?
+    /// The layer's notifications (`observeLayer`).
+    private var layerObservers: [NSObjectProtocol] = []
+    /// When a keyframe last ended a wait (`CACurrentMediaTime`): a decode failure posted before then
+    /// is about a frame from before the picture came back. On `renderQueue`.
+    private var resumedAt: CFTimeInterval = 0
 
     // MARK: The pointer sprite
     //
@@ -55,6 +118,10 @@ final class HEVCDisplayView: UIView {
     /// Main-thread copy of the frame size the layer draws. `apply` runs on the network queue and
     /// hops here with it; `clear` zeroes it. Zero hides the sprite: there is no frame to point into.
     private var pointerVideoSize: CGSize = .zero
+    /// The picture's zoom (StreamZoom; ZoomedStreamView scales this whole view by it): the sprite is
+    /// drawn at the zoomed place by that, and at its own size by the inverse scale about its hotspot,
+    /// as iPadOS's pointer and the Mac's own stay their size over a zoomed picture.
+    private var zoom = StreamZoom()
     /// Stacking inside this view's layer, which is the video layer: sibling sublayers draw in
     /// zPosition order, so the sprite sits above the picture whatever the display layer adds
     /// underneath, and the DEBUG readout sits above the sprite.
@@ -85,16 +152,46 @@ final class HEVCDisplayView: UIView {
         presentationShield.backgroundColor = UIColor.black.cgColor
         presentationShield.zPosition = 90
         layer.addSublayer(presentationShield)
+        isUserInteractionEnabled = false
         layer.addSublayer(cursorLayer)
     }
     required init?(coder: NSCoder) { fatalError() }
+    deinit {
+        layerObservers.forEach(NotificationCenter.default.removeObserver)
+        presentationObservers.forEach(NotificationCenter.default.removeObserver)
+    }
+
+    /// The layer says it could not decode a frame, or that it needs a flush before it decodes again
+    /// (iOS says so when Sill goes to the background, or another app takes the decoder): looked at on
+    /// `renderQueue` at once, since a still window sends no frame that would show it (`checkLayer`).
+    private func observeLayer(_ displayLayer: AVSampleBufferDisplayLayer) {
+        let center = NotificationCenter.default
+        layerObservers.forEach(center.removeObserver)
+        layerObservers = []
+        layerObservers.append(center.addObserver(forName: .AVSampleBufferDisplayLayerFailedToDecode, object: displayLayer,
+                                                 queue: nil) { [weak self, weak displayLayer] note in
+            let error = note.userInfo?[AVSampleBufferDisplayLayerFailedToDecodeNotificationErrorKey] as? Error
+            let postedAt = CACurrentMediaTime()
+            DispatchQueue.main.async { [weak self, weak displayLayer] in
+                guard let self, let displayLayer, self.nativeLayer === displayLayer, postedAt >= self.resumedAt else { return }
+                self.checkLayer("(its notification)", failedToDecode: error)
+            }
+        })
+        layerObservers.append(center.addObserver(forName: .AVSampleBufferDisplayLayerRequiresFlushToResumeDecodingDidChange,
+                                                 object: displayLayer, queue: nil) { [weak self, weak displayLayer] _ in
+            DispatchQueue.main.async { [weak self, weak displayLayer] in
+                guard let self, let displayLayer, self.nativeLayer === displayLayer else { return }
+                self.checkLayer("(its notification)")
+            }
+        })
+    }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
         // A standalone layer renders at 1× unless told otherwise; the arrow should be crisp.
         cursorLayer.contentsScale = traitCollection.displayScale
-        if window == nil { invalidateNativeMedia() }
-        else { rebuildNativeLayer() }
+        if canRenderNativeMedia { restoreNativePresentation(newActivation: true) }
+        else { suspendNativePresentation() }
     }
 
     override func layoutSubviews() {
@@ -114,10 +211,21 @@ final class HEVCDisplayView: UIView {
         }
         if let hud {
             // Rotation reparents this view into a new SwiftUI host; keep the readout above anything
-            // added since and pinned to the new bounds.
+            // added since and pinned to the new bounds (the part of them the zoom shows).
             bringSubviewToFront(hud)
-            hud.place(in: bounds)
+            hud.place(in: zoom.visibleRect(in: bounds.size), scale: zoom.scale)
         }
+        #endif
+    }
+
+    /// The picture's zoom changed (ZoomedStreamView, as it scales this view): the sprite keeps its size,
+    /// and the DEBUG readout its corner. Main thread.
+    func setZoom(_ new: StreamZoom) {
+        guard new != zoom else { return }
+        zoom = new
+        placeCursor()
+        #if DEBUG
+        if hud != nil { setNeedsLayout() }
         #endif
     }
 
@@ -210,6 +318,9 @@ final class HEVCDisplayView: UIView {
         }
         let x = min(max(p.x, 0), 1), y = min(max(p.y, 0), 1)
         cursorLayer.position = CGPoint(x: rect.minX + x * rect.width, y: rect.minY + y * rect.height)
+        // About the anchor, which is the hotspot: the tip stays on the point.
+        let unscale = 1 / max(StreamZoom.minScale, zoom.scale)
+        cursorLayer.setAffineTransform(zoom.isZoomed ? CGAffineTransform(scaleX: unscale, y: unscale) : .identity)
         cursorLayer.isHidden = false
     }
 
@@ -256,7 +367,8 @@ final class HEVCDisplayView: UIView {
 
     func applyLegacy(_ ps: ParameterSets, peer: ObjectIdentifier) {
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.nativeBinding == .legacy, self.nativeLegacyPeer == peer else { return }
+            guard let self, self.presentationForeground, self.window != nil,
+                  self.nativeBinding == .legacy, self.nativeLegacyPeer == peer else { return }
             if let prior = self.lastParameterSets, prior != ps.encoded() { self.invalidateNativeMedia() }
             if let prior = self.pendingNativePS, prior.encoded() != ps.encoded() { self.pendingNativeIDR = nil }
             self.pendingNativePS = ps
@@ -305,9 +417,46 @@ final class HEVCDisplayView: UIView {
         // not the previous window frozen in place.
     }
 
-    /// Session over: drop the picture and forget the format so the next Mac starts clean.
+    /// Picture in Picture's pause (`on`) and play: paused, frames are dropped before they are decoded and the
+    /// layer keeps its last picture; played again, the picture waits for a keyframe, since the frames in
+    /// between were never decoded, and the client is told it needs one (`onNeedsKeyframe`: KeyframeRecovery
+    /// asks the Mac, which a still window would otherwise never send). On `renderQueue`.
+    func setFrozen(_ on: Bool) {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.setFrozen(on) }
+            return
+        }
+        guard on != frozen else { return }
+        frozen = on
+        #if DEBUG
+        print("display: \(on ? "frozen: Picture in Picture is paused" : "frozen no more: waiting for a keyframe")")
+        #endif
+        if on { suspendNativePresentation(); return }
+        restoreNativePresentation(newActivation: true)
+        if waitingForKeyframe { onNeedsKeyframe?() }
+    }
+
+    /// A locked Mac (docs/locked-mac-plan.md): the picture removed at once, nothing shown until the next
+    /// keyframe, the format kept. On `renderQueue` (the client's network queue), as `apply` and `enqueue`.
+    func blank() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.blank() }
+            return
+        }
+        let parameters = pendingNativePS
+        let binding = nativeBinding
+        let peer = nativeLegacyPeer
+        invalidateNativeMedia()
+        guard nativeBinding == binding, nativeLegacyPeer == peer else { return }
+        pendingNativePS = parameters
+        rebuildNativeLayer()
+    }
+
+    /// Session over: drop the picture and forget the format so the next Mac starts clean. (A frozen picture
+    /// is let go by the client on `renderQueue`, after any freeze still queued: `setFrozen(false)`.)
     func clear() {
         nativeBinding = .closed
+        pictureInPictureBinding = nil
         nativeLegacyPeer = nil
         invalidateNativeMedia()
         return
@@ -319,7 +468,8 @@ final class HEVCDisplayView: UIView {
 
     func enqueueLegacy(_ data: Data, isKeyframe: Bool, peer: ObjectIdentifier) {
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.nativeBinding == .legacy, self.nativeLegacyPeer == peer else { return }
+            guard let self, self.presentationForeground, self.window != nil,
+                  self.nativeBinding == .legacy, self.nativeLegacyPeer == peer else { return }
             guard self.nativeLayer != nil else {
                 if isKeyframe { self.pendingNativeIDR = data }
                 return
@@ -328,11 +478,12 @@ final class HEVCDisplayView: UIView {
         }
     }
 
-    private func enqueueSample(_ data: Data, isKeyframe: Bool) {
-        guard let desc = formatDescription else { return }
+    @discardableResult
+    private func enqueueSample(_ data: Data, isKeyframe: Bool, display: Bool = true) -> Bool {
+        guard let displayLayer = nativeLayer, let desc = formatDescription, !frozen else { return false }
+        let resuming = waitingForKeyframe
         if waitingForKeyframe {
-            guard isKeyframe else { return }
-            waitingForKeyframe = false
+            guard isKeyframe else { return false }
         }
 
         let count = data.count
@@ -340,11 +491,11 @@ final class HEVCDisplayView: UIView {
         guard CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: count, blockAllocator: nil,
                                                  customBlockSource: nil, offsetToData: 0, dataLength: count, flags: 0,
                                                  blockBufferOut: &block) == noErr, let block,
-              CMBlockBufferAssureBlockMemory(block) == noErr else { return }
+              CMBlockBufferAssureBlockMemory(block) == noErr else { return false }
         let replaced = data.withUnsafeBytes { raw in
             CMBlockBufferReplaceDataBytes(with: raw.baseAddress!, blockBuffer: block, offsetIntoDestination: 0, dataLength: count)
         }
-        guard replaced == noErr else { return }
+        guard replaced == noErr else { return false }
 
         var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: .invalid, decodeTimeStamp: .invalid)
         var size = count
@@ -352,92 +503,326 @@ final class HEVCDisplayView: UIView {
         guard CMSampleBufferCreateReady(allocator: nil, dataBuffer: block, formatDescription: desc, sampleCount: 1,
                                         sampleTimingEntryCount: 1, sampleTimingArray: &timing,
                                         sampleSizeEntryCount: 1, sampleSizeArray: &size,
-                                        sampleBufferOut: &sample) == noErr, let sample else { return }
+                                        sampleBufferOut: &sample) == noErr, let sample else { return false }
 
         // Show each frame as soon as it decodes instead of scheduling by timestamp.
-        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) as NSArray?,
-           let first = attachments.firstObject as? NSMutableDictionary {
-            first[kCMSampleAttachmentKey_DisplayImmediately as String] = true
-        }
+        guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) as NSArray?,
+              let first = attachments.firstObject as? NSMutableDictionary else { return false }
+        first[kCMSampleAttachmentKey_DisplayImmediately as String] = display
+        if !display { first[kCMSampleAttachmentKey_DoNotDisplay as String] = true }
 
-        if displayLayer.status == .failed {
-            print("display layer failed: \(String(describing: displayLayer.error))")
-            invalidateNativeMedia()
-            waitingForKeyframe = true
-            return
+        var lost: Error?
+        #if DEBUG
+        if resuming, interruptedAt != nil, keyframesToLose > 0 {     // -SillKeyframeLost
+            keyframesToLose -= 1
+            print("display: -SillKeyframeLost: the keyframe that ends the wait is thrown away, as though the layer still read failed (\(keyframesToLose) more)")
+            lost = NSError(domain: "SillKeyframeLost", code: 0)
         }
+        #endif
+        if checkLayer("at a frame", failedToDecode: lost, droppingKeyframe: resuming) { return false }
+        if resuming { resumedAt = CACurrentMediaTime() }
         displayLayer.sampleBufferRenderer.enqueue(sample)
+        waitingForKeyframe = false
         if let ticket = presentation.ticket {
             if isKeyframe { presentation.enqueuedIDR(ticket) }
             readPresentation(ticket)
         }
+        if resuming {
+            #if DEBUG
+            if let at = interruptedAt {
+                print("display: the picture is back, \(Int(((CACurrentMediaTime() - at) * 1000).rounded())) ms after it was interrupted")
+                interruptedAt = nil
+            }
+            armLayerFailure()
+            #endif
+            if !replayingNativeGOP { onPictureBack?() }
+        }
+        return true
     }
+
+    /// Whether the picture was interrupted: the layer failed (its `status`, with its `error`), could
+    /// not decode a frame (`failedToDecode`, from its notification), or needs a flush before it
+    /// decodes again (Sill was in the background, or another app took the decoder). If so the layer
+    /// is flushed (it keeps the last image it showed), waits for a keyframe, and `onNeedsKeyframe` is
+    /// told, since a still window on the Mac sends none. The Mac sends its parameter sets before
+    /// every keyframe and every sample carries the format, so nothing else needs sending again. From
+    /// each frame let through, the layer's notifications, and the picture's window becoming active
+    /// (StreamClient). `droppingKeyframe`: the frame is the keyframe that ends the wait, which the
+    /// flush throws away: `onPictureBack` is told first, so the client counts the picture back and
+    /// lost again and asks again at a repeat's spacing (KeyframeRecovery), rather than taking the
+    /// layer's word as part of an interruption whose keyframe already came. On `renderQueue`. True
+    /// when it flushed.
+    @discardableResult
+    func checkLayer(_ why: String, failedToDecode: Error? = nil, droppingKeyframe: Bool = false) -> Bool {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in
+                self?.checkLayer(why, failedToDecode: failedToDecode, droppingKeyframe: droppingKeyframe)
+            }
+            return false
+        }
+        guard let displayLayer = nativeLayer, formatDescription != nil else { return false }
+        let failed = displayLayer.status == .failed || displayLayer.error != nil
+        let needsFlush = displayLayer.requiresFlushToResumeDecoding
+        guard failed || needsFlush || failedToDecode != nil else { return false }
+        #if DEBUG
+        let what = failedToDecode.map { "could not decode a frame (\(($0 as NSError).code))" }
+            ?? (failed ? "failed (\(displayLayer.error.map { "\(($0 as NSError).domain) \(($0 as NSError).code)" } ?? "no error"))"
+                       : "needs a flush to decode again")
+        print("display: the picture was interrupted \(why): the layer \(what)\(needsFlush && failed ? " and needs a flush" : ""); flushed"
+              + (droppingKeyframe ? " with the keyframe it waited for" : "") + ", waiting for a keyframe")
+        if interruptedAt == nil { interruptedAt = CACurrentMediaTime() }
+        #endif
+        // 실패한 복구 GOP를 새 delta로 되살리지 않는다. 다음 live IDR가 필요하다.
+        if recoveredDisplay != nil { nativeRecovery.reset() }
+        // CCR 승인 ticket은 decode 실패와 함께 철회한다. 원본의 keyframe 요청·복구 순서는 유지한다.
+        invalidateNativeMedia(preservingRecovery: true)
+        rebuildNativeLayer()
+        waitingForKeyframe = true
+        if droppingKeyframe { onPictureBack?() }    // first: both reach the client in this order
+        onNeedsKeyframe?()
+        return true
+    }
+
+    #if DEBUG
+    /// When the picture was first interrupted, for the console's "back, N ms after" line.
+    private var interruptedAt: CFTimeInterval?
+    /// `-SillKeyframeLost <n>` (ContentView's harness contract): the first n keyframes that end a wait
+    /// after an interruption are thrown away by `checkLayer`'s flush, as though the layer still read
+    /// failed when they came (as it can while another app holds the decoder), so the client's next
+    /// ask runs for real.
+    private var keyframesToLose = UserDefaults.standard.integer(forKey: "SillKeyframeLost")
+    /// `-SillLayerFail <s>[,<s>…]` (ContentView's harness contract): at each of these seconds after the
+    /// launch's first picture, a frame that cannot decode goes onto the layer, so the recovery runs for
+    /// real: the layer's notification, the flush, the client's one ask (kind 44) and the Mac's keyframe.
+    private static let layerFailTimes: [Double] = (UserDefaults.standard.string(forKey: "SillLayerFail") ?? "")
+        .split(whereSeparator: { $0 == "," || $0 == " " }).compactMap { Double($0) }.filter { $0 > 0 }
+    private var layerFailArmed = true
+
+    /// On the first picture of the launch (`enqueue`, on `renderQueue`).
+    private func armLayerFailure() {
+        guard layerFailArmed, !Self.layerFailTimes.isEmpty, let queue = renderQueue else { return }
+        layerFailArmed = false
+        print("display: -SillLayerFail: a frame that cannot decode goes onto the layer at \(Self.layerFailTimes) s")
+        for time in Self.layerFailTimes {
+            queue.asyncAfter(deadline: .now() + time) { [weak self] in self?.breakLayer() }
+        }
+    }
+
+    /// A sample of noise behind an HEVC NAL length far longer than the sample, marked a keyframe to be
+    /// shown at once, in the stream's own format: the decoder refuses it.
+    private func breakLayer() {
+        guard Thread.isMainThread else {
+            DispatchQueue.main.async { [weak self] in self?.breakLayer() }
+            return
+        }
+        guard let displayLayer = nativeLayer, let desc = formatDescription else { print("display: -SillLayerFail: no picture to break"); return }
+        var bytes: [UInt8] = [0x7F, 0xFF, 0xFF, 0xFF, 0x26, 0x01]
+        bytes += (0..<506).map { _ in UInt8.random(in: 0...255) }
+        var block: CMBlockBuffer?
+        var sample: CMSampleBuffer?
+        var size = bytes.count
+        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: .invalid, decodeTimeStamp: .invalid)
+        guard CMBlockBufferCreateWithMemoryBlock(allocator: nil, memoryBlock: nil, blockLength: bytes.count, blockAllocator: nil,
+                                                 customBlockSource: nil, offsetToData: 0, dataLength: bytes.count, flags: 0,
+                                                 blockBufferOut: &block) == noErr, let block,
+              CMBlockBufferReplaceDataBytes(with: bytes, blockBuffer: block, offsetIntoDestination: 0, dataLength: bytes.count) == noErr,
+              CMSampleBufferCreateReady(allocator: nil, dataBuffer: block, formatDescription: desc, sampleCount: 1,
+                                        sampleTimingEntryCount: 1, sampleTimingArray: &timing, sampleSizeEntryCount: 1,
+                                        sampleSizeArray: &size, sampleBufferOut: &sample) == noErr, let sample else {
+            print("display: -SillLayerFail: could not make the frame"); return
+        }
+        if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) as NSArray?,
+           let first = attachments.firstObject as? NSMutableDictionary {
+            first[kCMSampleAttachmentKey_DisplayImmediately as String] = true
+        }
+        print("display: -SillLayerFail: a frame that cannot decode goes onto the layer now")
+        displayLayer.enqueue(sample)
+    }
+    #endif
 
     func setPresentation(epoch: VideoEpoch?, peer: ObjectIdentifier?, modern: Bool) {
         let next: NativeBinding
         if modern, let epoch, let peer { next = .epoch(epoch, peer) }
         else { next = modern ? .closed : .legacy }
         guard nativeBinding != next || (next == .legacy && nativeLegacyPeer != peer) else { return }
+        pictureInPictureBinding = nil
         nativeLegacyPeer = modern ? nil : peer
         nativeBinding = next
         invalidateNativeMedia()
         rebuildNativeLayer()
     }
 
+    private func suspendNativePresentation() {
+        // epoch 없는 legacy에는 같은 source임을 증명할 수 있는 복구 캐시를 만들지 않는다.
+        guard case .epoch = nativeBinding else { invalidateNativeMedia(); return }
+        inputPresentation = nil
+        presentationShield.isHidden = false
+        cursorLayer.isHidden = true
+        onPresentation?(nil)
+    }
+
+    private func restoreNativePresentation(newActivation: Bool = false) {
+        guard canRenderNativeMedia else { suspendNativePresentation(); return }
+        if newActivation { mayReplayNativeGOP = true }
+        if nativeRecoveryNeeded, nativeLayer != nil, recoveredDisplay == nil {
+            invalidateNativeMedia(preservingRecovery: true)
+        }
+        rebuildNativeLayer()
+        guard nativeLayer != nil else { return }
+        if checkLayer("as the same presentation returned") { return }
+        if waitingForKeyframe { replayPreservedKeyframe() }
+        if let ticket = presentation.ticket { readPresentation(ticket) }
+    }
+
+    private func replayPreservedKeyframe() {
+        guard canRenderNativeMedia, !frozen, mayReplayNativeGOP, nativeRecoveryNeeded,
+              case .epoch = nativeBinding, let child = nativeLayer, !child.isReadyForDisplay, formatDescription != nil,
+              !nativeRecovery.hasGap, let ticket = presentation.ticket,
+              let ps = pendingNativePS, let idr = nativeRecovery.frames.first,
+              PresentationMedia.validFrame(idr, nalLength: ps.nalUnitHeaderLength, keyframe: true) else { return }
+        let frames = nativeRecovery.frames
+        let revision = nativeRecovery.revision
+        mayReplayNativeGOP = false
+        replayingNativeGOP = true
+        recoveredDisplay = (ticket, revision)
+        // 새 layer에서 참조 프레임은 decode만 하고, 마지막 수신 프레임 하나만 표시한다.
+        for (index, frame) in frames.enumerated() {
+            guard nativeLayer === child, presentation.ticket == ticket, nativeRecovery.revision == revision,
+                  enqueueSample(frame, isKeyframe: index == 0, display: index == frames.count - 1) else {
+                replayingNativeGOP = false
+                if nativeRecovery.revision == revision { nativeRecovery.reset() }
+                if nativeLayer === child { invalidateNativeMedia(preservingRecovery: true); rebuildNativeLayer() }
+                return
+            }
+        }
+        replayingNativeGOP = false
+        readPresentation(ticket)
+    }
+
+    private func loseNativeContinuity() {
+        nativeRecovery.reset()
+        mayReplayNativeGOP = false
+        nativeRecoveryNeeded = true
+        invalidateNativeMedia(preservingRecovery: true)
+        rebuildNativeLayer()
+        onNeedsKeyframe?()
+    }
+
     func setPresentationForeground(_ foreground: Bool) {
         guard presentationForeground != foreground else { return }
         presentationForeground = foreground
-        invalidateNativeMedia()
-        if foreground { rebuildNativeLayer() }
+        if !foreground { suspendNativePresentation() }
+        if canRenderNativeMedia { restoreNativePresentation(newActivation: foreground) }
+    }
+
+    /// PiP 승인은 영상에만 사용한다. 입력 ticket은 전경 복귀 시 새로 발행한다.
+    func setPictureInPictureActive(_ active: Bool) {
+        if active {
+            if let ticket = presentation.ticket { readPresentation(ticket) }
+            guard pictureInPictureBinding == nil,
+                  case .epoch = nativeBinding, presentation.admitted != nil else { return }
+            pictureInPictureBinding = nativeBinding
+        } else {
+            guard pictureInPictureBinding != nil else { return }
+            pictureInPictureBinding = nil
+        }
+        if canRenderNativeMedia { restoreNativePresentation() }
+        else { suspendNativePresentation() }
     }
 
     func receiveParameters(_ ps: ParameterSets, epoch: UUID, peer: ObjectIdentifier) {
-        guard window != nil, presentationForeground,
-              case .epoch(let binding, let expected) = nativeBinding, binding.id == epoch, expected == peer else { return }
-        if let prior = lastParameterSets, prior != ps.encoded(), formatDescription != nil {
+        guard case .epoch(let binding, let expected) = nativeBinding, binding.id == epoch, expected == peer,
+              ps.encoded().count <= StreamMessage.maxOtherHostPayload else { return }
+        if let prior = pendingNativePS, prior.encoded() != ps.encoded() {
             invalidateNativeMedia()
+            // 외부 철회 callback이 source를 바꿨다면 이 패킷의 자료를 다시 넣지 않는다.
+            guard nativeBinding == .epoch(binding, expected) else { return }
         }
-        if let prior = pendingNativePS, prior.encoded() != ps.encoded() { pendingNativeIDR = nil }
         pendingNativePS = ps
+        guard canRenderNativeMedia else { return }
         rebuildNativeLayer()
-        guard nativeLayer != nil else { return }
-        applyFormat(ps)
+        if nativeLayer != nil { applyFormat(ps) }
     }
 
     func receiveFrame(_ data: Data, keyframe: Bool, epoch: UUID, peer: ObjectIdentifier) {
-        guard window != nil, presentationForeground,
-              case .epoch(let binding, let expected) = nativeBinding, binding.id == epoch, expected == peer,
-              let ps = pendingNativePS, PresentationMedia.validFrame(data, nalLength: ps.nalUnitHeaderLength, keyframe: keyframe) else { return }
-        if nativeLayer == nil {
-            if keyframe { pendingNativeIDR = data }
+        guard case .epoch(let binding, let expected) = nativeBinding, binding.id == epoch, expected == peer,
+              let ps = pendingNativePS else { return }
+        guard data.count <= StreamMessage.maxFramePayload,
+              PresentationMedia.validFrame(data, nalLength: ps.nalUnitHeaderLength, keyframe: keyframe) else {
+            if !nativeRecovery.hasGap { loseNativeContinuity() }
             return
         }
-        enqueueSample(data, isKeyframe: keyframe)
+        // 복구 tail의 표시 확인 전에 더 새 패킷이 오면 과거 tail로 입력을 열지 않는다.
+        if recoveredDisplay != nil {
+            loseNativeContinuity()
+            // 철회 callback이 source를 바꾸면 이전 패킷을 새 epoch 캐시에 넣지 않는다.
+            guard nativeBinding == .epoch(binding, expected) else { return }
+        }
+        let hadGOP = !nativeRecovery.hasGap
+        guard nativeRecovery.append(data, keyframe: keyframe) else {
+            if hadGOP { loseNativeContinuity() }
+            return
+        }
+        mayReplayNativeGOP = true
+        guard canRenderNativeMedia, !frozen else {
+            nativeRecoveryNeeded = true
+            waitingForKeyframe = true
+            return
+        }
+        if nativeLayer == nil {
+            nativeRecoveryNeeded = true
+            rebuildNativeLayer()
+            return
+        }
+        if nativeRecoveryNeeded {
+            restoreNativePresentation()
+            return
+        }
+        if !enqueueSample(data, isKeyframe: keyframe) {
+            invalidateNativeMedia(preservingRecovery: true)
+            rebuildNativeLayer()
+        }
     }
 
-    private func invalidateNativeMedia() {
+    private func invalidateNativeMedia(preservingRecovery: Bool = false) {
+        // 이전 layer와 observer 정리를 외부 callback보다 먼저 확정한다. 중첩 철회는 기존 barrier를 유지한다.
+        let old = nativeLayer
+        nativeLayer = nil
+        let retirementID = UUID()
+        if let old {
+            old.isHidden = true
+            old.removeFromSuperlayer()
+            retiring = (retirementID, old)
+        }
+        layerObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        layerObservers = []
+        presentationObservers.forEach { NotificationCenter.default.removeObserver($0) }
+        presentationObservers = []
         presentation.revoke()
-        onPresentation?(nil)
+        inputPresentation = nil
         presentationShield.isHidden = false
         cursorLayer.isHidden = true
         formatDescription = nil
         lastParameterSets = nil
         waitingForKeyframe = true
-        pendingNativePS = nil
-        pendingNativeIDR = nil
+        recoveredDisplay = nil
+        if !preservingRecovery {
+            pendingNativePS = nil
+            pendingNativeIDR = nil
+            nativeRecovery.reset()
+            mayReplayNativeGOP = false
+            nativeRecoveryNeeded = false
+        } else {
+            nativeRecoveryNeeded = true
+        }
         pointerVideoSize = .zero
+        onPresentation?(nil)
         onVideoSize?(.zero)
-        presentationObservers.forEach { NotificationCenter.default.removeObserver($0) }
-        presentationObservers = []
-        guard let old = nativeLayer else { return }
-        nativeLayer = nil
-        old.isHidden = true
-        old.removeFromSuperlayer()
-        let id = UUID()
-        retiring = (id, old)
+        onSampleBufferLayerChange?(nil)
+        guard let old else { return }
         old.sampleBufferRenderer.flush(removingDisplayedImage: true) { [weak self, old] in
             DispatchQueue.main.async {
-                guard let self, self.retiring?.id == id, self.retiring?.layer === old else { return }
+                guard let self, self.retiring?.id == retirementID, self.retiring?.layer === old else { return }
                 self.retiring = nil
                 self.rebuildNativeLayer()
             }
@@ -445,46 +830,89 @@ final class HEVCDisplayView: UIView {
     }
 
     private func rebuildNativeLayer() {
-        guard window != nil, presentationForeground, nativeLayer == nil, retiring == nil, nativeBinding != .closed else { return }
+        guard canRenderNativeMedia, nativeLayer == nil, retiring == nil, nativeBinding != .closed else { return }
         let child = AVSampleBufferDisplayLayer()
         child.videoGravity = .resizeAspect
         child.frame = bounds
         layer.insertSublayer(child, at: 0)
         nativeLayer = child
+        observeLayer(child)
         switch nativeBinding {
         case .epoch(let epoch, let peer):
             presentation.begin(epoch: epoch, peer: peer, layer: ObjectIdentifier(child))
             let ticket = presentation.ticket!
-            for name in [NSNotification.Name.AVSampleBufferDisplayLayerReadyForDisplayDidChange,
-                         NSNotification.Name.AVSampleBufferDisplayLayerFailedToDecode,
-                         NSNotification.Name.AVSampleBufferDisplayLayerRequiresFlushToResumeDecodingDidChange] {
+            for name in [NSNotification.Name.AVSampleBufferDisplayLayerReadyForDisplayDidChange] {
                 presentationObservers.append(NotificationCenter.default.addObserver(forName: name, object: child, queue: .main) { [weak self, weak child] note in
                     guard let self, let child, self.nativeLayer === child, self.presentation.ticket == ticket else { return }
-                    if note.name == .AVSampleBufferDisplayLayerFailedToDecode { self.invalidateNativeMedia() }
-                    else { self.readPresentation(ticket) }
+                    self.readPresentation(ticket)
                 })
             }
         case .legacy: presentationShield.isHidden = true
         case .closed: break
         }
+        onSampleBufferLayerChange?(child)
         if let ps = pendingNativePS { applyFormat(ps) }
-        if let idr = pendingNativeIDR { pendingNativeIDR = nil; enqueueSample(idr, isKeyframe: true) }
+        if case .epoch = nativeBinding { replayPreservedKeyframe() }
+        else if let idr = pendingNativeIDR { pendingNativeIDR = nil; enqueueSample(idr, isKeyframe: true) }
     }
 
     private func readPresentation(_ ticket: VisionPresentation.Ticket) {
         guard presentation.ticket == ticket, let child = nativeLayer, ObjectIdentifier(child) == ticket.layer else { return }
+        guard !replayingNativeGOP else { return }
+        if frozen || (nativeRecovery.hasGap && nativeBinding != .legacy) {
+            inputPresentation = nil
+            presentationShield.isHidden = false
+            cursorLayer.isHidden = true
+            onPresentation?(nil)
+            return
+        }
+        // 비활성·이탈 중의 readiness 하강은 입력을 철회할 뿐 정상 decoder를 파괴하지 않는다.
+        guard canRenderNativeMedia else { suspendNativePresentation(); return }
+        if checkLayer("as presentation became ready") { return }
         let healthy = child.status != .failed && !child.requiresFlushToResumeDecoding
         presentation.observe(ticket, ready: child.isReadyForDisplay, healthy: healthy,
-                             attached: window != nil, foreground: presentationForeground)
-        guard presentation.ticket != nil else { invalidateNativeMedia(); return }
+                             attached: window != nil || rendersInPictureInPicture, foreground: canRenderNativeMedia)
+        guard presentation.ticket != nil else {
+            invalidateNativeMedia(preservingRecovery: true)
+            rebuildNativeLayer()
+            onNeedsKeyframe?()
+            return
+        }
         let admitted = presentation.admitted
+        var recoveredPicture = false
+        if let recovery = recoveredDisplay {
+            // 새 layer의 참조 프레임은 DoNotDisplay다. 첫 표시 readiness는 오직 복구 tail의 증명이다.
+            guard recovery.ticket == ticket, recovery.revision == nativeRecovery.revision,
+                  admitted != nil else {
+                inputPresentation = nil
+                presentationShield.isHidden = false
+                cursorLayer.isHidden = true
+                onPresentation?(nil)
+                return
+            }
+            recoveredDisplay = nil
+            nativeRecoveryNeeded = false
+            recoveredPicture = true
+        }
         presentationShield.isHidden = admitted != nil
-        onPresentation?(admitted)
+        guard presentationForeground, window != nil, !waitingForKeyframe, let admitted else {
+            inputPresentation = nil
+            onPresentation?(nil)
+            return
+        }
+        if inputPresentation?.epoch != admitted.epoch || inputPresentation?.peer != admitted.peer
+            || inputPresentation?.layer != admitted.layer {
+            inputPresentation = VisionPresentation.Ticket(epoch: admitted.epoch, peer: admitted.peer, layer: admitted.layer)
+        }
+        onPresentation?(inputPresentation)
+        if recoveredPicture, nativeLayer === child, presentation.ticket == ticket { onPictureBack?() }
     }
 }
 
 struct StreamView: UIViewRepresentable {
     let client: StreamClient
+    /// The picture's zoom, which the sprite counters (`HEVCDisplayView.setZoom`).
+    var zoom = StreamZoom()
 
     /// Hosts the client's single display view. SwiftUI may build the new layout's host before it
     /// dismantles the old one, so detach the view from wherever it was first.
@@ -495,6 +923,7 @@ struct StreamView: UIViewRepresentable {
         view.attachDiagnostics(to: client)
         #endif
         wirePointer(view)
+        view.setZoom(zoom)
         return view
     }
 
@@ -516,5 +945,52 @@ struct StreamView: UIViewRepresentable {
         client.renderPointer()
     }
 
-    func updateUIView(_ uiView: HEVCDisplayView, context: Context) {}
+    func updateUIView(_ uiView: HEVCDisplayView, context: Context) { uiView.setZoom(zoom) }
+}
+
+// MARK: - The picture's zoom
+
+/// The picture's zoom for one stream screen (StreamZoom; issue #65): StreamScreen's, so a turn keeps it
+/// and the next session starts at 1×. The input view reads it for every touch and writes it while two
+/// fingers pinch or move the picture (InputOverlay's `readZoom` and `writeZoom`); only
+/// `ZoomedStreamView` watches it, so a pinch redraws the picture's transform and nothing else of the
+/// stream screen.
+final class StreamZoomModel: ObservableObject {
+    @Published private(set) var zoom = StreamZoom()
+
+    func set(_ new: StreamZoom) {
+        if new != zoom { zoom = new }
+    }
+
+    /// Another source, whoever picked it: the whole picture.
+    func reset() {
+        var z = zoom
+        z.reset()
+        set(z)
+    }
+
+    /// The picture's pane is another size: the zoom stays on the same point of the picture.
+    func paneResized(to size: CGSize) {
+        var z = zoom
+        z.resized(to: size)
+        set(z)
+    }
+}
+
+/// The stream's view as the picture's zoom shows it: scaled about the pane's middle and moved
+/// (`.scaleEffect(scale).offset(offset)`, which `StreamZoom`'s mapping is the inverse of), inside the
+/// pane's clip; the pointer sprite at its own size (`StreamView.zoom`).
+struct ZoomedStreamView: View {
+    let client: StreamClient
+    @ObservedObject var zoom: StreamZoomModel
+
+    var body: some View {
+        StreamView(client: client, zoom: zoom.zoom)
+            .onGeometryChange(for: CGSize.self, of: { $0.size }) { zoom.paneResized(to: $0) }
+            .scaleEffect(zoom.zoom.scale)
+            .offset(zoom.zoom.offset)
+            // Drawn past the pane when zoomed, and a clip does not clip hit testing: never a touch's target
+            // (sideways the bar comes before the picture, and its buttons' touches must stay theirs).
+            .allowsHitTesting(false)
+    }
 }

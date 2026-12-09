@@ -91,6 +91,13 @@ final class StreamClient {
     var connected = false
     var moveUnderWay = false
     var appInForeground = true
+    var appInBackground = false
+    var pictureInPictureState = PictureInPicturePolicy.State.off
+    var openKeys: [String: Data] = [:]
+    var freshPictureWait: Int?
+    enum FreshPicture { case stored, ask, awaitAsked }
+    func freshPictureOnLeaving() -> FreshPicture { .stored }
+    func waitForFreshKeyframe(asked: Bool) { preconditionFailure("no video in this policy harness") }
     var macs: [FoundMac] = []
     var pinRefusedRows: Set<String> = []
     var sightings = DiscoveryPolicy.NetworkSightings()
@@ -121,7 +128,7 @@ final class StreamClient {
     func savedMac(_ id: String) -> SavedMac? { saved.macID == id ? saved : nil }
     func displayName(_ id: String) -> String { "Mac" }
     func homeDecision(_ mac: FoundMac, macID: String?, tap: Bool) -> DiscoveryPolicy.HomeDial { .pinned }
-    func dial(_ mac: FoundMac, macID: String?, tap: Bool) -> Bool { dialSaved(targetID, why: .automatic); return true }
+    func dial(_ mac: FoundMac, macID: String?, tap: Bool, seen: Data? = nil) -> Bool { dialSaved(targetID, why: .automatic); return true }
     func dialSaved(_ id: String, why: DialReason) {
         remoteDials.append(Clock.now); remoteDial = RemoteConnector()
         if let onDial { onDial(self) } else { fail([.posix(ECONNREFUSED)]) }

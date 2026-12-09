@@ -150,6 +150,54 @@ public struct WindowList: Codable {
     /// 2026-09-27, to which a device sends no kind 28. A later generation of gestures says 2 and
     /// goes only to a host that says so.
     public var gestures: Int?
+    /// What this host takes and sends of the clipboard (kind 32, Clipboard.swift): 1 is text
+    /// (`ClipboardPolicy.generation`). Nil from every host before 2026-10-14, and from one whose Share
+    /// clipboard with devices is off: a device sends no kind 32 to either. A later generation
+    /// (images) says 2, and a device sends images only to a host that says so. An Int, as `gestures`:
+    /// pull request #66's `Bool` (never released) does not decode here and becomes an Int as it
+    /// rebases.
+    public var clipboard: Int?
+    /// Whether this host repeats a device's key held down (KeyRepeat, #162): 1 is a key repeated between
+    /// its down and its up, after the Mac's own Delay Until Repeat and at its Key Repeat Rate, each repeat
+    /// the key's down again with the autorepeat flag. Nil from every host before 2026-10-29: a device then
+    /// types a hardware keyboard's characters through iPadOS's text system, as it always did (iPadOS
+    /// repeats Delete and Space itself; sent as keys, a Mac that repeats none would type each once), and
+    /// sends them as keys only to a host that says so (the device's KeyTyping). Set after the initializer,
+    /// whose parameters stay as they were: `list.keyRepeat = KeyRepeat.generation`.
+    public var keyRepeat: Int?
+    /// How many stops the Desktop has (DesktopDisplays: the Mac's displays, never Sill's own nor macOS's
+    /// stand-in, one per mirror set), 2 or more, and which of them it shows, or comes back to while a
+    /// window streams, counting from 1 in the cycle's order: 1 is the main display, then each display to
+    /// its right as they sit, wrapping round (issue #91, docs/virtual-desktop-plan.md §1). A device's
+    /// Desktop button then reads "Desktop 2", with a dot per stop while the Desktop streams, and a tap
+    /// then sends kind 47 for the next. Left out with one stop, while the Mac is locked or another user
+    /// is on its screen, and by every host before this, to which a device sends no kind 47. Set after the
+    /// initializer, as `keyRepeat`.
+    public var desktopDisplays: Int?
+    public var desktopDisplay: Int?
+    /// Each stop's name in that order (NSScreen's, "DELL U2723QE"; empty when it has none), for
+    /// VoiceOver's value ("Display 2 of 3, DELL U2723QE") and, later, a list to choose from (PR #296's).
+    /// With `desktopDisplays` only.
+    public var desktopDisplayNames: [String]?
+    /// This Mac shows nothing of itself to devices (the host's LockPolicy, docs/locked-mac-plan.md): its
+    /// screen is locked, or another user, the login window or nobody is on its console. True, with no
+    /// windows and no `clipboard` in the list, while the host streams a placeholder (a black frame) and
+    /// sends no thumbnail, icon, app list, sound, clipboard, pointer or cursor shape. Left out otherwise,
+    /// and by every host before 2026-10-31, whose lists are what they were. A device covers its stream
+    /// and says why (`LockedMac`). Set after the initializer, as `keyRepeat`.
+    public var locked: Bool?
+    /// With `locked`: true while this Mac's console is not this session's (another user's session, the
+    /// login window, or none), left out while its own screen is locked. A device words its cover by it:
+    /// nothing typed reaches the Mac then (`LockedMac.Why`).
+    public var offConsole: Bool?
+    /// With `locked` and `offConsole`: true while the Mac shows this session anyway, its user's switch Show
+    /// this account while another user is on the screen on (docs/off-console-plan.md, issue #316): the list
+    /// has its windows, the Mac streams this session's own desktop or a window picked, to look at, and nothing
+    /// a device sends acts on it. Sent only to a device whose hello said it shows it (`Hello.offConsoleView`),
+    /// left out otherwise and by every host before. A device keeps the picture, covers nothing and says what it
+    /// is (`LockedMac.viewLine`).
+    public var offConsoleView: Bool?
+
     /// This fork's optional remote sound path. A device sends kind 200 only when this is 1.
     /// Nil from older hosts; older devices ignore this field.
     public var remoteAudio: Int?
@@ -191,7 +239,8 @@ public struct WindowList: Codable {
                 dockApps: [AppInfo]? = nil, audioPrivacy: AudioPrivacyState? = nil,
                 catalogRefresh: Int? = nil, responseRequestID: UUID? = nil, providerCalls: Int? = nil,
                 sourceSelectionAdmission: SourceSelectionAdmission? = nil, extendedDesktopControl: Int? = nil,
-                providerCallKinds: [String]? = nil, configuredCraftActions: Int? = nil) {
+                providerCallKinds: [String]? = nil, configuredCraftActions: Int? = nil,
+                clipboard: Int? = nil) {
         self.macName = macName; self.windows = windows; self.active = active; self.launchID = launchID
         self.hostVersion = hostVersion; self.protocol = `protocol`; self.gestures = gestures
         self.remoteAudio = remoteAudio
@@ -215,7 +264,114 @@ public struct WindowList: Codable {
         self.activeDisplayID = activeDisplayID
         self.desktopSelectionRequired = desktopSelectionRequired
         self.dockApps = dockApps
+        self.clipboard = clipboard
     }
+}
+
+/// A locked Mac on the device (`WindowList.locked`, `offConsole`; docs/locked-mac-plan.md): why, the one
+/// line the Apps drawer and the Settings panel's header show where the Mac's windows would be, and the
+/// cover over the stream (`Shade`) with its words, which VoiceOver reads as they are. Pure; checked with
+/// the host's rule (Tests/checks/lock-policy).
+public enum LockedMac {
+    /// Why a Mac's list says `locked`: its own screen is locked, or it is switched to another user (or
+    /// to the login window).
+    public enum Why: Equatable, Sendable { case screenLocked, otherUser }
+
+    /// Why `list` says locked; nil for a list that does not (every host before 2026-10-31's).
+    public static func why(_ list: WindowList) -> Why? {
+        guard list.locked == true else { return nil }
+        return list.offConsole == true ? .otherUser : .screenLocked
+    }
+
+    /// What covers the stream: the Mac locked, then, after the unlock, until its picture comes back.
+    public enum Shade: Equatable, Sendable {
+        case locked(Why)
+        case unlocking
+    }
+
+    /// The cover after a window list that says `why` (nil: not locked): the Mac switched to another user
+    /// while it says so; this session's own screen locked shows no cover, since the Mac streams its lock
+    /// screen (`LockPolicy.lockScreenStreams`); after a cover, "잠금 해제 중…" until the next keyframe
+    /// (`shade(_:frameIsKeyframe:)`, the lock screen's or the window's); else none.
+    public static func shade(_ was: Shade?, list why: Why?) -> Shade? {
+        if why == .otherUser { return .locked(.otherUser) }
+        return was == nil ? nil : .unlocking
+    }
+
+    /// The cover after a frame: a keyframe ends "잠금 해제 중…" (the picture is back); nothing else does.
+    public static func shade(_ was: Shade?, frameIsKeyframe: Bool) -> Shade? {
+        was == .unlocking && frameIsKeyframe ? nil : was
+    }
+
+    /// How long "잠금 해제 중…" waits for the picture at most before it goes anyway.
+    public static let unlockingTimeout: Double = 4
+
+    // MARK: The off-console view (docs/off-console-plan.md)
+
+    /// What this device says in its hello (`Hello.offConsoleView`): it shows a Mac's off-console view.
+    public static let viewGeneration = 1
+
+    /// Whether `list` is the off-console view's: this session's own desktop and windows, to look at.
+    public static func view(_ list: WindowList) -> Bool {
+        list.locked == true && list.offConsole == true && list.offConsoleView == true
+    }
+
+    /// Whether the stream is covered (and its picture cleared once, as it comes): only for a Mac off console
+    /// that shows nothing of itself; the off-console view's picture is live.
+    public static func covers(_ why: Why?, view: Bool) -> Bool { why == .otherUser && !view }
+
+    /// The cover after a window list, the off-console view's included: none for it (its picture is live),
+    /// else as `shade(_:list:)`.
+    public static func shade(_ was: Shade?, list why: Why?, view: Bool) -> Shade? {
+        if view, why == .otherUser { return nil }
+        return shade(was, list: why)
+    }
+
+    /// The line over the stream while the off-console view lasts (where the link's line goes), three lines at
+    /// most; VoiceOver hears it once as it comes.
+    public static let viewLine = "현재 계정의 데스크탑을 보고 있습니다. 이 계정이 Mac 화면으로 돌아오면 탭과 키 입력을 사용할 수 있습니다."
+
+    /// The Settings panel's header and the Apps drawer, above its open apps, in the off-console view.
+    public static let viewPanelLine = "다른 사용자가 이 Mac 화면을 사용 중입니다. 현재 계정의 데스크탑과 창을 보고 있습니다. 이 계정이 Mac 화면으로 돌아오면 탭, 키 입력과 앱 열기를 사용할 수 있습니다."
+
+    /// What VoiceOver hears after a dimmed Aa's name and value in the off-console view (no window is sized).
+    public static let viewTextScaleHint = "현재 계정이 이 Mac 화면으로 돌아오면 사용할 수 있습니다."
+
+    /// The Apps drawer's and the Settings panel's line, where the Mac's windows would be. Another user's
+    /// is the cover's title and line together, in Noah's words (2026-11-02), with no Mac's name in them.
+    public static func line(mac: String, why: Why) -> String {
+        switch why {
+        case .screenLocked: return "\(name(mac))이 잠겨 있습니다. 창을 보려면 잠금을 해제하세요."
+        case .otherUser: return "다른 사용자가 이 Mac을 제어하고 있습니다. Sill 화면 공유를 다시 사용하려면 본인 계정으로 로그인하세요."
+        }
+    }
+
+    /// The cover's title. Another user's is Noah's words (2026-11-02: "Keep the current overlay, change the
+    /// text to …"), with no Mac's name in them.
+    public static func title(mac: String, shade: Shade) -> String {
+        switch shade {
+        case .locked(.screenLocked): return "\(name(mac))이 잠겨 있습니다"
+        case .locked(.otherUser): return "다른 사용자가 이 Mac을 제어하고 있습니다."
+        case .unlocking: return "잠금 해제 중…"
+        }
+    }
+
+    /// The cover's line under its title. `paired`: this session's key is the Mac's (its settings state's
+    /// `sessionPaired`; nil before it has said): only then do keys typed here reach a locked screen.
+    /// Another user's, Noah's words too, is the same either way: nothing typed here reaches that session.
+    public static func detail(shade: Shade, paired: Bool?) -> String? {
+        switch shade {
+        case .locked(.screenLocked):
+            return paired == true ? "여기서 잠금을 해제하려면 암호를 입력하고 Return을 누르세요. 잠금이 해제되면 창이 다시 표시됩니다."
+                                  : "잠금이 해제되면 창이 다시 표시됩니다."
+        case .locked(.otherUser):
+            return "Sill 화면 공유를 다시 사용하려면 본인 계정으로 로그인하세요."
+        case .unlocking:
+            return nil
+        }
+    }
+
+    private static func name(_ mac: String) -> String { mac.isEmpty ? "Mac" : mac }
 }
 
 public struct LaunchApp: Codable {

@@ -1,4 +1,8 @@
-# iPad remote audio opt-in
+# `iPad-remote-audio`
+
+**Checks:** 원격 오디오 요청·응답·정리 경로. 실제 기기 녹음·재생 수용과 구분한다.
+
+**Compiles:** 프로토콜·오디오 정책과 실제 메서드를 추출한 독립 fixture.
 
 This sidecar starts at `951af410413493816d10a40acf8fc3e93cabe6f2`. Its owned paths are `iOSClient` and this directory. Host, shared protocol, relay, and Vision code are outside its scope.
 

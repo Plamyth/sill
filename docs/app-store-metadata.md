@@ -11,8 +11,8 @@ file" at the end). Paste blocks keep their line breaks.
 ## Values this file assumes
 
 Noah confirmed the site and the contact address on 2026-09-25; Remote Access
-in 1.0 is still his call. The paste blocks below repeat them literally, and
-the command under the table changes every copy in this file.
+is in every version since 0.5. The paste blocks below repeat them literally,
+and the command under the table changes every copy in this file.
 
 | What | Value | Status |
 |---|---|---|
@@ -21,9 +21,9 @@ the command under the table changes every copy in this file.
 | Privacy Policy URL | `https://getsill.app/privacy` | `site/privacy.html`; the same link as `SillLinks.privacy` in the app. |
 | Mac download | `https://getsill.app/download` | `site/download.html`; the same link as `SillLinks.download` in the app. |
 | Contact address | `support@getsill.app` | Noah's: Cloudflare Email Routing forwards it to his mailbox (2026-09-25). |
-| Mac requirement | Apple silicon, macOS 14 or later | Today's Sill.app is arm64 only; `LSMinimumSystemVersion` is 14.0. If the release build becomes universal, take "with Apple silicon" out of the description and the review notes. |
-| App Store Connect record | "Sill – Mac Streaming", Apple ID 6816359860, SKU `sill-ios` | Created 2026-09-26 (section 1). Builds 0.5 (1) to (3) went to TestFlight, and 0.5 (3) to App Review as the first version. The next is 0.5.1 (4), the version both apps share from Sill for Mac 0.5.1 on (section 5). |
-| Remote Access in 1.0 | Undecided: main has it since ba91136 (PR #13) | Noah decides, before anything is pasted, whether 1.0 keeps it or ships without it (the audit's advice, given before it merged). |
+| Mac requirement | macOS 14 or later, Apple silicon or Intel | Sill.app is universal (arm64 and x86_64) from 0.6.0 on (#62; release.yml's publish job sets `SILL_UNIVERSAL=1`, as the nightlies do); `LSMinimumSystemVersion` is 14.0. The description says "a Mac with macOS 14 or later" and the review notes "A Mac with Apple silicon or Intel and macOS 14 or later" (0.5.1's both said "with Apple silicon"). |
+| App Store Connect record | "Sill – Mac Streaming", Apple ID 6816359860, SKU `sill-ios` | Created 2026-09-26 (section 1). Builds 0.5 (1) to (3) went to TestFlight; 0.5 (3) went to App Review as the first version, live 2026-10-08; 0.5.1 (4), the version both apps share from Sill for Mac 0.5.1 on, live 2026-10-10 (section 5). |
+| Remote Access | In every version since 0.5, and in Sill for Mac since 0.3.0 (PR #13) | The live listing names it; the Remote Access switch below is only for a build without it. |
 
 To change the domain or the contact address in this file, with both values
 filled in (the address first: the domain's expression would change it too):
@@ -35,9 +35,9 @@ sed -i '' -e 's#support@getsill\.app#THE.REAL.ADDRESS#g' -e 's#getsill\.app#NEW.
 The app's own copy of the site and of the download, support and privacy links
 is `iOSClient/SillLinks.swift`.
 
-**Remote Access switch.** The blocks below describe a 1.0 that includes Remote
-Access (PR #13, on main since ba91136). Guideline 2.3.1(a) forbids describing
-what the build lacks, so if 1.0 ships without it, make every one of these cuts.
+**Remote Access switch.** The blocks below describe the app as shipped since
+0.5, with Remote Access; for a build without it, make every one of these cuts,
+since guideline 2.3.1(a) forbids describing what the build lacks.
 Pairing and the camera stay either way: since pairing at home (PR #37, Sill for
 Mac 0.4.0 with build 0.5 (2)) every device pairs, at home too.
 
@@ -45,7 +45,7 @@ Mac 0.4.0 with build 0.5 (2)) every device pairs, at home too.
 |---|---|
 | Description | Delete the bullet that starts "Away from home". |
 | Keywords | Use the local-only line. |
-| Review notes | Delete from `REMOTE ACCESS` to the end (the local-only size is given). |
+| Review notes | Delete the REMOTE ACCESS (optional) paragraph (the local-only size is given). |
 | What's New | Use the local-only line. |
 | Demo video | Skip shot 11. |
 | Site | Delete every block marked `<!-- Remote Access`. Step 3 of the release checklist has the check. |
@@ -55,10 +55,9 @@ Mac 0.4.0 with build 0.5 (2)) every device pairs, at home too.
 
 These texts are only true once these are:
 
-- The paste blocks match the build. Main has had Remote Access since
-  ba91136; the audit, before that, advised a 1.0 without it. For a build
-  without it, make every cut in the Remote Access switch above, the site's
-  included.
+- The paste blocks match the build. They describe the app as shipped since
+  0.5, with Remote Access; for a build without it, make every cut in the
+  Remote Access switch above, the site's included.
 - The support, privacy and download URLs load in a private window, signed out.
   The support page shows a way to reach you (guideline 1.5).
 - Sill for Mac at the download URL is Developer ID signed, notarized and
@@ -87,7 +86,14 @@ These texts are only true once these are:
   set the record's Version to 0.5 (section 5). The second version is 0.5.1,
   the number both apps share from this release on (Noah, 2026-10-09): App
   Store Connect adds a version only once the current one is Ready for
-  Distribution (the + beside iOS App), and copies its metadata into it.
+  Distribution (the + beside iOS App), and copies its metadata into it. The
+  third is 0.6.0 (main said 0.5.5 from 2026-10-29, the pre-release number of its TestFlight builds and nightlies, and 0.6.0 since 2026-10-31), so its
+  TestFlight builds went to the version 0.6.0 (0.5.1's is closed now it is
+  released). The fourth is 0.6.1, which main said from App Review's approval of
+  0.6.0 (the approval closes 0.6.0's train) until its own, so the nightlies' builds went to it.
+  The fifth is 0.6.2, which main says since App Review approved 0.6.1 (2026-11-12): that night's
+  upload of 0.6.1 (1527) was refused ("The train version '0.6.1' is closed for new build
+  submissions"), so the nightlies' builds go to 0.6.2 from then on.
 - Every claim in the description has been seen working on a device. Still
   open: pairing at home (PR #37's P1 to P16: the code over Wi-Fi, the cable
   pairing by itself, Remove), three-finger gestures (PR #38's P1 to P13), the
@@ -96,9 +102,15 @@ These texts are only true once these are:
   first-run tour (PR #35's P1 to P16), away from home (PR #39's P4 to P13:
   Low · Standard, the link's callout, the move home), the USB cable on an
   iPhone (verified on the iPad mini only; if it fails, write "a USB cable
-  (iPad)"), Apple Pencil hover, and 120 frames per second, which no device
-  has shown yet (the iPad mini is 60 Hz). For that one, stream a moving window, then the whole
-  desktop, to a ProMotion iPhone or iPad. Sill.app's log should say
+  (iPad)"), sound from the Mac, a beta (docs/audio-plan.md's P1 to P16:
+  heard on the device in step with the picture, the Send Audio and Mute
+  switches, headphones and AirPods, the silent switch; until they pass, leave
+  its bullet and its What's New paragraph out, but delete "Sill doesn’t play
+  sound from your Mac." all the same from any version whose build carries the
+  sound: a device plays it once Send Audio is on), Apple Pencil hover, and 120
+  frames per second, which no device has shown yet (the iPad mini is 60 Hz).
+  For that one, stream a moving window, then the whole desktop, to a
+  ProMotion iPhone or iPad. Sill.app's log should say
   "Streaming … 120 fps", and its `client …` lines for the device, or the
   device's row in the Sill menu, should stay near 120 fps. If they don't,
   delete the bullet "Up to 120 frames per second…". If 120 holds only for
@@ -153,6 +165,10 @@ included, out of the name, the subtitle and the keywords (2.3.7), and keep
 ```text
 Remote display for your Mac
 ```
+
+The App Store shows "Remote Mac window management" (28 of 30) with 0.5.1,
+which reads like a window-tiling utility; paste this one at the next version
+(the subtitle changes only with a version).
 
 ### Category
 
@@ -242,14 +258,33 @@ developer can't reach:
   titles, thumbnails, app icons, its name, the menus of the app in use (their
   titles, and a menu's items when the device opens it) and where its own
   pointer is over the picture.
+- The clipboard (from the version after 0.5.1, docs/clipboard-plan.md), while
+  Share Clipboard is on in both apps: text copied on the Mac comes to the
+  device's clipboard (local only, for 10 minutes), and text the person sends
+  with Paste goes to the Mac's (with Paste on ‹Mac› Right Away on, the default
+  since 2026-10-29, the device then presses ⌘V there, a key like the person's
+  own). Only to and from the user's own Mac, so the answer stays the same; the
+  app reads the clipboard only through the system's Paste control, never by
+  itself.
+- The sound (from the version after 0.5.1, a beta; docs/audio-plan.md), while
+  Send Audio is on (Sill for Mac's switch, or a device's Settings panel's, which
+  turns it on for every device): the Mac sends
+  the sound of what streams (the window's app, or every app for the Desktop),
+  which the device plays as it arrives and never records or saves, and the
+  device's once-a-second report also says how far the sound trails the
+  picture and how many of its packets came too late. Only to and from the
+  user's own Mac, so the answer stays the same.
 - Pairing (once per device, at home or for Remote Access) sends the device's
   public key, name and model to that Mac, which keeps them in its list of
   paired devices (Sill for Mac's Settings › Devices, where they can be
   removed).
 - Kept on the device only: each Mac's thumbnail order, the names of Macs
   seen with Direct Wireless Connection on, which steps of the first-run
-  tour were seen (or that it was skipped) and whether three-finger gestures
-  are on; the device's key and the paired
+  tour were seen (or that it was skipped), whether three-finger gestures,
+  Share Clipboard and Paste on ‹Mac› Right Away are on, whether the sound from
+  the Mac is muted, and the clipboard's change count Sill last handled (never
+  its contents); the
+  device's key and the paired
   Macs, each with its key's fingerprint, its name and, with Remote Access, its
   addresses (Keychain and app storage); and camera frames, which are read for
   the pairing code and never saved or sent.
@@ -263,7 +298,7 @@ Keep three things saying the same: this label, `PrivacyInfo.xcprivacy`
 again before adding crash reporting, analytics, a server of any kind, or
 anything that sends data somewhere other than the user's Mac.
 
-## 5. The version page (0.5, then 0.5.1)
+## 5. The version page (0.5, 0.5.1, 0.6.0, 0.6.1, then 0.6.2)
 
 ### Promotional text (170 characters at most; editable any time without review)
 
@@ -273,23 +308,34 @@ Free, with no account and no servers. Use any window on your Mac, or the whole d
 
 ### Description (4,000 characters at most)
 
+0.6.0's description, as entered in App Store Connect on 2026-11-02 (3,350 characters; 0.5.1 had
+another, 3,302 characters, beginning "Sill shows a window from your Mac, or its whole desktop…", which
+this file doesn't hold). Against the 0.5.1-era block this file held before, it has the clipboard's
+bullet in "Made for touch" (after "Type with"; docs/clipboard-plan.md), the sound's in "Smooth and
+sharp" (after "Set quality"; PR #94, docs/audio-plan.md: Noah's D2 of 2026-11-02 kept the sound in
+0.6.0's words), no "Sill doesn’t play sound from your Mac." in "Good to know", and "a Mac with macOS
+14 or later" without "Apple silicon and" (D1: Sill for Mac is universal from 0.6.0). Both bullets
+need Sill for Mac 0.6.0, the download since that release. "Beta" goes on the sound, never on the
+app: guideline 2.2 keeps betas and trials of an app off the App Store (TestFlight is for those).
+
 ```text
 Sill puts your Mac on your iPhone and iPad. Pick any window, or the whole desktop, and use it with touch, a trackpad, a keyboard or Apple Pencil. Your apps keep running on your Mac. Sill shows them and sends back what you do.
 
-Sill needs the free Sill for Mac on the Mac you want to use. Get it at getsill.app. It runs on a Mac with Apple silicon and macOS 14 or later.
+Sill needs the free Sill for Mac on the Mac you want to use. Get it at getsill.app. It runs on a Mac with macOS 14 or later.
 
 Get started
 • Open Sill for Mac and allow Screen Recording and Accessibility.
-• Open Sill on your iPhone or iPad. Your Mac shows up in the list. Tap it. The first time, scan the code your Mac shows.
+• Open Sill on your iPhone or iPad. Your Mac shows up. Tap it. The first time, scan the code your Mac shows.
 • Pick a window from the Apps list, or tap Desktop to see the whole screen.
 • The first time, a short tour shows you the controls.
 
 Made for touch
 • Tap to click. Touch and hold to right-click. Drag to scroll.
 • Apple Pencil works as a mouse, with hover on iPad models that support it.
-• Hold your device upright for a laptop layout: the picture on top, a trackpad and a row of keys below.
+• Hold your device upright for a laptop layout: the picture on top, a trackpad and a row of keys below. On iPhone, turn on Larger Picture to give a window’s picture more of the screen.
 • On iPhone Duo, open it flat and your Mac fills the inner display. Half open, it’s a laptop: the picture above the fold, a trackpad and keys below. Closed, Sill runs on the cover display.
-• Type with the on-screen keyboard or a hardware keyboard. Shortcuts work too.
+• Type with the on-screen keyboard, or on a hardware keyboard as soon as you connect, with shortcuts and Esc. A trackpad or a mouse scrolls the window under the pointer.
+• Copy text on your Mac and paste it on your iPhone or iPad. To paste on your Mac what you copied on your device, tap Paste in Sill: it goes where your Mac’s cursor is.
 • Swipe and pinch with three fingers for Mission Control, App Exposé, Spaces, Apps and Show Desktop.
 • Use the menus of the app you’re in: tap Menus in the bar, or on iPad with iPadOS 26 or later, use the menu bar at the top of the screen.
 • Switch windows from live thumbnails in the bar. Touch and hold one to close, minimize or go full screen. Drag it to reorder.
@@ -299,6 +345,7 @@ Made for touch
 Smooth and sharp
 • Up to 120 frames per second on displays that support it.
 • Set quality, resolution and frame rate from your iPhone or iPad.
+• Hear sound from your Mac in step with the picture, a beta feature that is on unless you turn off Send Audio in Sill’s settings, on your Mac or your iPhone or iPad. Mute it on any device in Sill’s settings.
 
 Your Mac, your network
 • Connect over Wi-Fi, or over a USB cable.
@@ -309,18 +356,18 @@ Your Mac, your network
 Private
 • No account, no ads, no tracking.
 • Sill has no servers and collects no data. The picture and what you type go between your devices and your Mac, and to no one else.
+• Sill is free and open source (Apache 2.0): https://github.com/Saffsanity/sill
 
 Good to know
 • Sill shows one window, or the whole desktop, at a time.
-• Sill doesn’t play sound from your Mac.
 • Sill for Mac comes from getsill.app, not the Mac App Store.
 ```
 
-Local-only build: delete the bullet that starts "Away from home".
+Local-only build: delete the bullet that starts "Away from home" (3,129 characters).
 
-Before the source is public with a LICENSE file, don't call Sill open source
-anywhere in the listing (2.3.1(a)). Once it is, a line such as "Sill is free
-and open source." can join "Private".
+The source is public under the Apache License 2.0 (since 2026-09-26), so the
+listing may call Sill open source, as the live description does and the last
+bullet of "Private" does.
 
 The pairing bullet says "By default" because Require pairing, in Sill for
 Mac's Settings › Devices, can be turned off: then any device on the Mac's
@@ -331,7 +378,7 @@ a Sill for Mac that has it at the download URL (Before you submit).
 
 Apple's trademark rules keep its product names singular and never possessive
 in public copy, here and on the site: "sound from your Mac" and "Mac computers
-with Apple silicon", not "your Mac’s sound" or "Macs". The review notes aren't
+with Apple silicon or Intel", not "your Mac’s sound" or "Macs". The review notes aren't
 public.
 
 ### Keywords (100 bytes at most, commas, no spaces)
@@ -356,12 +403,12 @@ company's name.
 |---|---|
 | Support URL | `https://getsill.app/support` |
 | Marketing URL (optional) | `https://getsill.app` |
-| Version | 0.5.1 for the second version, the same number as Sill for Mac 0.5.1. The first was 0.5 (App Store Connect proposed 1.0 for a new app; the build said 0.5) |
+| Version | 0.6.2 for the fifth version, the same number as Sill for Mac 0.6.2 (main says it since App Review approved 0.6.1, 2026-11-12, PR #364). App Store Connect adds it with the + beside iOS App, 0.6.1 being Ready for Distribution, and copies 0.6.1's description, keywords, screenshots and App Review Information into it. 0.6.1 was the fourth, the same number as Sill for Mac 0.6.1 (main said it since App Review approved 0.6.0; docs/release-checklist.md, part 2's first item). App Store Connect adds it with the + beside iOS App, 0.6.0 being Ready for Distribution (live since 2026-11-02), and copies 0.6.0's description, keywords, screenshots and App Review Information into it. 0.6.0 (1276) was the third, shipped, the same number as Sill for Mac 0.6.0 (main said it from 2026-10-31; 0.5.5 was its pre-release number, carried by the TestFlight builds and the nightlies before the release), created in App Store Connect on 2026-11-02. 0.5.1 was the second, the same number as Sill for Mac 0.5.1. The first was 0.5 (App Store Connect proposed 1.0 for a new app; the build said 0.5) |
 | Copyright | `2026 Noah Saffer` (App Store Connect adds the ©) |
 | App Previews | None for the first version. They are optional, and the sizzle reel can't be one: 2.3.4 allows only captures of the app itself, and previews run 15 to 30 seconds. |
 | Screenshots | Section 9 |
 | Version Release | Manually release this version, so an approval can't go live before the Mac download and the site are up |
-| Build | 0.5.1 (4) for 0.5.1 (0.5 had 0.5 (3)): the Release archive with the privacy manifest and the export compliance key |
+| Build | 0.6.2 (the commit count of its tagged commit) for 0.6.2, uploaded by that commit's nightly before the tag (Noah's choice between that and an upload from the tag: docs/steps/2026-11-15-release-0.6.2.md), never `--bump`. 0.6.1 (the commit count of its tagged merge commit, the release pull request's) for 0.6.1, uploaded by that commit's nightly before the tag, or from a clean checkout of it on this Mac with `Scripts/release-ios.sh --build-number "$(git rev-list --count HEAD)" --upload`; never `--bump`. 0.6.0 (1276) for 0.6.0: the commit count of the tagged merge commit a39084f4 (PR #274), uploaded by that commit's nightly (run 41419194155), never `--bump`. 0.5.1 had 0.5.1 (4), 0.5 had 0.5 (3): each the Release archive with the privacy manifest and the export compliance key |
 
 ### What's New
 
@@ -383,6 +430,118 @@ Local-only build (0.5.1's other changes are all away from home's):
 Made for iPhone Duo. Open it flat and your Mac fills the inner display. Half open, it’s a laptop: the picture above the fold, a trackpad and keys below. Closed, Sill runs on the cover display. Nothing you touch sits on the fold.
 
 Sill for iPhone and iPad and Sill for Mac now share one version number: this is 0.5.1, with Sill for Mac 0.5.1 from getsill.app.
+```
+
+0.6.0's, as entered in App Store Connect on 2026-11-02 (3,395 characters): what changed on the
+device since 0.5.1 (4), as its release notes say it, a paragraph a change (the same in the local-only
+build). Noah's D2 kept the sound's paragraph, and D3 left out a sentence on typing the Mac's password
+from the device.
+
+```text
+Larger Picture, in Settings on iPhone: held upright, a window’s picture takes the place of the window thumbnails and reaches down to where the keyboard comes up. Set a window’s text size with Aa and your Mac makes it as tall as the picture. The Desktop keeps the usual layout.
+
+With a keyboard attached to your iPhone or iPad, what you type goes to your Mac as soon as its picture shows, Esc included, without the Keyboard button. Two fingers on a trackpad, or a mouse’s scroll wheel, now scroll the window under the pointer.
+
+Reverse Scrolling, in Settings: a finger dragged over the picture, or two fingers on the trackpad below it, scroll the other way. A trackpad or mouse connected to your iPad keeps following its Natural Scrolling setting.
+
+Pinch to zoom: two fingers zoom the picture up to 5× around the point between them, and move it while it’s zoomed. Taps, clicks and scrolls land on what you see under your finger. Pinch all the way out to see everything again.
+
+Hold a window’s thumbnail and its close, minimize and full-screen controls now show after half a second, not a second and a half. To hold longer or shorter, from 0.2 to 2 seconds, use Hold to Show Window Controls in Settings.
+
+Fixed: after Sill sat in the background for hours, it could stop finding your Mac until you closed and reopened it. Sill now looks again when you come back, keeps trying for a few minutes while your Mac doesn’t answer (when it’s asleep, say), and connects when it does.
+
+Type in Chinese, Japanese, Korean and other languages that compose their text, and dictate: you compose and choose on your iPhone or iPad, with the keyboards and dictation languages you set up in Settings, and what you choose is typed on your Mac.
+
+Your Mac computers now show as tiles, each with its screen as you last left it. Touch and hold one to put it in a group, such as Home or Work. To list them instead, tap the button beside Connect to a Mac; Sill remembers your choice.
+
+Copy and paste between your Mac and your iPhone or iPad: text you copy on your Mac is ready to paste here, and Paste in Sill pastes what you copied here where your Mac’s cursor is. Share Clipboard, in Sill’s settings on either, turns it off and on. It needs Sill for Mac from this release.
+
+Sound from your Mac, a beta feature: your iPhone or iPad plays the sound of the window you’re using, or of every app for the Desktop, a moment behind the picture. Send Audio in Sill’s settings on your iPhone or iPad, or in the Sill menu on your Mac, turns it off and on for every device, and Mute in Sill’s settings silences it on one device. It needs Sill for Mac from this release.
+
+Aa now starts at Off, which leaves your Mac’s window as it is, and sliding it back to Off puts a window Sill resized back to its own size right away. That needs Sill for Mac from this release: with an earlier one, Off only stops the resizing. On Sill’s virtual display a window always fits, so Aa has no Off there. Aa is dimmed while the Desktop shows: it sizes a window.
+
+While your Mac is locked, Sill shows its lock screen and nothing else, and while it is switched to another user, your iPhone or iPad says so. The Apps list, your Mac’s menus, its sound and the clipboard wait until it is unlocked.
+
+After this update, the tour of Sill’s controls shows once more, with what’s new marked New. Take the Tour, at the bottom of Settings, shows it again any time.
+```
+
+The pinch's paragraph (PR #196) sat in 0.5.1's block above, which App Store Connect showed for 0.5.1;
+the pinch ships with 0.6.0, so it is in 0.6.0's (the tour's last paragraph came with it,
+2026-10-31). For that version's TestFlight build, What to Test can say: "The tour shows once more after
+this update; please tell us if a New: row is wrong."
+
+The locked Mac's paragraph (branch locked-mac, docs/locked-mac-plan.md, 229 characters) is a security
+fix found on 2026-10-31: say what it does, not what it fixed. Its device test (the plan's Untested) is
+Noah's: a real lock, another user at the login screen. Typing the Mac's password from the device
+unlocked a Mac in his test of 2026-11-01 (the plan's step 2); his D3 of 2026-11-02 left that sentence
+out of 0.6.0's words, here and on the support page.
+
+The sound's paragraph (PR #94) is "a beta feature", never a beta of the app (guideline 2.2); Noah's D2
+of 2026-11-02 kept it, and the description's bullet, in 0.6.0.
+
+Esc and scrolling with a trackpad or a mouse showed on the iPad through Universal Control on 2026-10-15
+(docs/hardware-keyboard-plan.md, "Words that wait for a device"), so their words are in: this draft, the
+description's keyboard bullet, README's How it works and the support page.
+
+Other languages and dictation (#147, issue #138, 247 characters) rest on its author's device test: Zhuyin on a
+Magic Keyboard and on the on-screen keyboard, and Chinese dictation, on an iPad Air against Sill for Mac 0.5.1
+(2026-10-17), and on Pinyin, Japanese and Korean in the iPad simulator, each committed once (2026-10-26,
+docs/DEVELOPMENT.md). Its words are in this draft, README's How it works and the support page; the reporter's
+test of the TestFlight build (Pinyin, Japanese, Korean, English dictation, Control-Space with one keyboard) is
+still to come.
+
+The tiles (PR #117, 232 characters) are the connect screen's default since 2026-10-27 (Noah: "make tiles
+not list the default behavior of the app"), in this draft as the default; the list is one tap away and
+a choice is kept. #117 passed Noah's iPad test that day (a tile's picture as each session ended, list and
+tiles back and forth, every tile of one Mac its one picture); a fresh install showing tiles is his to see.
+
+0.6.1's, for App Store Connect (1,544 characters): what changed since 0.6.0 (1276) that a person
+notices on the device, a paragraph a change, as the release notes say it. The waking click, macOS's own
+windows out of the bar and the other account's view come from Sill for Mac 0.6.1, which the last two
+paragraphs say. Not in it: the connections a firewall holds (#342), which change only Sill for Mac's
+waiting places and its log. The Duo's paragraph claims nothing about the emoji keyboard's search, which
+still closes as it opens in the laptop pose once the keyboard has been put away since Sill opened
+(docs/iphone-duo-plan.md, "The keyboard toggle"), and the waking click's sentence names the Desktop's
+black picture alone: a window on Sill's virtual display with the panels asleep was never tried (#228's
+step 2), so neither this text nor the support page says what a tap does there.
+
+```text
+iPhone Duo, half open: the on-screen keyboard no longer covers Sill’s keys. While it’s up, the row of keys, with a Keyboard key that puts it away, sits between the fold and the keyboard. A taller keyboard, such as emoji, leaves no room for the row, so a Keyboard button at the picture’s bottom left corner puts it away instead. Opened flat, the row moves up above a keyboard that would cover it.
+
+Fixed: lifting Apple Pencil no longer draws a line from the end of a stroke back to near its start in drawing apps on your Mac, such as Notes.
+
+While Sill shows your Mac, your iPhone or iPad no longer locks by itself until 10 minutes after you last used it. Then its own Auto-Lock setting applies.
+
+Away from home, when a connection fails because a VPN looks off, Sill now says it may be off on either end, on your iPhone or iPad or on your Mac, where it blamed your iPhone or iPad alone.
+
+While your Mac’s display sleeps, a tap on the Desktop’s black picture now only wakes it: the pointer moves there and nothing is clicked. And windows that belong to macOS itself, such as Stage Manager’s, no longer show as thumbnails in Sill’s bar. Both need Sill for Mac from this release.
+
+If another user has your Mac’s screen, your iPhone or iPad can show your own account’s desktop and windows instead, with a note that it isn’t the Mac’s screen. Turn on Show this account while another user is on the screen in Sill’s Settings › Devices on your Mac. Taps and keys reach your account once it’s back on the screen. It needs Sill for Mac from this release.
+```
+
+0.6.2's, for App Store Connect (980 characters): what changed since 0.6.1 that a person notices on
+the device, a paragraph a change, as the release notes say it. Full Screen and Picture in Picture were held
+for this version (their paragraphs waited here under "Held for the next version" until 0.6.2); the Desktop
+button's screens need Sill for Mac 0.6.2, which its paragraph says. Not in it: Sill for Mac updating itself
+(Update Now, Automatically update Sill, Use nightly builds), which is the Mac's alone, and the Mac's fixes.
+What Noah tried on a device, for these words: Picture in Picture on the iPad mini (2026-11-12, "PiP works
+really really well!"; the iPhone and the plan's P list item by item are untried), and Full Screen's first
+build, which failed and was built again as it is now (the final build's device test is not on record:
+docs/steps/2026-11-12-full-screen.md). The Full Screen paragraph promises nothing about the Desktop's shape
+upright, which keeps its own until the Virtual Desktop can match the device.
+
+```text
+Full Screen, in Settings, hides Sill’s controls so only your Mac’s picture shows. Swipe in from the left edge, or shake your iPhone or iPad, to bring them back.
+
+Picture in Picture, in Settings › This iPad (This iPhone): leave Sill while your Mac’s picture shows, and it keeps playing in a small window over your other apps, with its sound when Send Audio is on. Tap the window to come back to Sill. Nothing you do in other apps reaches your Mac.
+
+On a Mac with more than one screen, the Desktop button now steps through them, the main screen first, and says which one is up. It needs Sill for Mac from this release.
+
+Sill’s version is now at the bottom of the connect screen and at the end of Settings. Touch and hold it to copy it.
+
+A Mac you reach over a VPN stays reachable after the VPN was off on the Mac for a while: Sill keeps the Mac’s VPN addresses for 90 days.
+
+In Settings, Quality shows the quality’s name alone, so the row stays on one line on an iPhone on its side.
 ```
 
 ## 6. Export compliance (encryption)
@@ -429,73 +588,121 @@ both.
 | Sign-in required | Unchecked. There is no account. |
 | Contact | Noah Saffer, a phone number starting with + and the country code, and an email you read (`support@getsill.app` or your own; App Review only) |
 | Notes | The block below |
-| Attachment | The demo video (section 8) |
+| Attachment | The screen recording (section 8) |
 
 ### Notes (4,000 bytes at most)
 
 Plain ASCII on purpose, so every character is one byte.
 
 ```text
-WHAT SILL IS
-Sill is a remote display for the user's own Mac. The iPhone and iPad app shows any window, or the whole desktop, of a Mac running the free Sill for Mac, and sends touch, trackpad, keyboard and Apple Pencil input back to it. Every app runs and draws on the Mac. The iOS app shows the picture and the Mac app's menus, and sends input. Its Apps list shows only apps already installed on that Mac.
+PURPOSE AND AUDIENCE
+Sill is a general-purpose remote desktop for the user's own Mac: it mirrors the whole Mac (the Desktop button) or any window of any app the user picks. It sends touch, trackpad, keyboard and Apple Pencil input back, so a Mac app can be used from another room or away from home, with no cloud service. It is for people who own a Mac and an iPhone or iPad. Every app runs and draws on the Mac; the iOS app shows the picture and lists the menus of the Mac app in front so they can be chosen by touch. Its Apps list shows only apps already installed on that Mac.
 
-There is no account, no sign-in, no in-app purchase, no ads and no server. The app talks only to the user's own Mac, which it finds with Bonjour on the local network.
+ACCOUNTS AND PURCHASES
+None: no account, no sign-in, no in-app purchase, no ads. No demo account is needed.
+
+EXTERNAL SERVICES
+None. The app talks only to the user's own Mac, found with Bonjour on the local network, over TLS 1.3 after a one-time pairing. Optional Remote Access uses a VPN the user already runs (such as Tailscale) or a port the user forwards; Sill runs no server. No analytics, AI, payment or login service.
+
+REGIONS
+The app works the same in every region.
+
+REGULATED OR THIRD-PARTY MATERIAL
+Not applicable. Sill shows only the user's own Mac and its apps.
+
+NO VPN FUNCTIONALITY
+Sill creates, configures and operates no VPN and uses no Network Extension (no NEVPNManager, tunnel or proxy provider, no such entitlement). It uses only Network.framework (TCP with TLS 1.3). "VPN" appears only because a user may optionally reach their Mac through a VPN they already run themselves. It collects no user information through VPN or anything else, and shares nothing with third parties.
 
 WHAT YOU NEED
-- A Mac with Apple silicon and macOS 14 or later.
-- An iPhone or iPad on the same Wi-Fi network as the Mac.
-- Sill for Mac 0.4.0 or later, free: https://getsill.app/download (Developer ID, notarized).
+- A Mac with Apple silicon or Intel and macOS 14 or later.
+- An iPhone or iPad on the same Wi-Fi network.
+- Sill for Mac 0.6.0 or later, free: https://getsill.app/download (Developer ID, notarized).
 
 SET UP THE MAC (about 2 minutes)
-1. Download Sill for Mac from the link above, move Sill to Applications and open it (click Open if macOS asks). It lives in the menu bar, with no Dock icon, and opens its Settings on Permissions.
-2. Screen Recording (so Sill can show windows): click Allow..., turn on Sill in System Settings, then click Quit & Reopen when macOS offers it (or Relaunch Sill in Sill's Settings).
-3. Accessibility (so the device can click and type): click Allow... and turn on Sill in System Settings.
-4. If macOS asks whether Sill may find devices on your local network, click Allow.
-The Permissions pane then says "You're all set."
+1. Download Sill for Mac, move it to Applications and open it. It lives in the menu bar and opens its Settings on Permissions.
+2. Screen Recording: click Allow..., turn on Sill in System Settings, then click Quit & Reopen.
+3. Accessibility: click Allow... and turn on Sill.
+4. If macOS asks about the local network, click Allow. The pane then says "You're all set."
 
 CONNECT AND PAIR (once per device)
-5. Open Sill on the iPhone or iPad. Tap Allow when it asks for Local Network access.
-6. The Mac appears under "Connect to a Mac" within a few seconds, marked "Not paired". Tap it.
-7. The Mac opens a window with a QR code and a 12-digit code. Point the device's camera at the QR code (allow camera access; the camera only reads that code), or tap Enter Code Instead and type the digits. The Mac's desktop appears. Over a USB-C cable (the row says "Wired") the device pairs by itself while the Mac is unlocked.
+5. Open Sill on the iPhone or iPad and allow Local Network access.
+6. The Mac appears under "Connect to a Mac", marked "Not paired". Tap it.
+7. The Mac shows a QR code and a 12-digit code. Scan it with the device's camera, or tap Enter Code Instead and type it. The Mac's desktop appears. Over a USB-C cable the device pairs by itself while the Mac is unlocked.
 
 WHAT TO TRY
-- The first time the Mac's picture shows, a short tour points out the controls. Take the Tour in Settings shows it again.
-- Apps (magnifying glass): pick an open window, or search the list and open an app.
-- Tap to click. Drag to scroll. Touch and hold to right-click. Apple Pencil works as a mouse.
-- Three fingers: swipe up for Mission Control, left or right for Spaces, spread for Show Desktop.
-- Keyboard: type into the window. A hardware keyboard works too, with shortcuts.
-- Menus (in the bar; on iPad with iPadOS 26 or later also the menu bar at the top of the screen): the menus of the app on the Mac. Choose an item and the Mac does it.
-- Move the mouse on the Mac: its pointer shows on the device too.
-- Aa: touch and slide to change the text size.
-- Window thumbnails in the bar: tap to switch. Touch and hold for the window's close, minimize and full screen buttons. Keep holding and drag to reorder.
-- Desktop: the whole Mac screen.
-- Hold the device upright (portrait): a laptop layout with a trackpad and a row of keys.
-- Settings (gear, last in the bar): the Mac's Quality, Resolution and Frame Rate. Disconnect is at the bottom.
+- Apps (magnifying glass): pick a window, or search and open an app.
+- Tap to click, drag to scroll, touch and hold to right-click.
+- Keyboard, Menus, Aa (text size), window thumbnails, Desktop.
+- Hold the device upright for a laptop layout with a trackpad and keys.
+- Settings (gear): Quality, Resolution and Frame Rate; Disconnect at the bottom.
+
+NEW IN 0.6.2
+- Full Screen (in Settings) hides the controls so only the Mac's picture shows. A swipe in from the left edge, or a shake, brings them back.
+- Picture in Picture (Settings > This iPad, off by default): leaving the app floats the Mac's live picture in iOS's Picture in Picture window, with the Mac's sound if Send Audio is on. The audio background mode is declared for this alone; nothing plays in the background otherwise. To try: turn it on, stream a window, swipe home.
+- The Desktop button steps through the Mac's screens (needs Sill for Mac 0.6.2).
 
 IF THE MAC DOES NOT APPEAR
-Some networks (guest, office, hotel) keep devices from seeing each other. Then connect an iPad to the Mac with a USB-C cable, or turn on Direct Wireless Connection in the Sill menu on the Mac and tap Search Nearby on the device, which needs no shared network.
+Guest or office networks can keep devices apart: use a USB-C cable, or turn on Direct Wireless Connection in the Sill menu and tap Search Nearby.
+
+REMOTE ACCESS (optional)
+Turn on Remote Access... in the Sill menu while the device is connected; it can then reach the Mac from another network through the user's own VPN.
 
 VIDEO
-The attached video, filmed with a camera, shows a Mac and an iPad together: setup, pairing, streaming, touch and keyboard input, and the Settings panel.
-
-REMOTE ACCESS
-On the Mac, choose Remote Access... in the Sill menu and turn it on while the paired device is connected: the device then learns how to reach it from another network through the user's own VPN (such as Tailscale on both). To try it, move the device to cellular or a hotspot with the VPN on and tap the Mac. It starts at a lower quality for slower links. The attached video shows this too.
+The attached screen recording, on a physical device, shows pairing, streaming a window, input, menus and Settings.
 ```
 
-Local-only build: delete from `REMOTE ACCESS` to the end.
+Local-only build: delete the REMOTE ACCESS (optional) paragraph.
 
-The notes in App Store Connect grew answers to App Review's questions about
-0.5 (purpose and audience, accounts, external services, regions, no VPN
-functionality) and say the rest more briefly; a new version starts with
-them. For 0.5.1, add the same sentence, "It starts at a lower quality for
-slower links.", to the end of their REMOTE ACCESS paragraph (47 bytes; they
-stay under 4,000).
+The notes for 0.6.2 are 3,988 bytes with the block's last newline (3,987 without), all ASCII: 0.6.1's with
+NEW IN 0.6.1 replaced by NEW IN 0.6.2 (guideline 2.3.1(a)): Full Screen, Picture in Picture with what the
+audio background mode is for (below: the line held since 0.6.1, shortened by nothing), and the Desktop
+button's screens, which need Sill for Mac 0.6.2; the version label is left out for room. Nothing else
+changed, and Sill for Mac 0.6.0 or later is still enough for WHAT YOU NEED. App Store Connect copies
+0.6.1's notes into 0.6.2: replace them with this block.
+
+The notes for 0.6.1 were 3,998 bytes with the block's last newline (3,997 without), all ASCII: 0.6.0's with
+NEW IN 0.6.0 replaced by NEW IN 0.6.1 (guideline 2.3.1(a): what is new in this version, specifically),
+the Duo's keyboard, the Pencil, the device staying awake, the VPN message, the waking click on the
+Desktop's picture and the Mac's opt-in for another user's screen; nothing else changed, Sill for Mac
+0.6.0 or later still enough for WHAT YOU NEED (the last two items named 0.6.1).
+
+The notes for 0.6.0 were 3,993 bytes (local-only 3,819), all ASCII, as this file's measure counts them
+(the block's last newline included). App Store Connect copies 0.5.1's notes into a new version: replace
+them with this block. Against 0.5.1's they ask for Sill for Mac 0.6.0 (the clipboard, the sound and the
+locked Mac are its), say Apple silicon or Intel (the Mac download is universal from 0.6.0), and add NEW
+IN 0.6.0, with the sound's line (a beta feature, PR #94: "Beta" stays on the feature, never on the app,
+guideline 2.2) and Mute. To make room: PURPOSE AND AUDIENCE loses "It lets people use their Mac from
+their iPhone or iPad." and the repeat of "any Mac window, or the whole desktop"; REGIONS, NO VPN
+FUNCTIONALITY, REMOTE ACCESS and VIDEO are shorter; REMOTE ACCESS loses 0.5.1's "It starts at a lower
+quality for slower links."; WHAT TO TRY loses the three-finger line and "Apple Pencil works as a mouse."
+(PURPOSE AND AUDIENCE names the Pencil). The answers to App Review's questions about 0.5 (purpose and
+audience, accounts, external services, regions, no VPN functionality) stay.
+
+In 0.6.2's notes (held for it since 0.6.1): Picture in Picture (issue #291) puts the audio background mode in the
+binary (`UIBackgroundModes` `audio`, Xcode's "Audio, AirPlay, and Picture in Picture"), which App Review
+sees; guideline 2.5.4 allows background services only for their intended purposes, and Apple's own
+pages make Picture in Picture one of this mode's (Configuring background execution modes; the
+AVPictureInPictureController reference requires it). One developer reported a 2.5.4 rejection for an app
+that declared the mode for AirPlay and Picture in Picture (Apple Developer Forums 671406, unanswered), so
+0.6.2's notes say what the mode is for, in their NEW IN list (330 bytes, ASCII):
+
+```text
+- Picture in Picture (Settings > This iPad, off by default): leaving the app floats the Mac's live picture in iOS's Picture in Picture window, with the Mac's sound if Send Audio is on. The audio background mode is declared for this alone; nothing plays in the background otherwise. To try: turn it on, stream a window, swipe home.
+```
+
+Nothing else about it changes App Store Connect: no new privacy manifest entry (it uses no
+required-reason API beyond UserDefaults and `systemUptime`, declared already), nothing new collected
+(App Privacy, section 4), no new data sent (site/privacy.html lists what goes between the devices and
+the Mac; Picture in Picture sends nothing new, it keeps the same connection running), no entitlement
+(the playback variant needs none; the video-call one, not used, is for calls).
 
 ## 8. Demo video
 
-App Review asks for "a video, not a screen recording" when an app needs
-hardware they may not have. Sill needs a Mac, so film the Mac and the device
-together with a camera:
+For 0.5, App Review asked for a screen recording captured on a physical
+device running the latest OS, starting at the app's launch: that is the
+attachment (pairing, streaming a window, input, menus, Settings). If App Review
+asks to see the Mac as well, film the Mac and the device together with a
+camera:
 
 - A phone on a tripod, landscape, 1080p. The Mac's screen and the device
   together in frame and readable. Close enough to read the Mac's menu bar.
@@ -542,7 +749,19 @@ update. Screenshots can only change with a new version once one is approved.
 
 ### Which screens
 
-Five per set, the app in use first (2.3.3).
+Six per set in the listing with 0.5.1, the app in use first (2.3.3), each
+with its caption drawn in:
+
+| # | iPhone | iPad |
+|---|---|---|
+| 1 | Your Mac, in your hand. | Your Mac, on your iPad. |
+| 2 | Launch any Mac app. | Laptop mode. |
+| 3 | Every window, one tap away. | Sharp and smooth. |
+| 4 | Laptop mode. | Pair once. Private always. |
+| 5 | Sharp and smooth. | Launch any Mac app. |
+| 6 | Pair once. Private always. | Every window, one tap away. |
+
+The first plan, five per set, before the captions:
 
 | # | iPhone 6.9" | iPad 13" |
 |---|---|---|
@@ -682,10 +901,84 @@ Safe:
   rule that Remote Access is turned on while the paired device is connected
   (a device learns the Mac's addresses only from a session with Remote Access
   on); the rest unchanged.
-- For 0.5.1 (4) with Sill for Mac 0.5.1, PR #39's away from home and PR #46,
-  the same script: description 2,603 (local-only 2,382) of 4,000 characters;
-  review notes 3,995 bytes (local-only 3,592) of 4,000, all ASCII; What's
-  New 523 and 128 characters; the rest unchanged.
+- For 0.5.1 (4) with Sill for Mac 0.5.1, PR #39's away from home, PR #46 and
+  the iPhone Duo text, the same script: description 2,792 (local-only 2,571)
+  of 4,000 characters; review notes 3,995 bytes (local-only 3,592) of 4,000,
+  all ASCII; What's New 753 and 358 characters; the rest unchanged.
+- After the launch review (2026-10-11), with the open-source bullet in the
+  description and App Store Connect's notes in section 7, the same way:
+  description 2,872 (local-only 2,651) of 4,000 characters; review notes
+  3,952 bytes (local-only 3,709) of 4,000, all ASCII; the rest unchanged.
+- With a hardware keyboard and trackpad (#67, #68; the bullet that starts
+  "Type with the on-screen keyboard" and the next version's What's New), the
+  same way: description 2,899 (local-only 2,678) of 4,000 characters; the next
+  What's New 138 characters; the rest unchanged. With the words that wait for
+  a device (Esc, and scrolling with a trackpad or a mouse): 2,963 (local-only
+  2,742) and 247.
+- With those words in (2026-10-15, after Noah's Universal Control test), the
+  description block as it stands here, Larger Picture's sentence included:
+  3,044 characters; its keyboard paragraph of the next What's New 247.
+- With the sound (PR #94, a beta feature, 2026-10-20), the blocks as the next version would have
+  them: the description with its sound bullet and without "Sill doesn’t play sound from your Mac."
+  3,174 characters (3,044 now, and 3,003 without that line while the bullet waits, each without
+  the block's last newline); the next What's New's sound paragraph 303 characters (the draft
+  1,101); the review notes with their WHAT TO TRY line and without "It lets people use their Mac
+  from their iPhone or iPad." 3,995 bytes with the block's last newline, 3,994 without (local-only
+  3,752), of 4,000, all ASCII. "Beta" is on the feature, never on the app (guideline 2.2).
+- With Reverse Scrolling (PR #159, 2026-10-20), a paragraph of 219 characters
+  in the next What's New: the draft 1,017 characters; the rest unchanged. With
+  the sound's paragraph too (#159 merged into PR #94's branch, 2026-10-26),
+  the draft 1,322 characters.
+- With other languages and dictation (PR #147, merged with main after #159,
+  2026-10-26), its paragraph of 247 characters in the next What's New: the
+  draft 1,266 characters; the rest unchanged. With the sound's paragraph too
+  (main at 74d099c, #94, merged into PR #147's branch, 2026-10-27), the
+  draft 1,571 characters, the languages' paragraph before the sound's.
+- With tiles the connect screen's default (2026-10-27, after PR #117): the
+  description's Get started bullet says "Your Mac shows up." (no longer "in
+  the list"), 3,032 characters (3,044 before); the next What's New gains the
+  tiles' paragraph, 232 characters, before the sound's: the draft 1,805
+  characters; the rest unchanged.
+- With the sound's two switches in the device's Settings panel (Noah, 2026-10-27: Send Audio set
+  from a device for every device, Mute for each device, no Sound button), the sound's bullet 207
+  characters ("on unless you turn off", since #236) and the description with it 3,211 (without the line "Sill doesn’t play sound from
+  your Mac."); the next What's New's sound paragraph 363, the draft 1,631; the review notes
+  unchanged (their WHAT TO TRY line names the Sill menu, which still turns it on).
+- With Send Audio on by default on the Mac (2026-10-27, PR #236) the What's New's sound paragraph
+  says it turns it off and on; the counts above were each taken on its own branch and are read again
+  at the next release (docs/release-checklist.md).
+- With Aa's Off and Aa dimmed over the Desktop (PR #181, issue #179; Noah, 2026-10-29), a paragraph
+  of 371 characters at the end of the next What's New (its review, 2026-10-29: the instant return
+  needs Sill for Mac from this release, an earlier one only stops the resizing): the draft 2,258
+  characters, without the block's last newline, with main at 150479b5 merged in; the rest unchanged.
+- With the thumbnail hold (PR #248, issue #113; Noah, 2026-10-29: 0.5 s unless changed, 0.2 to 2 s in
+  Settings), a paragraph of 225 characters in the next What's New, after Reverse Scrolling's: the
+  draft 2,112 characters (1,885 before); the rest unchanged.
+- With paste right away (2026-10-29, PR #242: Paste in Sill also presses ⌘V on the Mac, unless Paste
+  on ‹Mac› Right Away is off), the description's clipboard bullet for the next version says the text
+  goes where the Mac's cursor is, 231 characters (222 before); the next What's New gains the
+  clipboard's paragraph, 289 characters, before the sound's (the clipboard had none, though it ships
+  with that version): the draft 2,176 characters (1,885 on main at 35a9c47); the rest unchanged.
+- With the tour once more (branch `tour-0-6`, tour version 2; Noah, 2026-10-31), measured by a script
+  on the blocks, each without its last newline: the pinch's paragraph (226 characters) moved from
+  0.5.1's What's New, which App Store Connect showed for 0.5.1 without it (981 characters on main at
+  e4d30349, 753 now, as it was measured for 0.5.1), into the next version's draft, after Reverse
+  Scrolling's; the tour's paragraph (158) at the draft's end; the draft 3,164 characters of 4,000
+  (2,776 on main at e4d30349). The description's clipboard bullet for the next version lost "Copies a
+  password manager marks as concealed stay on your Mac." (untrue since 2026-10-29, when they began
+  to go like any other copy): 168 characters (231). The description block itself, 3,032, and the
+  review notes unchanged. Its "The first time, a short tour shows you the controls." stays true.
+- For 0.6.0 (1276), as entered in App Store Connect on 2026-11-02 and as this file now holds the
+  blocks, measured by a script on each block without its last newline: description 3,350 (local-only
+  3,129) of 4,000 characters (the 0.5.1-era block before it, 3,032, was 3,014 once D1 took "Apple
+  silicon and " out of its Mac sentence, 18 characters; then the clipboard's and the sound's bullets
+  in and the "no sound" line out); What's New 3,395 of 4,000 characters; review notes 3,993 bytes
+  with the block's last newline (local-only 3,819), 3,992 without, of 4,000, all ASCII (D6's block
+  with NEW IN 0.6.0, after D1's "Apple silicon or Intel"); promotional text, keywords and subtitle
+  unchanged (164, 95, 27).
+- For 0.6.1, measured by a script on each block without its last newline: What's New 1,544 of 4,000
+  characters; review notes 3,997 bytes (3,998 with the block's last newline) of 4,000, all ASCII;
+  the description, promotional text, keywords and subtitle unchanged from 0.6.0 (3,350, 164, 95, 27).
 - The encryption key, now in `iOSClient/Info.plist`: Release builds of this
   branch for the simulator and for a device each have
   `"ITSAppUsesNonExemptEncryption" => false` in the built Sill.app's
@@ -713,7 +1006,7 @@ Safe:
   connect screen, the bars (Apps, Keyboard, Desktop, Settings), the panel, the
   Mac's Permissions pane and menu, and on remote-access "Add a Mac…",
   "Remote Access…", "Pair iPhone or iPad…" and "Enter Code Instead".
-- No em-dashes in this file; no email address in it.
+- No em-dashes in this file; its only email address is support@getsill.app.
 - Pairing at home (PR #37, 2026-09-27): the description, the review notes,
   the export compliance, the privacy answers, the demo video and the
   screenshot steps describe it, since every connection at home is TLS with

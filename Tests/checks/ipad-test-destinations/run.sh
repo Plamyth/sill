@@ -1,7 +1,7 @@
 #!/bin/bash
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
-output_dir="${1:?Pass an isolated temporary build directory}"
+output_dir="${1:-$PWD/.build/checks/ipad-test-destinations}"
 mkdir -p "$output_dir"
 check_target="$(uname -m)-apple-macosx14.0"
 swiftc -target "$check_target" -emit-module -emit-library -module-name StreamProtocol Sources/StreamProtocol/TestDestinations.swift \

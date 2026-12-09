@@ -11,7 +11,7 @@ func check(_ ok: Bool, _ what: @autoclosure () -> String, line: Int = #line) {
 
 typealias S = MacMenuState
 typealias Row = MacMenuState.Row
-let changed = "The menus changed. Open the menu again."
+let changed = "메뉴가 변경되었습니다. 메뉴를 다시 여세요."
 
 func top(_ v: Int?, _ titles: [String], app: String? = "Code", stale: Bool? = nil, note: String? = nil,
          answering: Int? = nil, disabled: Set<Int> = []) -> MacMenu {
@@ -54,8 +54,8 @@ func t(_ id: String) -> String { "Menu \(id)" }
 do {
     var s = S()
     check(!s.hasMenus && s.version == nil && s.menus.isEmpty, "a new state has nothing")
-    check(s.fetch("2", title: t("2"), version: nil, key: 1, token: 1, now: 0) == .settled(.message("Not connected.")), "a fetch before any top level is settled at once")
-    check(s.fetch("2", title: t("2"), version: 3, key: 2, token: 2, now: 0) == .settled(.message("Not connected.")), "…whatever its version")
+    check(s.fetch("2", title: t("2"), version: nil, key: 1, token: 1, now: 0) == .settled(.message("연결되지 않았습니다.")), "a fetch before any top level is settled at once")
+    check(s.fetch("2", title: t("2"), version: 3, key: 2, token: 2, now: 0) == .settled(.message("연결되지 않았습니다.")), "…whatever its version")
     check(s.waitingKeys.isEmpty && s.oldestWait == nil, "nothing waits before a top level")
     check(s.press(Row(kind: .item, id: "2.5", title: "Save", version: 3), token: 3) == nil, "no choice before a top level")
     let r = s.receive(answer(3, token: 1, fileItems), now: 0)
@@ -192,10 +192,10 @@ do {
     _ = s.fetch("3", title: t("3"), version: 3, key: 3, token: 2, now: 12)
     check(s.expire(now: 13.99, timeout: 4, mac: "Mac mini").isEmpty, "not before 4 s")
     let e = s.expire(now: 14, timeout: 4, mac: "Mac mini")
-    check(keys(e) == [1, 2] && e.allSatisfy { $0.content == .message("Mac mini didn’t answer. Open the menu again.") }, "at 4 s exactly, the fetch and the one that joined it")
+    check(keys(e) == [1, 2] && e.allSatisfy { $0.content == .message("Mac mini의 응답이 없습니다. 메뉴를 다시 여세요.") }, "at 4 s exactly, the fetch and the one that joined it")
     check(s.waitingKeys == [3] && s.oldestWait == 12, "the later fetch still waits")
     check(s.expire(now: 19.99, timeout: 8, mac: "").isEmpty, "a longer timeout (a slow link)")
-    check(s.expire(now: 20, timeout: 8, mac: "") == [S.Done(key: 3, content: .message("The Mac didn’t answer. Open the menu again."))], "no name: The Mac")
+    check(s.expire(now: 20, timeout: 8, mac: "") == [S.Done(key: 3, content: .message("Mac의 응답이 없습니다. 메뉴를 다시 여세요."))], "no name: The Mac")
     check(s.receive(answer(3, token: 1, fileItems), now: 21).done.isEmpty, "an answer after its timeout is dropped")
     check(s.expire(now: 100, timeout: 4, mac: "x").isEmpty, "nothing twice")
 }
@@ -213,9 +213,9 @@ do {
     let choice = s.press(Row(kind: .item, id: "2.5", title: "Save", version: 3), token: 2)
     check(choice == .refused(S.Refusal(title: "Save", id: "2.5", note: "Code isn’t responding.", byMac: false)), "a choice while stale is refused here")
     _ = s.receive(top(3, code, stale: true), now: 1)
-    check(s.note == "Code isn’t responding.", "a stale top level without a note gets one of its own")
+    check(s.note == "Code의 응답이 없습니다.", "a stale top level without a note gets one of its own")
     _ = s.receive(top(3, code, app: nil, stale: true), now: 1)
-    check(s.note == "The app isn’t responding.", "…without the app's name")
+    check(s.note == "앱의 응답이 없습니다.", "…without the app's name")
     _ = s.receive(top(3, code), now: 2)
     check(!s.stale && s.note == nil, "answering again: not stale")
     check(s.fetch("2", title: t("2"), version: 3, key: 3, token: 3, now: 2) == .send(FetchMenu(version: 3, id: "2", title: t("2"), token: 3)), "and asked again")
@@ -234,7 +234,7 @@ do {
     check(s.press(save, token: 20) == .send(PressMenuItem(version: 3, id: "2.5", title: "Save", token: 20)), "a choice carries its version, id, title and token")
     check(s.press(Row(kind: .item, id: "2.7", title: "Revert File", enabled: false, version: 3), token: 21) == nil, "a disabled row: nothing")
     check(s.press(Row(kind: .submenu, id: "2.3", title: "Open Recent", version: 3), token: 22) == nil, "a submenu: nothing")
-    check(s.press(Row.note("No items"), token: 23) == nil, "a note: nothing")
+    check(s.press(Row.note("항목 없음"), token: 23) == nil, "a note: nothing")
     check(s.press(Row(kind: .item, id: nil, title: "Untitled", version: 3), token: 24) == nil, "no id: nothing")
     check(s.press(Row(kind: .item, id: "2.5", title: "Save", version: nil), token: 25) == nil, "no version: nothing")
     check(s.press(Row(kind: .item, id: "2.5", title: "Save", version: 2), token: 26) == .send(PressMenuItem(version: 2, id: "2.5", title: "Save", token: 26)),
@@ -242,7 +242,7 @@ do {
     check(s.receive(pressed(3, token: 20, true), now: 1).refusal == nil, "pressed: nothing to tell")
     let refused = s.receive(pressed(4, token: 26, false, note: changed), now: 1)
     check(refused.refusal == S.Refusal(title: "Save", id: "2.5", note: changed, byMac: true) && refused.done.isEmpty && !refused.topChanged, "a refusal")
-    check(refused.refusal?.announcement == "Couldn’t choose Save. The menus changed. Open the menu again.", "the announcement's words")
+    check(refused.refusal?.announcement == "Save 항목을 선택하지 못했습니다. 메뉴가 변경되었습니다. 메뉴를 다시 여세요.", "the announcement's words")
     check(s.receive(pressed(4, token: 26, false, note: changed), now: 1).refusal == nil, "one refusal per choice")
     _ = s.press(save, token: 27)
     check(s.receive(pressed(3, token: 27, false), now: 2).refusal?.note == changed, "a refusal without a note: the menus changed")
@@ -265,12 +265,12 @@ do {
     _ = s.fetch("4", title: t("4"), version: 3, key: 3, token: 2, now: 0)
     _ = s.press(Row(kind: .item, id: "2.5", title: "Save", version: 3), token: 3)
     let d = s.reset()
-    check(keys(d).sorted() == [1, 2, 3] && d.allSatisfy { $0.content == .message("Not connected.") }, "reset settles every waiting completion: Not connected.")
+    check(keys(d).sorted() == [1, 2, 3] && d.allSatisfy { $0.content == .message("연결되지 않았습니다.") }, "reset settles every waiting completion: Not connected.")
     check(s == S(), "reset empties everything")
     check(s.reset().isEmpty, "a second reset settles nothing")
     check(s.receive(answer(3, token: 1, fileItems), now: 1).done.isEmpty, "an answer after the reset is dropped")
     check(s.receive(pressed(3, token: 3, false), now: 1).refusal == nil, "and so is a refusal")
-    check(s.fetch("2", title: t("2"), version: 3, key: 4, token: 4, now: 1) == .settled(.message("Not connected.")), "after a reset: rule 1 again")
+    check(s.fetch("2", title: t("2"), version: 3, key: 4, token: 4, now: 1) == .settled(.message("연결되지 않았습니다.")), "after a reset: rule 1 again")
 
     var m = S()
     _ = m.receive(top(3, code), now: 0)
@@ -295,12 +295,12 @@ do {
     check(secs([sep, a, sep, sep, b, sep]) == [["A"], ["B"]], "leading, doubled and trailing separators dropped")
     check(secs([a, b, sep, c]) == [["A", "B"], ["C"]], "a separator splits")
     check(secs([a, sep, item("1.2", nil), item("1.3", " \n\u{202E}"), sep, b]) == [["A"], ["B"]], "items without a title dropped, and their separators collapse")
-    check(secs([]) == [["No items"]], "no items: No items")
-    check(secs([sep, sep]) == [["No items"]], "only separators: No items")
+    check(secs([]) == [["항목 없음"]], "no items: No items")
+    check(secs([sep, sep]) == [["항목 없음"]], "only separators: No items")
     check(secs([], note: changed) == [[changed]], "a refusal: the note alone")
-    check(secs([], more: 5) == [["5 more on the Mac"]], "nothing read but more on the Mac: that row alone")
-    check(secs([a, b], more: 100) == [["A", "B"], ["100 more on the Mac"]], "more: a last row")
-    check(secs([a], note: "Blender isn’t responding.", more: 3) == [["Blender isn’t responding."], ["A"], ["3 more on the Mac"]], "the note first, then the items, then more")
+    check(secs([], more: 5) == [["Mac에서 5개 더 보기"]], "nothing read but more on the Mac: that row alone")
+    check(secs([a, b], more: 100) == [["A", "B"], ["Mac에서 100개 더 보기"]], "more: a last row")
+    check(secs([a], note: "Blender isn’t responding.", more: 3) == [["Blender isn’t responding."], ["A"], ["Mac에서 3개 더 보기"]], "the note first, then the items, then more")
     let all = S.sections([a, item("1.1", "Sub", key: "⌘K", submenu: true), item("1.2", "Off", enabled: false),
                           item("1.3", "No id").with(id: nil), item("1.4", "Keyed", key: "  ⇧⌘S \n")],
                          stale: false, note: nil, more: 0, version: v)
@@ -328,10 +328,10 @@ do {
     let window = (0..<500).map { item("9.\($0)", "Window \($0)") }
     let r = s.receive(answer(3, token: 1, menu: "9", window, more: 100), now: 0.2)
     guard case .sections(let sections, let more)? = r.done.first?.content else { check(false, "the long menu's content"); exit(1) }
-    check(more == 100 && sections.count == 2 && sections[0].count == 500 && sections[1] == [Row.note("100 more on the Mac")], "500 rows and 100 more on the Mac")
+    check(more == 100 && sections.count == 2 && sections[0].count == 500 && sections[1] == [Row.note("Mac에서 100개 더 보기")], "500 rows and 100 more on the Mac")
     _ = s.fetch("9", title: t("9"), version: 3, key: 2, token: 2, now: 1)
     let neg = s.receive(answer(3, token: 2, menu: "9", [], more: -4), now: 1)
-    check(neg.done.first?.content == .sections([[Row.note("No items")]], more: 0), "a negative more counts as none")
+    check(neg.done.first?.content == .sections([[Row.note("항목 없음")]], more: 0), "a negative more counts as none")
 }
 
 // MARK: A random model of sessions

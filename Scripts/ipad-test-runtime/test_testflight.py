@@ -152,12 +152,12 @@ class CandidateTests(unittest.TestCase):
                     'bundle': self.info['CFBundleIdentifier'], 'build': self.info['CFBundleVersion'],
                     'version': self.info['CFBundleShortVersionString'], 'commit': COMMIT, 'tree': TREE})
 
-    def make_preservation(self):
+    def make_preservation(self, extra_files=53):
         original = self.root / 'private-before'
         restored = self.root / 'restored/private-before'
         data = {'Library/Application Support/CanvasScene.json': b'original scene',
                 'Library/Preferences/' + adapter.USER_BUNDLE + '.plist': b'original preferences'}
-        data.update({f'Documents/file{i}': str(i).encode() for i in range(53)})
+        data.update({f'Documents/file{i}': str(i).encode() for i in range(extra_files)})
         for name, raw in data.items():
             self.put(original / name, raw)
             self.put(restored / name, raw)
@@ -168,13 +168,29 @@ class CandidateTests(unittest.TestCase):
         self.config.update(preservedRoot=str(original), restoredRoot=str(restored))
         files = tf.preserved_files(original)
         self.record('preservationManifest', {'archive': str(archive), 'archiveSHA256': tf.file_hash(archive),
-                    'files': files, 'fileCount': 55, 'bytes': sum(v['bytes'] for v in files.values()),
+                    'files': files, 'fileCount': len(files), 'bytes': sum(v['bytes'] for v in files.values()),
                     'independentRestoreMatches': True, 'keychainExported': False, 'appRemoved': False})
         scene, prefs = list(data.values())[:2]
         self.record('originalScene', scene)
         self.record('originalPreferences', prefs)
         self.record('preservationBefore', {'bundle': adapter.USER_BUNDLE, 'installedBuild': '77', 'installedVersion': '0.5.1',
                     'deletionPerformed': False, 'sceneSHA256': adapter.sha(scene), 'preferencesSHA256': adapter.sha(prefs)})
+
+    def set_builds(self, installed, candidate):
+        path = self.baseline / 'Info.plist'
+        self.put(path, plistlib.dumps({**plistlib.loads(path.read_bytes()), 'CFBundleVersion': installed}))
+        self.record('installedMetadata', {'result': {'apps': [
+            {'bundleIdentifier': adapter.USER_BUNDLE, 'bundleVersion': installed, 'version': '0.5.1'}]}})
+        self.edit('preservationBefore', installedBuild=installed)
+        self.info['CFBundleVersion'] = candidate
+        self.app_files['Info.plist'] = plistlib.dumps(self.info)
+        self.put(self.archive / 'Products/Applications/Sill.app/Info.plist', plistlib.dumps(self.info))
+        self.edit('buildReceipt', build=int(candidate.split('.')[0]))
+        path = Path(self.config['distributionSummary']['path'])
+        summary = plistlib.loads(path.read_bytes())
+        summary['Sill.ipa'][0]['buildNumber'] = candidate
+        self.record('distributionSummary', plistlib.dumps(summary), path)
+        self.write_ipa()
 
     def native_boundary(self, args, **kwargs):
         args = list(map(str, args))
@@ -235,6 +251,89 @@ class CandidateTests(unittest.TestCase):
         self.assertTrue(receipt['export']['internalOnly'])
         self.assertEqual({Path(args[0]).name for args in self.calls},
                          {'git', 'codesign', 'security', 'openssl', 'codex-source-guard', 'nm', 'otool', 'bash'})
+
+    def test_current90_to91_uses_only_matching_local_baseline(self):
+        self.set_builds('90', '91')
+        receipt = self.check()
+        self.assertTrue(receipt['candidatePreflightPassed'])
+        self.assertEqual(receipt['build'], '91')
+        self.assertEqual(receipt['preservation']['installedBuild'], '90')
+        self.assertEqual(receipt['preservation']['scope'], 'existing-local-build90-backup-only')
+        self.assertFalse(receipt['preservation']['newDevicePreservationVerified'])
+        self.assertEqual(receipt['deviceCalls'], 0)
+
+    def test_candidate_must_exceed_its_verified_baseline(self):
+        for installed, candidate in [('77', '77'), ('77', '76'), ('90', '90'), ('90', '89'),
+                                     ('90', '90.0'), ('90', '90.0.0')]:
+            self.set_builds(installed, candidate)
+            with self.subTest(installed=installed, candidate=candidate), self.assertRaisesRegex(
+                    adapter.Held, 'candidate_build_not_newer_than_installed'):
+                self.check()
+
+    def test_installed_artifact_metadata_and_preservation_builds_must_match(self):
+        for field in ('artifact', 'metadata', 'preservation'):
+            self.set_builds('90', '91')
+            if field == 'artifact':
+                path = self.baseline / 'Info.plist'
+                self.put(path, plistlib.dumps({**plistlib.loads(path.read_bytes()), 'CFBundleVersion': '77'}))
+            elif field == 'metadata':
+                self.record('installedMetadata', {'result': {'apps': [
+                    {'bundleIdentifier': adapter.USER_BUNDLE, 'bundleVersion': '77', 'version': '0.5.1'}]}})
+            else:
+                self.edit('preservationBefore', installedBuild='77')
+            with self.subTest(field=field), self.assertRaisesRegex(adapter.Held, 'installed_.*mismatch'):
+                self.check()
+
+    def test_old_preservation_record_is_not_a_current_build90_baseline(self):
+        self.set_builds('90', '91')
+        self.edit('preservationBefore', installedBuild='77')
+        with self.assertRaisesRegex(adapter.Held, 'installed_metadata_version_mismatch'):
+            self.check()
+
+    def test_current_baseline_marketing_versions_must_match(self):
+        for field in ('artifact', 'metadata', 'preservation'):
+            self.set_builds('90', '91')
+            path = self.baseline / 'Info.plist'
+            self.put(path, plistlib.dumps({**self.info, 'CFBundleVersion': '90'}))
+            if field == 'artifact':
+                self.put(path, plistlib.dumps({**self.info, 'CFBundleVersion': '90',
+                                              'CFBundleShortVersionString': '0.6.2'}))
+            elif field == 'metadata':
+                self.record('installedMetadata', {'result': {'apps': [
+                    {'bundleIdentifier': adapter.USER_BUNDLE, 'bundleVersion': '90', 'version': '0.6.2'}]}})
+            else:
+                self.edit('preservationBefore', installedVersion='0.6.2')
+            with self.subTest(field=field), self.assertRaisesRegex(adapter.Held, 'metadata_version_mismatch'):
+                self.check()
+            self.edit('preservationBefore', installedVersion='0.5.1')
+
+    def test_dynamic_file_count_still_rechecks_tar_restore_and_bytes(self):
+        self.make_preservation(extra_files=58)
+        self.set_builds('90', '91')
+        receipt = self.check()
+        self.assertEqual(receipt['preservation']['files'], 60)
+        self.assertTrue(receipt['preservation']['independentRestoreRechecked'])
+        path = Path(self.config['restoredRoot']) / 'Documents/file57'
+        path.write_bytes(b'changed')
+        with self.assertRaisesRegex(adapter.Held, 'preservation_or_restore_changed'):
+            self.check()
+
+    def test_manifest_count_tampering_is_rejected(self):
+        for count in [54, 56, 55.0, '55', True, None]:
+            self.edit('preservationManifest', fileCount=count)
+            with self.subTest(count=count), self.assertRaisesRegex(adapter.Held, 'preservation_baseline_required'):
+                self.check()
+
+    def test_manifest_list_and_byte_tampering_is_rejected(self):
+        path = Path(self.config['preservationManifest']['path'])
+        original = json.loads(path.read_bytes())
+        self.edit('preservationManifest', bytes=original['bytes'] + 1)
+        with self.assertRaisesRegex(adapter.Held, 'preservation_or_restore_changed'):
+            self.check()
+        files = {k: v for k, v in original['files'].items() if k != 'Documents/file0'}
+        self.record('preservationManifest', {**original, 'files': files, 'fileCount': len(files)})
+        with self.assertRaisesRegex(adapter.Held, 'preservation_or_restore_changed'):
+            self.check()
 
     def test_profile_allowlist_does_not_expand_actual_app_groups(self):
         self.assertTrue(self.check()['candidatePreflightPassed'])

@@ -23,6 +23,7 @@ def block(source, marker):
 paths = [root / 'iOSClient' / name for name in ['StreamScreen.swift', 'InputOverlay.swift',
     'HEVCDisplayView.swift', 'PortraitStreamScreen.swift', 'DuoPosture.swift', 'DuoPostureReader.swift',
     'PhonePortraitLayout.swift']]
+paths += [root / 'iOSClient/StreamZoom.swift']
 paths += [here / name for name in ['main.swift', 'run.py', 'remote.py']]
 original = {str(path.relative_to(root)): sha(path.read_bytes()) for path in paths}
 screen, overlay, display, portrait = [path.read_text() for path in paths[:4]]
@@ -40,15 +41,33 @@ fixture = fixture.replace('// PRODUCTION_PORTRAIT', paths[4].read_text() + '\n' 
 layout = screen[screen.index('        GeometryReader { geo in'):screen.index('            let layout: TourLayout')]
 fixture = fixture.replace('// PRODUCTION_LAYOUT', '\n'.join(line.strip() for line in layout.splitlines()
     if line.strip().startswith(('let layoutSize = ', 'let duo = '))))
-assert '.onChange(of: duo.isPortrait' in screen
+assert '.onChange(of: DuoLayout.of(geo.size).isPortrait' in screen
 fixture = fixture.replace('/*PRODUCTION_SAFE_AREA*/', region[0])
+fixture = 'let chromeHidden = false\n' + fixture
 fixture = fixture.replace('// PRODUCTION_VIDEO_RECT', block(display, 'static func videoRect('))
 fixture = fixture.replace('// PRODUCTION_NORMALIZED', block(overlay, 'private func normalized('))
+fixture = fixture.replace('// PRODUCTION_ZOOM', (root / 'iOSClient/StreamZoom.swift').read_text())
 assert 'HEVCDisplayView.videoRect(in: bounds, videoSize: videoSize)' in overlay
 for source in [screen, portrait]:
-    assert 'StreamView(client: client)' in source and 'InputOverlay(videoSize: client.videoSize,' in source
+    assert 'ZoomedStreamView(client: client, zoom: zoom)' in source and 'InputOverlay(videoSize: client.videoSize,' in source
     assert '.onGeometryChange(for: CGSize.self, of: { $0.size }, action:' in source
 assert 'width: Double(panelSize.width)' in screen and 'height: Double(panelSize.height)' in screen
+if '--local' in sys.argv[2:]:
+    generated = out / 'main.swift'
+    generated.write_text(fixture)
+    commands = [['xcrun', 'swiftc', '-module-cache-path', str(out / 'cache'), str(generated), '-o', str(out / 'check')], [str(out / 'check')]]
+    results = []
+    for command in commands:
+        child = subprocess.run(command, capture_output=True, text=True)
+        results.append({'command': command, 'exitCode': child.returncode, 'output': child.stdout + child.stderr})
+        if child.returncode: break
+    unchanged = all(sha((root / path).read_bytes()) == digest for path, digest in original.items())
+    record = {'scope': 'Local extracted geometry and input mapping model, not UIKit or physical acceptance',
+        'sourceSHA256': original, 'fixtureSHA256': sha(fixture.encode()), 'sourceUnchanged': unchanged,
+        'region': region[0], 'results': results, 'exitCode': results[-1]['exitCode'] if unchanged else 2}
+    (out / 'result.json').write_text(json.dumps(record, indent=2) + '\n')
+    print(results[-1]['output'][-5000:])
+    sys.exit(record['exitCode'])
 payload = json.dumps({'source': base64.b64encode(fixture.encode()).decode(), 'sha256': sha(fixture.encode())}).encode()
 command = ['/Users/ambrion/.local/bin/mini', 'heavy', '--cwd', '/private/tmp', '--', 'python3', '-B', '-c', (here / 'remote.py').read_text()]
 child = subprocess.Popen(command, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT)

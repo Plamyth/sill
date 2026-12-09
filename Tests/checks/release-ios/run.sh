@@ -7,10 +7,11 @@ python3 - <<'PY'
 import copy
 import plistlib
 
-# 앱 내부 상태와 사용자가 Files에서 선택한 문서 폴더의 실제 용도만 허용한다.
+# 앱 상태·사용자가 선택한 문서와 외장 키보드의 텍스트 편집에 쓰는 범주만 허용한다.
 expected = {
     "NSPrivacyAccessedAPICategoryUserDefaults": {"CA92.1"},
     "NSPrivacyAccessedAPICategorySystemBootTime": {"35F9.1"},
+    "NSPrivacyAccessedAPICategoryActiveKeyboards": {"54BD.1"},
     "NSPrivacyAccessedAPICategoryFileTimestamp": {"C617.1", "3B52.1"},
 }
 

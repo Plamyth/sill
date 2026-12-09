@@ -16,6 +16,7 @@ struct MenuEntry: Equatable {
         /// the item shows.
         case setVirtualDisplay(Bool)
         case setDirectWireless(Bool)
+        case setSendAudio(Bool)
         case setMaxFPS(Int), setBitrate(Int), setCaptureScale(CGFloat)
         case toggleLaunchAtLogin
         case showLog, showSettings, quit, returnLocalAudio
@@ -57,12 +58,27 @@ struct LoginState: Equatable {
 /// The status menu, top to bottom. Titles are title case, subtitles sentence case. The controls
 /// mirror the Settings window and only ever set the app's settings.
 enum MenuBuilder {
+    /// Update Now as the menu's update item needs it (AppUpdater.menu). `.none`: not in this build, and
+    /// the item is what it was before Update Now.
+    struct UpdateMenuState: Equatable {
+        var phase: UpdateInstallPolicy.Phase = .idle
+        var available = false
+        var refusal: UpdateInstallPolicy.Refusal?
+        /// This Sill is a nightly: its build, for the item's "You have nightly 0.6.2 (1597)".
+        var runningBuild: Int?
+
+        static let none = UpdateMenuState()
+    }
+
     /// `update`: a newer release the update check found, and this Sill's version: one item right
     /// after the card and anything needing attention. The glyph never changes for it: the attention
-    /// glyph means Sill needs the person before it can work, and an update needs nothing.
+    /// glyph means Sill needs the person before it can work, and an update needs nothing. With Update
+    /// Now available (`install`) the item opens Settings › General, where its button is, and says how
+    /// an update under way goes; otherwise it opens the release's page, as before.
     static func entries(presentation p: StatusPresentation, config: HostConfig, login: LoginState,
                         permissions: PermissionState,
-                        update: (offer: UpdatePolicy.Offer, running: SillVersion)? = nil) -> [MenuEntry] {
+                        update: (offer: UpdatePolicy.Offer, running: SillVersion)? = nil,
+                        install: UpdateMenuState = .none) -> [MenuEntry] {
         var menu: [MenuEntry] = [MenuEntry(kind: .card, title: p.header)]
         for a in p.attention {
             let action: MenuEntry.Action = switch a.action {
@@ -70,6 +86,7 @@ enum MenuBuilder {
             case .allowAccessibility: .allowAccessibility
             case .showRemoteAccess: .showSettingsTab(.remoteAccess)
             case .showDevices: .showSettingsTab(.devices)
+            case .showGeneral: .showSettingsTab(.general)
             case .pairingRequest(let name, let showing): .showPairingRequest(name: name, showing: showing)
             case .none: .none
             }
@@ -77,8 +94,16 @@ enum MenuBuilder {
                                   attention: true, action: action))
         }
         if let update {
-            menu.append(MenuEntry(kind: .item, title: UpdatePolicy.menuTitle(update.offer),
-                                  subtitle: UpdatePolicy.menuSubtitle(running: update.running), action: .openUpdate(update.offer.url)))
+            if install.available {
+                let item = UpdateInstallPolicy.menuItem(install.phase, offered: update.offer.version, running: update.running,
+                                                        available: true, refusal: install.refusal, offeredBuild: update.offer.build,
+                                                        runningBuild: install.runningBuild)
+                menu.append(MenuEntry(kind: .item, title: item.title, subtitle: item.subtitle,
+                                      action: item.opensSettings ? .showSettingsTab(.general) : .openUpdate(update.offer.url)))
+            } else {
+                menu.append(MenuEntry(kind: .item, title: UpdatePolicy.menuTitle(update.offer),
+                                      subtitle: UpdatePolicy.menuSubtitle(running: update.running), action: .openUpdate(update.offer.url)))
+            }
         }
         menu.append(.separator)
         menu.append(MenuEntry(kind: .item, title: "인증 후 로컬 입출력으로 복귀…", action: .returnLocalAudio))
@@ -100,11 +125,20 @@ enum MenuBuilder {
             ? "Away from home now: \(QualityPreset.shortTitle(bitrate: config.awayBitrate, captureScale: Double(config.awayCaptureScale)))"
             : "Per 60 fps; a 120 fps stream gets twice as much"
         menu.append(MenuEntry(kind: .item, title: "Quality", subtitle: qualityNote, children: quality))
+        // Standard is one pixel a point: a quarter of a Retina display's pixels, and on a 1x display
+        // the same capture as Retina (CaptureScale holds the knob to the display's own scale).
         menu.append(MenuEntry(kind: .item, title: "Resolution", children: [
             MenuEntry(kind: .item, title: "Retina", checked: config.captureScale >= 1.5, action: .setCaptureScale(2)),
-            MenuEntry(kind: .item, title: "Standard", subtitle: "A quarter of the pixels; much lighter to encode",
+            MenuEntry(kind: .item, title: "Standard", subtitle: "On a Retina display, a quarter of the pixels to encode",
                       checked: config.captureScale < 1.5, action: .setCaptureScale(1)),
         ]))
+        // The last of what streams: the sound of it (docs/audio-plan.md §6), a beta, which its title
+        // says (in the title, so menu.txt and VoiceOver have it too). Absolute, like Virtual Display:
+        // it sets the value it showed.
+        let ccrAudio = Bundle.main.bundleIdentifier == "com.ambrion.sillcanvas.mac"
+        menu.append(MenuEntry(kind: .item, title: ccrAudio ? "Mac 오디오 전송" : "Send Audio (Beta)",
+                              subtitle: ccrAudio ? nil : "The Mac keeps playing it too",
+                              checked: config.sendAudio, action: .setSendAudio(!config.sendAudio)))
         menu.append(.separator)
 
         // How Sill runs on this Mac, not the picture: devices reach it over peer-to-peer Wi-Fi too.
@@ -154,9 +188,11 @@ enum MenuBuilder {
                                needsApproval: model.loginItem.needsApproval, error: model.loginItem.error)
         let permissions = PermissionState(screenRecording: model.permissions.screenRecording,
                                           accessibility: model.permissions.accessibility)
-        let update = model.updates.offer.flatMap { offer in model.updates.runningVersion.map { (offer: offer, running: $0) } }
+        // Update Now's own choice where it has one (a nightly), else the check's.
+        let update = (model.updater.offered ?? model.updates.offer).flatMap { offer in model.updates.runningVersion.map { (offer: offer, running: $0) } }
+        if update != nil { model.updater.refresh() }
         return entries(presentation: model.presentation, config: model.settings.config, login: login, permissions: permissions,
-                       update: update).map { entry in
+                       update: update, install: model.updater.menu).map { entry in
             guard entry.action == .returnLocalAudio else { return entry }
             var entry = entry
             entry.subtitle = model.localAudioReturnUnavailableReason ?? model.localAudioReturnNotice
@@ -246,6 +282,11 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     func menuNeedsUpdate(_ menu: NSMenu) {
         model.permissions.refresh()
         model.loginItem.refresh()
+        // The macOS firewall asked again (FirewallCheck: read-only, a few ms, off the main thread), so
+        // a block that came after launch (a Deny in the firewall's own prompt, Block all incoming
+        // connections turned on) is told where the user looks when devices can't connect: the glyph at
+        // once, Devices Can’t Connect from the menu's next opening (it is built before the answer).
+        model.coordinator?.checkFirewall()
         rebuild()
     }
 
@@ -297,6 +338,7 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         case .openPrivacy: model.permissions.openPrivacyPane()
         case .setVirtualDisplay(let on): model.settings.config.virtualDisplay = on
         case .setDirectWireless(let on): model.settings.config.directWireless = on
+        case .setSendAudio(let on): model.settings.config.sendAudio = on
         case .setMaxFPS(let fps): model.settings.config.maxFPS = fps
         case .setBitrate(let bitrate): model.settings.config.bitrate = bitrate
         case .setCaptureScale(let scale): model.settings.config.captureScale = scale

@@ -114,10 +114,13 @@ def preservation(config):
     _, raw = pinned(config, 'preservationBefore')
     before = json_bytes(raw)
     expected = manifest['files']
-    require(isinstance(expected, dict) and len(expected) == manifest.get('fileCount') == 55 and
+    installed_build = before.get('installedBuild')
+    adapter.version_tuple(installed_build)
+    require(isinstance(expected, dict) and expected and type(manifest.get('fileCount')) is int and
+            len(expected) == manifest['fileCount'] and
             manifest.get('independentRestoreMatches') is True and manifest.get('keychainExported') is False and
             manifest.get('appRemoved') is False and before.get('deletionPerformed') is False and
-            before.get('bundle') == adapter.USER_BUNDLE and before.get('installedBuild') == '77',
+            before.get('bundle') == adapter.USER_BUNDLE,
             'preservation_baseline_required')
     original = Path(config['preservedRoot']).resolve()
     restored = Path(config['restoredRoot']).resolve()
@@ -150,9 +153,10 @@ def preservation(config):
         _, raw = pinned(config, pin)
         require(actual.get(name, {}).get('sha256') == before[field] == adapter.sha(raw),
                 'original_scene_or_preferences_changed')
-    return {'files': 55, 'archiveSHA256': manifest['archiveSHA256'],
+    return {'files': len(expected), 'archiveSHA256': manifest['archiveSHA256'],
             'manifestSHA256': adapter.digest_value(expected), 'independentRestoreRechecked': True,
-            'scope': 'existing-local-build77-backup-only', 'newDevicePreservationVerified': False}
+            'installedBuild': installed_build, 'scope': f'existing-local-build{installed_build}-backup-only',
+            'newDevicePreservationVerified': False}
 
 
 def effective_groups(entitlements):
@@ -167,26 +171,28 @@ def installed_baseline(config, work):
     reference = json_bytes(raw)
     app = Path(reference['app'])
     info = plistlib.loads((app / 'Info.plist').read_bytes())
-    require(info.get('CFBundleIdentifier') == adapter.USER_BUNDLE and info.get('CFBundleVersion') == '77',
-            'installed77_artifact_mismatch')
-    entitlements = adapter.signed_entitlements(app, work, 'installed77')
+    require(info.get('CFBundleIdentifier') == adapter.USER_BUNDLE, 'installed_artifact_mismatch')
+    installed_build = info.get('CFBundleVersion')
+    adapter.version_tuple(installed_build)
+    entitlements = adapter.signed_entitlements(app, work, 'installed-baseline')
     raw = run(['/usr/bin/codesign', '--display', '--entitlements', ':-', app])
     require(adapter.sha(raw) == reference.get('rawEntitlementsSHA256') and
             reference.get('applicationIdentifier') == entitlements.get('application-identifier') == APPLICATION_ID and
             reference.get('teamIdentifier') == entitlements.get('com.apple.developer.team-identifier') == adapter.NORMAL_TEAM and
             reference.get('keychainAccessGroups') == entitlements.get('keychain-access-groups') and
             reference.get('getTaskAllow') == entitlements.get('get-task-allow') and
-            effective_groups(entitlements) == {APPLICATION_ID}, 'installed77_identity_changed')
+            effective_groups(entitlements) == {APPLICATION_ID}, 'installed_identity_changed')
     _, raw = pinned(config, 'installedMetadata')
     matches = [row for row in json_bytes(raw)['result']['apps']
                if row.get('bundleIdentifier') == adapter.USER_BUNDLE]
-    require(len(matches) == 1 and matches[0].get('bundleVersion') == '77', 'installed77_metadata_mismatch')
+    require(len(matches) == 1 and matches[0].get('bundleVersion') == installed_build,
+            'installed_metadata_mismatch')
     _, raw = pinned(config, 'preservationBefore')
     before = json_bytes(raw)
     version = info.get('CFBundleShortVersionString')
     require(isinstance(version, str) and version and
             matches[0].get('version') == before.get('installedVersion') == version and
-            before.get('installedBuild') == info['CFBundleVersion'], 'installed77_metadata_version_mismatch')
+            before.get('installedBuild') == installed_build, 'installed_metadata_version_mismatch')
     return entitlements
 
 
@@ -379,7 +385,8 @@ def preflight(config, work):
             info.get('CCRSourceIdentityVerified') is True and
             all(info.get('CCRSource' + key.title()) == source[key] for key in ('commit', 'tree')),
             'candidate_info_source_mismatch')
-    require(adapter.version_tuple(info.get('CFBundleVersion')) >= (78, 0, 0), 'candidate_build_below_78')
+    require(adapter.version_tuple(info.get('CFBundleVersion')) > adapter.version_tuple(saved['installedBuild']),
+            'candidate_build_not_newer_than_installed')
     require(files.get('CCR-OwnerMacBootstrap.json') == HOST_PROFILE_SHA256, 'candidate_host_profile_mismatch')
     build = json_bytes(inputs['buildReceipt'][1])
     require(build.get('exit') == 0 and build.get('sourceCommit') == source['commit'] and

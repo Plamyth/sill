@@ -21,7 +21,7 @@ for marker in ['func cancelRemoteDial()', 'func remoteDialFailed(', 'func sessio
                '@discardableResult\n    func reconnectIfListed()', 'private func reconnectOwnerIfDue(']:
     if marker in remote:
         pieces.append(block(remote, marker))
-for marker in ['private func cameForward()', 'private func wentToBackground()', 'func disconnect()']:
+for marker in ['private func runningChanged()', 'private func cameForward()', 'private func wentToBackground()', 'func disconnect()', 'private func finishDisconnect()']:
     pieces.append(block(stream, marker))
 winner = block(remote, 'private func remoteWinner(')
 deadline = winner[winner.index('let deadline = DispatchWorkItem'):winner.rindex('\n    }')]
@@ -41,7 +41,7 @@ if 'retry: RemoteDialPolicy.RetryDisposition' in remote:
 body += '\nfunc fail(_ ends: [RemoteDialPolicy.End]) {\nremoteDial = nil\nlet failure = RemoteDialPolicy.worst(ends.compactMap { RemoteDialPolicy.classify($0, candidate: candidate, usedTunnel: true) }) ?? .noAnswer\n' + failure_call + ')\n}\n'
 body += '\nfunc seed() { reconnect = lostReconnect(session: nil, saved: saved, name: "Mac", remoteAllowed: true) }\nfunc foreground() { cameForward() }\nfunc background() { wentToBackground() }\n'
 main = state + '\n' + body + '\n}\n' + (Path(__file__).parent / 'scenarios.swift').read_text()
-files = {'main.swift': main, 'RemoteCopy.swift': 'import Foundation\nimport StreamProtocol\n' + block(remote, 'enum RemoteCopy {')}
+files = {'main.swift': main, 'PictureInPicturePolicy.swift': (ROOT / 'iOSClient/PictureInPicturePolicy.swift').read_text()}
 for name in ['DiscoveryPolicy', 'RemoteDialPolicy', 'SavedMacs', 'GoodbyePolicy']:
     files[name + '.swift'] = (ROOT / ('iOSClient/' + name + '.swift')).read_text()
 for path in (ROOT / 'Sources/StreamProtocol').glob('*.swift'):
@@ -50,7 +50,7 @@ connector = (ROOT / 'iOSClient/RemoteConnector.swift').read_text().replace('impo
 clock = state[:state.index('enum NWError:')]
 files['connector/RemoteConnector.swift'] = connector
 files['connector/main.swift'] = clock + (Path(__file__).parent / 'connector.swift').read_text()
-for name in ['main.swift', 'home.swift']:
+for name in ['main.swift', 'home.swift', 'launch.swift', 'vpnmemory.swift']:
     files['legacy/' + name] = 'import StreamProtocol\n' + (ROOT / 'Tests/checks/remote-rules' / name).read_text()
 files['run.py'] = """import pathlib,subprocess,sys
 root=pathlib.Path(__file__).parent

@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import QuartzCore
 import CoreGraphics
 import ApplicationServices
@@ -17,7 +18,8 @@ import StreamProtocol
 ///
 /// Every post of a pointer or scroll event is noted in the PointerWatch just before it happens
 /// (`watch`), so the pointer moving under it reads as Sill's own motion, not the Mac's. A synthetic
-/// host posts nothing (`dryRun`).
+/// host posts nothing (`dryRun`). A device's key held down repeats here, as the Mac's own keyboard
+/// repeats a key (KeyRepeat: posted events never repeat by themselves).
 @MainActor
 final class InputInjector {
     /// Two downs of the same button within this time and distance are a double (then triple) click.
@@ -57,7 +59,11 @@ final class InputInjector {
     /// input: key 49 up (none)"), a pointer or scroll event with those the last keyboard event would
     /// have left in the HID state table, which it would start from ("Test input: left mouse down
     /// (none) at 756,474", a button's with where it goes): what a device's keys leave for its next
-    /// click, without posting anything; and the check a key's up arms (`KeyUpCheck`).
+    /// click, without posting anything; and the check a key's up arms (`KeyUpCheck`). A scroll event
+    /// says its point deltas, phase and place ("Test input: scroll dy 12 dx 0, gesture changed (none)
+    /// at 756,474"), so a test reads which way a device's scroll went (positive dy moves the content
+    /// down) and where it lands. A held key's repeat says so ("Test input: key 123 repeat (option)"),
+    /// and its start says when the repeats come ("Test input: key 123 repeats after 0.50 s, every 0.033 s").
     var testLog = false
     /// The flags of the last keyboard event posted (a dry run's: that would have been), which the HID
     /// state table holds by KeyStrokes' inference: the check after a key's up reads the table against
@@ -65,6 +71,10 @@ final class InputInjector {
     private var lastKeyFlags: UInt64 = 0
     /// Where the last pointer event went: a synthetic host's pointer, which it never reads.
     private var lastPointerLocation: CGPoint = .zero
+    /// The streamed source's display's own pixel scale (StreamCoordinator sets it as each pipeline
+    /// starts; nil for the test pattern): a position lands at most on that display's last pixel row
+    /// and column (InputLanding).
+    var displayScale: CGFloat?
 
     // MARK: Entry point
 
@@ -74,6 +84,12 @@ final class InputInjector {
     /// input with nowhere to land that still goes (`isUpOfSomethingDown`: StreamCoordinator), a
     /// button's up then going where the pointer is.
     func apply(_ event: InputEvent, in rect: CGRect, from device: KeyStrokes.Device) {
+        // A Mac off console takes nothing from a device but the up of what it holds down (LockPolicy,
+        // docs/locked-mac-plan.md): the coordinator decides first; this is the last word before a post.
+        if lockReading?() == .offConsole, !releasesWhatItHolds(event, from: device) {
+            Stats.shared.bump("in.locked")
+            return
+        }
         if !dryRun { remindAboutAccessibilityIfNeeded() }
         switch event {
         case .pointer(let action, let x, let y):
@@ -101,11 +117,12 @@ final class InputInjector {
         }
     }
 
-    /// Where a device's position lands on the Mac: its fraction of `rect`; with no source to place it
-    /// on (`.null`), where the pointer is now.
+    /// Where a device's position lands on the Mac: its fraction of `rect`, held to the rectangle's
+    /// last pixel row and column (InputLanding: a device's bottom edge, y = 1, is `rect.maxY`, the row
+    /// past the last); with no source to place it on (`.null`), where the pointer is now.
     private func point(_ x: Double, _ y: Double, in rect: CGRect) -> CGPoint {
         if rect.isNull { return pointerNow() }
-        return CGPoint(x: rect.minX + CGFloat(x) * rect.width, y: rect.minY + CGFloat(y) * rect.height)
+        return InputLanding.point(x: x, y: y, in: rect, displayScale: displayScale)
     }
 
     /// Where the Mac's pointer is: read (no permission) on a host that posts; on a synthetic host,
@@ -136,7 +153,8 @@ final class InputInjector {
         switch event.type {
         case .keyDown, .keyUp, .flagsChanged:
             let key = event.getIntegerValueField(.keyboardEventKeycode)
-            what = "key \(key) " + (event.type == .keyDown ? "down" : event.type == .keyUp ? "up" : "flags changed")
+            let repeated = event.type == .keyDown && event.getIntegerValueField(.keyboardEventAutorepeat) != 0
+            what = "key \(key) " + (repeated ? "repeat" : event.type == .keyDown ? "down" : event.type == .keyUp ? "up" : "flags changed")
             print("Test input: \(what) (\(KeyStrokes.names(lastKeyFlags)))")
             return
         case .mouseMoved: what = "pointer move"
@@ -146,13 +164,37 @@ final class InputInjector {
         case .rightMouseDown: what = "right mouse down"
         case .rightMouseUp: what = "right mouse up"
         case .rightMouseDragged: what = "right mouse drag"
-        case .scrollWheel: what = "scroll"
+        case .scrollWheel: what = Self.scrollTestText(event)
         default: what = "event \(event.type.rawValue)"
         }
         // A button's event says where it goes: a button's up with no source goes where the pointer is.
-        let button = event.type != .mouseMoved && event.type != .scrollWheel
-        let at = button ? " at \(Int(event.location.x.rounded())),\(Int(event.location.y.rounded()))" : ""
+        // So does a scroll event: the window under its location is the one it scrolls, every event of
+        // a gesture (`postScroll`).
+        let placed = event.type != .mouseMoved
+        let at = placed ? " at \(Int(event.location.x.rounded())),\(Int(event.location.y.rounded()))" : ""
         print("Test input: \(what) (\(KeyStrokes.names(lastKeyFlags)))\(at)")
+    }
+
+    /// TEST ONLY: a scroll event as the log gives it, "scroll dy 12 dx 0, gesture changed": its point
+    /// deltas, vertical first as the event's axes are (`postScroll`'s wheel1 and wheel2, the device's dy
+    /// and dx in points: positive moves the content down or right), and where it is in a gesture: its
+    /// scroll phase (began, changed, ended), its momentum phase (the coast's begin, continue, end), or
+    /// neither (a wheel's plain delta).
+    private static func scrollTestText(_ event: CGEvent) -> String {
+        let dy = event.getIntegerValueField(.scrollWheelEventPointDeltaAxis1)
+        let dx = event.getIntegerValueField(.scrollWheelEventPointDeltaAxis2)
+        let phase: String
+        switch (event.getIntegerValueField(.scrollWheelEventScrollPhase), event.getIntegerValueField(.scrollWheelEventMomentumPhase)) {
+        case (Int64(CGScrollPhase.began.rawValue), _): phase = "gesture began"
+        case (Int64(CGScrollPhase.changed.rawValue), _): phase = "gesture changed"
+        case (Int64(CGScrollPhase.ended.rawValue), _): phase = "gesture ended"
+        case (_, Int64(CGMomentumScrollPhase.begin.rawValue)): phase = "coast began"
+        case (_, Int64(CGMomentumScrollPhase.continuous.rawValue)): phase = "coast"
+        case (_, Int64(CGMomentumScrollPhase.end.rawValue)): phase = "coast ended"
+        case (0, 0): phase = "wheel"
+        case (let scroll, let momentum): phase = "phase \(scroll)/\(momentum)"
+        }
+        return "scroll dy \(dy) dx \(dx), \(phase)"
     }
 
     /// TEST ONLY: SILL_TEST_INPUT_LOG, read once at the coordinator's start. "1" on a synthetic host
@@ -212,6 +254,15 @@ final class InputInjector {
     /// not been.
     func isUpOfSomethingDown(_ event: InputEvent, from device: KeyStrokes.Device) -> Bool {
         DroppedInput.stillGoes(event, keyDown: keys.isDown, leftDown: left.owner == device, rightDown: right.owner == device)
+    }
+
+    /// Whether this input of `device`, a device the Mac no longer serves (its pairing removed, Remote
+    /// Access or internet access off, Require pairing on) or one that has left, is the up of a key or a
+    /// button it pressed and the Mac still has down: the only input of it that still goes
+    /// (RevokedInput, StreamCoordinator), a button's where the pointer is (`.null`).
+    func releasesWhatItHolds(_ event: InputEvent, from device: KeyStrokes.Device) -> Bool {
+        RevokedInput.stillGoes(event, from: device, keyOwner: { keys.down[$0] },
+                               leftOwner: left.isDown ? left.owner : nil, rightOwner: right.isDown ? right.owner : nil)
     }
 
     private func beginClick(_ state: inout ButtonState, at location: CGPoint, from device: KeyStrokes.Device) {
@@ -417,8 +468,10 @@ final class InputInjector {
 
     private func type(_ string: String, from device: KeyStrokes.Device) {
         // A device types text with none of its modifier keys down: any it still holds goes up first
-        // (KeyStrokes.text), as the characters carry no flags either.
+        // (KeyStrokes.text), as the characters carry no flags either. Its characters are keys pressed
+        // after the held one, which stops repeating (KeyRepeat).
         post(keys.text(from: device))
+        stopRepeating()
         for character in string {
             switch character {
             case "\n": tap(virtualKey: 36)          // Return
@@ -464,14 +517,19 @@ final class InputInjector {
             Stats.shared.bump("in.unknownKey")
             return
         }
-        post(strokes)
+        post(strokes, by: device)
     }
 
     /// Posts KeyStrokes' events in order, each made from `source` with exactly its flags (a modifier's
     /// own keycode makes a flags-changed event), and has each up checked a quarter of a second later
-    /// (KeyUpCheck: the table read just before each down, a read that needs no permission).
-    private func post(_ strokes: [KeyStroke], letGo: Bool = false) {
+    /// (KeyUpCheck: the table read just before each down, a read that needs no permission). Each is
+    /// told to the repeat (KeyRepeat.posted), `device`'s key down with the Mac's settings now: the
+    /// held key repeats, and stops at its up.
+    private func post(_ strokes: [KeyStroke], letGo: Bool = false, by device: KeyStrokes.Device? = nil) {
+        defer { if !strokes.isEmpty { repeatChanged() } }
         for stroke in strokes {
+            repeating.posted(virtualKey: stroke.virtualKey, down: stroke.down, flags: stroke.flags, by: device,
+                             at: Self.clock(), timing: stroke.down ? Self.macTiming() : nil)
             guard let event = CGEvent(keyboardEventSource: source, virtualKey: stroke.virtualKey, keyDown: stroke.down) else { continue }
             event.flags = CGEventFlags(rawValue: stroke.flags)
             // A dry run reads no table: what it would hold is the last event's flags, none of them the Mac's own.
@@ -498,6 +556,7 @@ final class InputInjector {
     /// button still down, where the pointer is, so nothing a device pressed outlives Sill on the Mac.
     func releaseAll() {
         post(keys.releaseAll(), letGo: true)
+        stopRepeating()
         if let device = left.owner { pointer(.leftUp, at: pointerNow(), from: device) }
         if let device = right.owner { pointer(.rightUp, at: pointerNow(), from: device) }
     }
@@ -534,6 +593,104 @@ final class InputInjector {
         }
     }
 
+    // MARK: Key repeat
+
+    /// The held key that repeats (KeyRepeat, pure): the last key a device pressed, after the Mac's
+    /// Delay Until Repeat and at its Key Repeat Rate, until it comes up, another key goes down, its
+    /// device goes quiet or leaves, or input has nowhere to land.
+    private var repeating = KeyRepeat()
+    /// Steps the repeat at the times it names while a key is held (`repeatChanged`): one at a time.
+    private var repeatTask: Task<Void, Never>?
+    /// The press the task steps for (its key and when it went down): another starts the task afresh.
+    private var repeatScheduled: (key: UInt16, pressedAt: Double)?
+    /// When a device was last heard from (StreamServer.lastHeard, set by the coordinator; the same
+    /// clock as `clock`): a held key repeats only while its device is (KeyRepeat.silence). Unset, as
+    /// in the checks' glue, every device counts as heard now.
+    var heardFrom: ((KeyStrokes.Device) -> Double?)?
+    /// Where a repeat would land now (the coordinator's, KeyRepeat.Landing). Unset: on the source.
+    var repeatLanding: (() -> KeyRepeat.Landing)?
+    /// The lock's reading now (the coordinator's: SessionLock's gate; LockPolicy). Off console nothing is
+    /// posted but the up of what a device holds down; locked, no gesture's shortcut and no key repeat.
+    /// Unset: as ever.
+    var lockReading: (() -> LockPolicy.Reading)?
+
+    /// The repeat's clock: seconds of system uptime (StreamServer.lastHeard's).
+    static func clock() -> Double { ProcessInfo.processInfo.systemUptime }
+
+    /// The Mac's own Delay Until Repeat and Key Repeat Rate (System Settings › Keyboard), as NSEvent
+    /// reads them now (0.5 s and 1/30 s on the Mac this was built on), or nil when they say no repeat.
+    private static func macTiming() -> KeyRepeat.Timing? {
+        KeyRepeat.timing(delay: NSEvent.keyRepeatDelay, interval: NSEvent.keyRepeatInterval)
+    }
+
+    /// No key repeats any more (text, a gesture's shortcut, the host's end; and the coordinator's:
+    /// input with nowhere to land, a switch dropping what was held). The key stays down on the Mac
+    /// until its up comes.
+    func stopRepeating() {
+        repeating.stop()
+        repeatChanged()
+    }
+
+    /// The held key may have changed (pressed, up, replaced, stopped): the task steps for a new press,
+    /// or ends. A modifier's change to the same press needs nothing: each step reads what it carries.
+    private func repeatChanged() {
+        let now = repeating.held.map { (key: $0.virtualKey, pressedAt: $0.pressedAt) }
+        if let now, let was = repeatScheduled, was.key == now.key, was.pressedAt == now.pressedAt { return }
+        repeatScheduled = now
+        repeatTask?.cancel()
+        repeatTask = nil
+        guard now != nil else { return }
+        if testLog, let held = repeating.held {
+            print("Test input: key \(held.virtualKey) repeats after \(String(format: "%.2f", held.timing.delay)) s, every "
+                  + "\(String(format: "%.3f", held.timing.interval)) s")
+        }
+        // Main actor, inherited from this method, as the scroll watchdog's.
+        repeatTask = Task { [weak self] in
+            while !Task.isCancelled {
+                guard let wait = self?.repeatStep() else { return }
+                try? await Task.sleep(nanoseconds: UInt64(wait * 1_000_000_000))
+            }
+        }
+    }
+
+    /// One step of the held key's repeat now (KeyRepeat.step): a repeat posted or not, and how long
+    /// until the next; nil when nothing repeats any more.
+    private func repeatStep() -> Double? {
+        // A locked Mac repeats no key (LockPolicy): the coordinator stops the repeat at the lock, and a
+        // step that comes first finds the gate.
+        if lockReading?().locked == true {
+            repeating.stop()
+            repeatScheduled = nil
+            repeatTask = nil
+            return nil
+        }
+        let now = Self.clock()
+        var heard: Double? = now
+        if let held = repeating.held, let heardFrom { heard = heardFrom(held.device) }
+        switch repeating.step(at: now, heard: heard, landing: repeatLanding?() ?? .lands, holding: keys.heldFlags) {
+        case .idle:
+            repeatScheduled = nil
+            repeatTask = nil
+            return nil
+        case .wait(let until):
+            return max(0.001, until - now)
+        case .post(let virtualKey, let flags, let next):
+            postRepeat(virtualKey: virtualKey, flags: flags)
+            return max(0.001, next - Self.clock())
+        }
+    }
+
+    /// The held key's down again with the autorepeat flag (kCGKeyboardEventAutorepeat: NSEvent's
+    /// isARepeat), as the Mac's keyboard repeats a key, carrying the flags KeyRepeat gives. Not a new
+    /// down: KeyStrokes and the check after its up keep the down they have. `in.keyRepeat`, or in a dry
+    /// run `in.dry` and, TEST ONLY, its line.
+    private func postRepeat(virtualKey: UInt16, flags: UInt64) {
+        guard let event = CGEvent(keyboardEventSource: source, virtualKey: virtualKey, keyDown: true) else { return }
+        event.flags = CGEventFlags(rawValue: flags)
+        event.setIntegerValueField(.keyboardEventAutorepeat, value: 1)
+        if post(event) { Stats.shared.bump("in.keyRepeat") }
+    }
+
     // MARK: Gestures
 
     /// A trackpad gesture's shortcut (kind 28, docs/trackpad-gestures-plan.md §7.3): the key down
@@ -553,6 +710,8 @@ final class InputInjector {
     /// Spotlight key's ⌘ once reached the text typed after it (`type`). The shortcut acts on the key
     /// down. `checkModifiersLeft` says so in the log if the table still holds the chord's modifiers.
     func chord(keyCode: UInt16, flags: UInt64) {
+        // No gesture's shortcut at a locked Mac (LockPolicy): the coordinator refuses it first.
+        if lockReading?().locked == true { Stats.shared.bump("in.locked"); return }
         if !dryRun { remindAboutAccessibilityIfNeeded() }
         let before = CGEventSource.flagsState(.hidSystemState).rawValue
         let strokes = KeyStrokes.chord(virtualKey: keyCode, flags: flags, before: before)
@@ -562,6 +721,7 @@ final class InputInjector {
         for (event, stroke) in zip(events, strokes) { event.flags = CGEventFlags(rawValue: stroke.flags) }
         let posted = post(events[0])
         _ = post(events[1])
+        stopRepeating()                 // the chord is a key pressed after the held one
         guard posted else { return }
         Stats.shared.bump("in.gesture")
         checkModifiersLeft(chord: flags, before: before)

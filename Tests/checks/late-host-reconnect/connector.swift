@@ -10,13 +10,25 @@ struct FakePath {
     enum Interface { case other }
     func usesInterfaceType(_ type: Interface) -> Bool { true }
 }
+final class FakeParameters {
+    var requiredInterface: Int?
+    var includePeerToPeer = false
+}
+struct OwnerWiredTarget {
+    struct Binding { let pin: Data }
+    let binding: Binding
+    let candidate: RemoteDialPolicy.Candidate
+    let interface: Int
+    func current() -> Bool { false } // This harness never authorizes a physical wired route.
+    func matches(_ path: FakePath?) -> Bool { false }
+}
 final class NWConnection {
     enum State { case ready, waiting(NWError), failed(NWError), cancelled }
     static var all: [NWConnection] = []
     var stateUpdateHandler: ((State) -> Void)?
     var currentPath: FakePath? = FakePath()
     var cancelled = false
-    init(host: NWEndpoint.Host, port: NWEndpoint.Port, using: Int) { Self.all.append(self) }
+    init(host: NWEndpoint.Host, port: NWEndpoint.Port, using: FakeParameters) { Self.all.append(self) }
     func start(queue: DispatchQueue) {}
     func cancel() { cancelled = true }
 }
@@ -33,7 +45,7 @@ enum DeviceTLS {
 enum RemoteTLS {
     static let sessionALPN = "sill/1"
     static let pairingALPN = "sill-pair/1"
-    static func parameters(tls: FakeTLS, dialing: Bool) -> Int { 1 }
+    static func parameters(tls: FakeTLS, dialing: Bool) -> FakeParameters { FakeParameters() }
     static func negotiatedALPN(_ c: NWConnection) -> String? { sessionALPN }
     static func peerFingerprint(_ c: NWConnection) -> Data? { Data(repeating: 7, count: 32) }
 }

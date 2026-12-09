@@ -39,6 +39,10 @@ enum RemoteDialPolicy {
         var kind: String
         /// "Tailscale", "Wi‑Fi"…; "" for an address with no service name (typed, or from a link).
         var via: String
+        /// An address the Mac no longer lists (SavedMac.rememberedAddresses): dialed after its own
+        /// list (`order`), where only the Mac's own answers and silence count (`classify`) and no other
+        /// saved Mac's key is taken (`successors`).
+        var remembered = false
 
         /// "host|port", how `SavedMac.lastWorked` names the address that won.
         var key: String { "\(host)|\(port)" }
@@ -56,23 +60,41 @@ enum RemoteDialPolicy {
     }
 
     static func savedOrder(_ mac: SavedMac, localIPv4: [(address: [UInt8], prefix: Int)]) -> [Candidate] {
-        let addresses = ownerTailnetScope(mac)
-            ? mac.allAddresses.filter { OwnerMacBootstrap.isTailnetAddress($0.host) }
-            : mac.allAddresses
-        return order(addresses, remotePort: mac.remotePort, lastWorked: mac.lastWorked, localIPv4: localIPv4)
+        let owner = ownerTailnetScope(mac)
+        let addresses = owner ? mac.allAddresses.filter { OwnerMacBootstrap.isTailnetAddress($0.host) } : mac.allAddresses
+        let remembered = SavedMacs.remembered(mac, now: Date().timeIntervalSince1970)
+            .filter { !owner || OwnerMacBootstrap.isTailnetAddress($0.host) }
+        return order(addresses, remembered: remembered, remotePort: mac.remotePort,
+                     lastWorked: mac.lastWorked, localIPv4: localIPv4)
     }
 
-    /// The dial order: the address that last worked; VPN names, VPN IPv4, VPN IPv6; LAN addresses
-    /// in a subnet this device shares (it is at home, and Bonjour failed); internet names, then
-    /// internet addresses; the other LAN addresses (reached through a VPN into the home network).
-    /// Duplicates (same host and port) are dialed once. `localIPv4` is this device's own IPv4
-    /// networks (address and prefix length).
+    /// The dial order: first `addresses`, the Mac's own list and the typed ones; then `remembered`, the
+    /// VPN addresses an earlier list of the Mac's had (SavedMacs.remembered), marked so, which never go
+    /// before the Mac's own list. Each group in this order: the address that last worked; VPN names,
+    /// VPN IPv4, VPN IPv6; LAN addresses in a subnet this device shares (it is at home, and Bonjour
+    /// failed); internet names, then internet addresses; the other LAN addresses (reached through a
+    /// VPN into the home network). Duplicates (same host and port) are dialed once, in the first
+    /// group that has them. `localIPv4` is this device's own IPv4 networks (address and prefix
+    /// length).
     ///
-    /// A loopback address goes before all of them: only a test host lists one (127.0.0.1, "This
+    /// A loopback address goes before all of a group's: only a test host lists one (127.0.0.1, "This
     /// Mac", first in its list so the simulator on the same Mac reaches it that way), and it either
     /// is this very machine or nothing answers at once.
-    static func order(_ addresses: [MacAddress], remotePort: Int, lastWorked: String?,
+    static func order(_ addresses: [MacAddress], remembered: [MacAddress] = [], remotePort: Int, lastWorked: String?,
                       localIPv4: [(address: [UInt8], prefix: Int)]) -> [Candidate] {
+        let later = group(remembered, remotePort: remotePort, lastWorked: lastWorked, localIPv4: localIPv4).map { c -> Candidate in
+            var c = c
+            c.remembered = true
+            return c
+        }
+        var seen = Set<String>()
+        return (group(addresses, remotePort: remotePort, lastWorked: lastWorked, localIPv4: localIPv4) + later)
+            .filter { seen.insert($0.key.lowercased()).inserted }
+    }
+
+    /// One group of `order`, in its order, duplicates not yet dropped.
+    private static func group(_ addresses: [MacAddress], remotePort: Int, lastWorked: String?,
+                              localIPv4: [(address: [UInt8], prefix: Int)]) -> [Candidate] {
         let all = addresses.map { Candidate(host: $0.host, port: $0.port ?? remotePort, kind: $0.kind, via: $0.via) }
         func vpn(_ c: Candidate) -> Bool { c.kind == MacAddress.vpn || isVPNAddress(c.host) }
         func shared(_ c: Candidate) -> Bool {
@@ -91,8 +113,7 @@ enum RemoteDialPolicy {
         if let lastWorked, let i = ordered.firstIndex(where: { $0.key == lastWorked }) {
             ordered.insert(ordered.remove(at: i), at: 0)
         }
-        var seen = Set<String>()
-        return ordered.filter { seen.insert($0.key.lowercased()).inserted }
+        return ordered
     }
 
     /// Tailscale's shapes: 100.64/10, fd7a:115c:a1e0::/48, a .ts.net name. An address with one of
@@ -119,7 +140,10 @@ enum RemoteDialPolicy {
     ///   network (the home Mac's 192.168.1.10 is the office Mac's at the office), and a pin refused
     ///   there is no wrong Mac either (`classify`). Loopback only with `allowLoopback` (DEBUG: the
     ///   simulator's test hosts on this Mac).
+    /// - An address the Mac still lists: never a remembered one (`Candidate.remembered`), which may be
+    ///   another machine's by now and proves nothing about who holds which key.
     static func successors(of old: SavedMac, at candidate: Candidate, in list: [SavedMac], allowLoopback: Bool) -> [SavedMac] {
+        guard !candidate.remembered else { return [] }
         let h = candidate.host.lowercased()
         let loopback = h.hasPrefix("127.") || h == "::1" || h == "localhost"
         let unique = isVPNAddress(h) || (candidate.kind != MacAddress.lan && kind(ofHost: h) == MacAddress.internet)
@@ -243,6 +267,14 @@ enum RemoteDialPolicy {
         priority.first { failures.contains($0) }
     }
 
+    /// A dial every attempt of which failed (RemoteConnector): its most telling failure, no answer
+    /// when none counted, and the address that failure came from (the first attempt that ended so;
+    /// with none, the first address dialed), for the status line (RemoteCopy.dialFailure).
+    static func failed(_ results: [(Failure, Candidate)], candidates: [Candidate]) -> (failure: Failure, candidate: Candidate?) {
+        let failure = Self.worst(results.map(\.0)) ?? .noAnswer
+        return (failure, results.first { $0.0 == failure }?.1 ?? candidates.first)
+    }
+
     static let dnsNoSuchName: Int32 = -65538
     static let dnsNoSuchRecord: Int32 = -65554
     static let dnsPolicyDenied: Int32 = -65570
@@ -250,8 +282,22 @@ enum RemoteDialPolicy {
     /// One attempt's end as a failure; nil for one that does not count (another machine answered
     /// at a LAN address: only a stranger at that number, not a wrong Mac). `usedTunnel`: whether
     /// the attempt's path went through a tunnel interface (nil when unknown).
+    ///
+    /// At a remembered address (`Candidate.remembered`), which the Mac no longer lists and may be
+    /// another machine's by now, an answer that is not the Mac's own counts for nothing either:
+    /// another key (the pin refused), a TLS that is not Sill's, a name that no longer resolves (the
+    /// addresses beside it still say whether a VPN is off). The Mac's own answers (our key refused
+    /// after the pin, a goodbye; a refusal by its door, as at any address) and silence (no answer,
+    /// this device's VPN off) count as anywhere, so the words still say a VPN may be off (#309).
     static func classify(_ end: End, candidate: Candidate, usedTunnel: Bool?) -> Failure? {
         let vpnAddress = candidate.kind == MacAddress.vpn || isVPNAddress(candidate.host)
+        if candidate.remembered {
+            switch end {
+            case .tls(-9825), .tls(-9829), .tls(-9816), .tls(-9806): break
+            case .tls, .dns: return nil
+            default: break
+            }
+        }
         switch end {
         case .tls(-9808):
             return candidate.kind == MacAddress.lan && !isVPNAddress(candidate.host) ? nil : .wrongMac
@@ -307,5 +353,64 @@ enum RemoteDialPolicy {
             }
             return true
         }
+    }
+}
+
+/// The status line's words for a remote dial that failed and for a goodbye (§7.8).
+enum RemoteCopy {
+    static func dialFailure(_ failure: RemoteDialPolicy.Failure, mac: String, candidate: RemoteDialPolicy.Candidate?,
+                            vpnName: String?, device: String) -> String {
+        let at = candidate?.display ?? "해당 주소"
+        switch failure {
+        case .wrongMac:
+            #if os(iOS)
+            return "\(mac)의 신원이 저장된 Mac과 일치하지 않아 연결을 중단했습니다. 저장된 Mac과 기기 키는 유지됩니다."
+            #else
+            return "이 \(device)와 페어링했던 \(mac)이 아닙니다. Mac에서 Sill을 다시 설정했다면 저장된 Mac을 삭제한 뒤 다시 페어링하세요."
+            #endif
+        case .revoked:
+            #if os(iOS)
+            return "\(mac)에서 이 \(device)의 연결 권한을 폐기했습니다. 자동 등록으로 다시 연결하지 않습니다."
+            #else
+            return "\(mac)에서 더 이상 이 \(device)의 연결을 허용하지 않습니다. Mac의 Sill 설정에서 다시 페어링하세요."
+            #endif
+        case .remoteOff:
+            return "\(mac)에서 원격 접근을 껐습니다."
+        case .busy:
+            return "\(mac)에 이미 기기 8대가 연결되어 있습니다."
+        case .refused:
+            return "\(mac)에서 응답했지만 Sill의 원격 연결이 허용되지 않았습니다. Sill이 실행 중이고 원격 접근이 켜져 있는지 확인하세요. 포트를 변경했다면 같은 네트워크에서 한 번 연결하세요."
+        case .vpnOff:
+            let name = candidate.flatMap { vpnLabel($0) } ?? "VPN"
+            return "이 \(device) 또는 \(mac)에서 \(name)이 꺼져 있는 것 같습니다. 양쪽 모두 켠 뒤 \(mac)을 탭하세요."
+        case .nameNotFound:
+            let host = candidate?.host ?? "해당 호스트 이름"
+            return RemoteDialPolicy.isTailscaleName(host) ? "이 \(device)에서 \(host)의 주소를 찾을 수 없습니다. 이 기기와 \(mac) 양쪽에서 Tailscale이 켜져 있는지 확인하세요."
+                                                        : "이 \(device)에서 \(host)의 주소를 찾을 수 없습니다."
+        case .localNetwork:
+            return "\(at)에 연결하려면 설정에서 Sill의 로컬 네트워크 접근을 허용하세요."
+        case .notSill:
+            return "\(at)에서 응답했지만 Sill이 아닙니다. Mac이 있는 네트워크의 인터넷 주소가 변경되었을 수 있습니다."
+        case .noAnswer:
+            if let c = candidate, c.kind == MacAddress.internet, !c.isName {
+                return "\(mac)이 \(at)에서 응답하지 않았습니다. 인터넷 주소가 변경되었다면 같은 네트워크에서 한 번 연결해 갱신하거나, Mac에 호스트 이름을 추가하세요."
+            }
+            return vpnName.map { "\(mac)의 응답이 없습니다. 잠자기 상태이거나 Mac에서 \($0)이 꺼져 있을 수 있습니다." } ?? "\(mac)의 응답이 없습니다. 잠자기 상태일 수 있습니다."
+        }
+    }
+
+    /// The VPN that a dial's "didn't answer" names on the Mac ("…or Tailscale may be off on the
+    /// Mac"): the first of `addresses` with a VPN service name. The dial passes every address it had:
+    /// the Mac's list, the typed ones and the remembered ones (SavedMacs.remembered), so a VPN that
+    /// was off on the Mac while this device connected at home is still named.
+    static func vpnName(_ addresses: [MacAddress]) -> String? {
+        addresses.lazy.compactMap { vpnLabel(RemoteDialPolicy.Candidate(host: $0.host, port: $0.port ?? 7455, kind: $0.kind, via: $0.via)) }.first
+    }
+
+    /// A VPN address's service name when it carries one ("Tailscale", "Home WireGuard").
+    static func vpnLabel(_ c: RemoteDialPolicy.Candidate) -> String? {
+        guard c.kind == MacAddress.vpn || RemoteDialPolicy.isVPNAddress(c.host) else { return nil }
+        if !c.via.isEmpty, !c.via.hasPrefix("VPN ("), !["Router", "Address name", "IPv6", "This Mac"].contains(c.via) { return c.via }
+        return RemoteDialPolicy.isVPNAddress(c.host) ? "Tailscale" : nil
     }
 }

@@ -26,6 +26,7 @@ extension StreamClient {
     }
 
     func microphoneSetConnection(_ next: NWConnection?) {
+        if microphonePolicy.peer != next.map(ObjectIdentifier.init) { sound.sessionEnded() }
         desiredAudioSetConnection(next)
         if microphonePolicy.peer != next.map(ObjectIdentifier.init) { audioRouteAuthorization = nil }
         recordMicrophoneDiagnostic("connection_observed", ["same": String(microphonePolicy.peer == next.map(ObjectIdentifier.init)), "connected": String(next != nil)])
@@ -33,6 +34,7 @@ extension StreamClient {
     }
 
     func microphoneSourceWillChange() {
+        sound.sessionEnded()
         suspendAudioForwarding()
         suspendDesiredAudio()
         desiredAudio.sourceWillChange()
@@ -108,6 +110,7 @@ extension StreamClient {
         for effect in effects {
             switch effect {
             case .requestPermission(let peer, let scope, let request):
+                sound.sessionEnded()
                 guard desiredAudioPermits(.microphone) else {
                     applyMicrophone(microphonePolicy.permissionResolved(false, requestID: request, scope: scope, from: peer))
                     continue

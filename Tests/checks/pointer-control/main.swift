@@ -356,14 +356,25 @@ check(MacPointer(x: .nan, y: 0.5, inside: true).position == nil && MacPointer(x:
 check(MacPointer(x: 1.2, y: -0.1, inside: true).position.map { $0.x == 1.2 && $0.y == -0.1 } == true,
       "position: out-of-range values are passed on (the sprite clamps them)")
 
-// The kind: 26, between the Mac's menus' 24, 25 and 27, every other kind unchanged, and a reader that knows it
-// takes it with its payload.
+// The kind: 26, between the Mac's menus' 24, 25 and 27 (and the clipboard's 32, the sound's 43 and the keyframe
+// request's 44 since), every other kind unchanged, and a reader that knows it takes it with its payload.
 let known: [(StreamMessageKind, UInt8)] = [
     (.parameterSets, 0), (.frame, 1), (.windowList, 2), (.thumbnail, 3), (.appIcon, 4), (.appList, 5), (.selectSource, 6),
     (.launchApp, 7), (.input, 8), (.viewport, 9), (.ping, 10), (.pong, 11), (.clientStats, 12), (.tick, 13), (.cursorShape, 14),
     (.windowCommand, 15), (.hostSettings, 16), (.changeSettings, 17), (.macInfo, 18), (.pairRequest, 19), (.pairResult, 20),
     (.pairingWanted, 21), (.goodbye, 22), (.hello, 23), (.macMenu, 24), (.pressMenuItem, 25), (.macPointer, 26),
-    (.fetchMenu, 27), (.gesture, 28), (.unknown, 255),
+    (.fetchMenu, 27), (.gesture, 28), (.clipboard, 32), (.upstreamAudio, 43), (.keyframeRequest, 44), (.nextDisplay, 47), (.unknown, 255),
+    // CCR 3b4c1c8b3d6fc8223de753c9d5df205c432c2e72: 기존 26개 wire kind를 보존한다.
+    // 순정 4e00c805c25645f694c44be4886cdc39d6154542의 audio 43은 upstreamAudio로 구분한다.
+    (.audio, 33), (.remoteAudioControl, 200), (.remoteAudioState, 201),
+    (.epochParameterSets, 202), (.epochFrame, 203), (.microphoneControl, 204),
+    (.microphoneState, 205), (.microphoneFrame, 206), (.microphoneReceipt, 207),
+    (.audioRoutes, 208), (.changeAudioRoute, 209), (.fetchAudioRoutes, 210),
+    (.selectDisplay, 211), (.fetchCatalog, 212), (.activateSentry, 213),
+    (.sentryState, 214), (.forwardingControl, 217), (.forwardingState, 218),
+    (.forwardingUplinkReserved, 219), (.forwardingDownlinkReserved, 220), (.providerCallControl, 221),
+    (.providerCallState, 222), (.sentryReturnRequest, 223), (.sentryReturnState, 224),
+    (.configuredCraftActionControl, 225), (.configuredCraftActionState, 226),
 ]
 for (kind, raw) in known {
     check(kind.rawValue == raw && StreamMessageKind(rawValue: raw) == kind, "kind \(raw) is \(kind)")
@@ -373,7 +384,7 @@ for raw in UInt8.min...UInt8.max where !known.contains(where: { $0.1 == raw }) {
     let header = Data([raw]) + Data(count: 9) + Data([0, 0, 0, 3])
     if StreamMessageKind(rawValue: raw) != nil || StreamMessage.parseHeader(header)?.kind != .unknown { unknownRaw.append(raw) }
 }
-check(unknownRaw.isEmpty, "every other kind (29…254) is unknown to this build: \(unknownRaw)")
+check(unknownRaw.isEmpty, "every kind outside the explicit upstream + CCR table is unknown to this build: \(unknownRaw)")
 let message = StreamMessage(kind: .macPointer, timestamp: 1_790_000_000.25, isKeyframe: false, payload: Wire.encode(over)).serialized()
 let header = StreamMessage.parseHeader(message)
 check(message.first == 26 && header?.kind == .macPointer && header?.payloadLength == message.count - StreamMessage.headerLength

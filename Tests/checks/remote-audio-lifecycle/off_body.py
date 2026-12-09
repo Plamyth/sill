@@ -12,9 +12,29 @@ import sys
 
 source = pathlib.Path(sys.argv[1]).read_text()
 out = pathlib.Path(sys.argv[2])
-control = source.split("private func controlRemoteAudio", 1)[1].split("private func sendCatalog", 1)[0]
-body = control.split("let id = ObjectIdentifier(connection)", 1)[1]
-body = "let id = ObjectIdentifier(connection)" + body.split("guard canEnableRemoteAudio", 1)[0]
+def block_end(text: str, opening: int) -> int:
+    """현재 함수/분기의 짝이 맞는 닫는 중괄호 바로 뒤를 반환한다."""
+    assert text[opening] == "{"
+    depth = 1
+    index = opening + 1
+    while depth:
+        if index >= len(text):
+            raise AssertionError("unterminated coordinator block")
+        depth += (text[index] == "{") - (text[index] == "}")
+        index += 1
+    return index
+
+
+control_start = source.index("private func controlRemoteAudio")
+control_open = source.index("{", control_start)
+control_end = block_end(source, control_open)
+off_start = source.index("if !request.enabled {", control_open, control_end)
+off_open = source.index("{", off_start)
+off_end = block_end(source, off_open)
+assert off_end < control_end, "OFF branch must end inside controlRemoteAudio"
+# route 가드와 요청/action 갱신부터 실제 OFF 분기의 끝까지만 원문 그대로 복사한다.
+# 뒤에 추가된 ON privacy 가드나 다른 ON 준비 조건은 이 OFF witness에 포함하지 않는다.
+body = source[control_open + 1:off_end]
 stop_call = "stopRemoteAudioIfIdle()"
 assert body.count(stop_call) == 1, "OFF stop call missing or ambiguous"
 

@@ -4,6 +4,8 @@
 
 `testflight.py`는 서명·export가 끝난 기존 정상 앱 IPA를 읽는 독립 CLI다. JSON 영수증의 `kind`는 `test-candidate-preflight`이며 성공은 내부 시험 후보의 사전조건에만 해당한다. `testAccepted`·`productionEligible`을 생성하거나 registry를 변경하지 않는다. 기존 `productionEnabled=false`는 운영 승격 상태이며, 이 값을 내부 TestFlight 시험 채널 자체의 금지로 해석하지 않는다. 아래 경로는 기존 Debug deploy/accept·runner·필수 7 checks를 변경하거나 대체하지 않는다.
 
+이 검사와 일반 업로드는 별개다. `release-ios.sh --upload`의 기본 경로는 내부 시험 전용을 고정하지 않아 외부 TestFlight·App Store 배포로 이어질 수 있으므로, 해당 경로의 `production-preflight` 요구는 유지한다. 내부 후보 통과를 근거로 운영 관문을 생략하거나 `productionEnabled=false`를 바꾸지 않는다. 이 CLI는 업로드하지 않는다.
+
 ```sh
 python3 -B Scripts/ipad-test-runtime/testflight.py \
   --config /Volumes/BT-Workspace/Development-Archives/BT_CCR-ipad/testflight-rollout-20261105/candidate-gate-evidence/config.json \
@@ -13,6 +15,8 @@ python3 -B Scripts/ipad-test-runtime/testflight.py \
 종료 코드는 통과 0, held 2다. JSON은 stdout으로 반환한다. scratch-root는 미리 storage-route로 확인한 작업별 디렉터리여야 한다. IPA의 안전한 압축 해제, 공개 서명 인증서 추출, 검사 로그만 그 아래의 임시 디렉터리를 사용하고 종료 때 정리한다. 원본 자료는 수정하지 않는다. 서명 생성·업로드·Apple 계정 호출·기기 조회/설치·Host 조작·새 앱/runner·전역 상태 쓰기는 없다. `codesign`의 verify/display, 공개 provisioning CMS decode, 공개 인증서 만료 검사, 기존 source-guard verify만 호출한다. 비밀키·키체인 내용을 조회하거나 Apple 로그·entitlements·보존 파일 본문을 출력하지 않는다. source-guard는 기존 공식 Git 인증 경로로 원격 ref를 읽는다.
 
 입력 JSON은 `schema="ccr.ipad-testflight-preflight-input/v1"`, `externalTestersAllowed=false`, `repo`(공식 clean `integration/ccr-ipad` 작업공간), `preservedRoot`, `restoredRoot`를 가진다. 아래 각 키의 값은 `{ "path": "절대경로", "sha256": "전체 SHA-256" }`다. 누락·해시 변경·중복 JSON 키·링크 입력은 거부한다. 새 receipt 형식을 강요하지 않고 2026-11-05 기존 export·보존 영수증을 읽는다.
+
+아래 파일명은 과거 77→78 입력의 예시이며 고정 build 조건이 아니다. 현재 build90을 기준으로 검사하려면 같은 build90·marketing version을 증명하는 pinned 설치 서명 참조, 실제 서명 artifact, 설치 metadata, `preservationBefore`와 그에 연결된 전체 보존 자료가 필요하다. 옛 build77 자료의 파일명이나 선언만 바꿔 build90 근거로 사용할 수 없다. 입력 schema와 bundle·Team·prefix·keychain·공개 Host profile의 고정 조건은 그대로다.
 
 | 입력 키 | 기존 자료 또는 의미 |
 | --- | --- |
@@ -29,11 +33,11 @@ python3 -B Scripts/ipad-test-runtime/testflight.py \
 | `exportIntent`, `exportResult`, `exportReadback` | `export78-intent.json`, `export78-result.json`, `export78-readback.json` |
 | `exportLog`, `packagingLog`, `distributionSummary` | `export78.log`, Xcode 출력 `Export78Internal/Packaging.log`, `DistributionSummary.plist` |
 
-`preservedRoot`는 기존 `private-before`, `restoredRoot`는 별도 `independent-restore/private-before`다. 원본 55개 파일의 전체 manifest와 크기, tar 전체 SHA와 각 member SHA, 별도 복원본 전체 SHA, 원래 scene·Preferences 바이트를 실제 재대조한다. `independentRestoreMatches=true`만 믿고 통과시키지 않는다. 이 결과는 build77의 기존 로컬 보존 자료 재검사이며 새 설치나 현재 기기 데이터의 보존 완료가 아니다.
+`preservedRoot`는 기존 `private-before`, `restoredRoot`는 별도 `independent-restore/private-before`다. 과거 원본 55개는 역사적 수치다. 지금은 `fileCount`가 정수이고 비어 있지 않은 `files`의 실제 개수와 일치해야 한다. 파일 수를 늘리거나 줄여도 전체 manifest와 크기, tar 전체 SHA와 각 member SHA, 별도 복원본 전체 SHA, 원래 scene·Preferences 바이트를 모두 실제 재대조한다. `independentRestoreMatches=true`만 믿고 통과시키지 않는다. 영수증의 `installedBuild`와 `scope=existing-local-build<build>-backup-only`는 재검사한 로컬 보존 자료의 출처 build이며, `newDevicePreservationVerified=false`를 유지한다. 모든 입력이 과거 build77로 일치하면 build77의 로컬 자료로만 보고한다. 현재 기기의 build·metadata 최신성이나 새 설치 전 사용자 데이터 보존 완료를 추정하지 않는다.
 
-IPA는 Apple anchor·Team `ZPTXHJ866D`·정상 bundle·application-id를 strict로 검증한다. build78 이상, 공식 capture/실제 clean 소스/Info.plist/build receipt 일치, 승인 공개 Host profile SHA, App Store provisioning 종류·만료·정확한 app-id/prefix·실제 leaf 인증서 포함·인증서 유효기간, `get-task-allow=false`, `beta-reports-active=true`가 필수다. source-guard verify와 소스 readback은 통과 전 다시 확인한다.
+IPA는 Apple anchor·Team `ZPTXHJ866D`·정상 bundle·application-id를 strict로 검증한다. 설치 artifact의 build와 단일 정상 bundle metadata의 `bundleVersion`, `preservationBefore.installedBuild`가 문자열까지 정확히 일치해야 한다. marketing version도 세 입력에서 일치해야 한다. 후보 build는 검증된 baseline보다 반드시 높아야 한다. 기존 build 형식 검사·비교를 재사용하므로 77→78과 90→91은 허용하고 90→90·89 및 수치상 같은 90→90.0은 거부한다. 공식 capture/실제 clean 소스/Info.plist/build receipt 일치, 승인 공개 Host profile SHA, App Store provisioning 종류·만료·정확한 app-id/prefix·실제 leaf 인증서 포함·인증서 유효기간, `get-task-allow=false`, `beta-reports-active=true`도 필수다. source-guard verify와 소스 readback은 통과 전 다시 확인한다.
 
-profile의 `keychain-access-groups`는 앱에 허용된 패턴 목록이다. Apple의 `ZPTXHJ866D.*`와 `com.apple.token`은 실제 앱의 entitlement가 아니다. signed77과 후보 앱에 명시 그룹이 없으면 application-id가 기본 그룹이다. 앱의 실효 그룹은 그 기본 그룹 하나와 같아야 하며 `com.apple.token`·다른 prefix·wildcard·추가 그룹 요청은 거부한다. 설치 metadata와 signed77 공개 서명 영수증·실제 artifact도 읽기 재검사하며 기기를 새로 조회하지 않는다.
+profile의 `keychain-access-groups`는 앱에 허용된 패턴 목록이다. Apple의 `ZPTXHJ866D.*`와 `com.apple.token`은 실제 앱의 entitlement가 아니다. 설치 baseline과 후보 앱에 명시 그룹이 없으면 application-id가 기본 그룹이다. 앱의 실효 그룹은 그 기본 그룹 하나와 같아야 하며 `com.apple.token`·다른 prefix·wildcard·추가 그룹 요청은 거부한다. 설치 metadata와 baseline의 공개 서명 영수증·실제 artifact도 읽기 재검사하며 기기를 새로 조회하지 않는다.
 
 내부 전용 설정은 요청 옵션 하나나 `internalTestingOnly=true` 자가선언으로 통과하지 않는다. 실제 Xcode 출력 옵션이 IPA 옆에 있어야 하며 입력·출력 모두 `testFlightInternalTestingOnly=true`, `destination=export`, App Store Connect method와 고정 Team을 요구한다. 두 옵션, export intent/result, 성공 로그, DistributionSummary의 cert/profile/entitlements/version, 서명 IPA 전체 SHA와 app manifest, archive Info.plist·source를 연결한다. IPA 안의 내부 전용 표지를 증명했다고 주장하지 않으며 영수증은 `ipaEmbeddedInternalOnlyFlagVerified=false`와 export 근거 범위를 명시한다. 외부 testers 허용 입력은 검사 시작 전에 실패한다.
 
@@ -43,7 +47,7 @@ privacy는 **실제 IPA에서 꺼낸 바이너리와 내장 manifest**를 검사
 python3 -B Scripts/ipad-test-runtime/test_testflight.py
 ```
 
-unittest는 native 명령 경계만 mock하고 실제 JSON/plist/zip/tar/hash 검증을 실행한다. 정상 Apple profile의 넓은 허용 범위와 앱 그룹 확대 거부, 누락·변조·다른 bundle/team/prefix·debug 서명·구버전·내부 전용 export 근거 누락·privacy 경고 exit0·도구 실패를 확인한다. 기존 로컬 보존 자료가 있으면 55개 파일·tar·독립 복원본을 mock 없이 읽는다. fixture의 정상 예시는 단위검사이며 실제 IPA의 통과로 해석하지 않는다.
+unittest는 native 명령 경계만 mock하고 실제 JSON/plist/zip/tar/hash 검증을 실행한다. 정상 Apple profile의 넓은 허용 범위와 앱 그룹 확대 거부, 누락·변조·다른 bundle/team/prefix·debug 서명·구버전·내부 전용 export 근거 누락·privacy 경고 exit0·도구 실패를 확인한다. 77→78·90→91, 같거나 낮은 후보 거부, artifact/metadata/preservation의 build·marketing version 불일치, 과거 보존 기록을 현재 build와 섞는 경우, 동적 파일 수와 manifest 개수·목록·총 바이트 변조도 검사한다. 기존 로컬 보존 자료가 있으면 과거 55개 파일·tar·독립 복원본을 mock 없이 읽는다. fixture의 정상 예시는 단위검사이며 실제 IPA의 통과나 현재 기기 baseline의 최신성 증명으로 해석하지 않는다.
 
 2026-11-05 실제 검사 대상은 공식 `71091dfc01d909bb365973539940bdd4b3de4dd4` / tree `91c4a7eb68ba48456171e4c84e98976f1a0c8b35`, build78 IPA SHA `9ebf02e98f415398174166340476614df7704bb7ecadbaa0b43cebbf2a5c8bf6`다. 당시 전체 CLI 결과는 `privacy_required_reason_missing:FileTimestamp`로 **held**였으며 `actual-ipa-preflight.json`에 보존했다. 프로파일 `30a6314d-1aaa-4bfc-b8b0-a9a346be5cee`의 공개 서명·export 검사와 보존 재검사는 수행했으나 후보 전체 통과가 아니다. privacy 추가 전 중간 통과 영수증은 `pre-privacy-superseded.json`으로 보존했고 최종 통과 근거로 사용하지 않는다. 이후 부모 공식 integration이 `79bfe34b1bed781f27984e2ed9cac870a461efff`로 이동했으므로 마지막 전체 CLI는 이전 IPA를 `official_source_readback_mismatch`로 먼저 차단했다. 이 관측은 `current-source-held.json`, 커밋된 도구의 별도 artifact privacy 재검사는 `actual-privacy-only.json`에 구분한다. 기존 입력을 수정하거나 source 검사를 우회하여 전체 CLI 통과로 만들지 않는다.
 

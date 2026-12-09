@@ -10,9 +10,12 @@ import CoreGraphics
 // MARK: - Steps, layouts and targets
 
 /// One card of the tour: what it teaches. `allCases` is the tour's order, where things are: the
-/// picture first, then the bar from left to right, then down the laptop half.
+/// picture first, then the bar from left to right, then what is behind its last button (the
+/// clipboard and the Mac's sound, `sharing`, then Settings itself), then down the laptop half.
+/// `sharing` came with tour version 2 (0.6: `TourPolicy.version`), saved as "sharing" in
+/// `Sill.tourSeen`; a build from before it ignores the name.
 enum TourTopic: String, CaseIterable, Comparable {
-    case touch, bar, settings, laptop
+    case touch, bar, sharing, settings, laptop
 
     static func < (a: TourTopic, b: TourTopic) -> Bool { a.rank < b.rank }
     private var rank: Int { TourTopic.allCases.firstIndex(of: self) ?? 0 }
@@ -23,7 +26,10 @@ enum TourTopic: String, CaseIterable, Comparable {
 /// inner display, an iPad, an iPad window narrower than 600 pt), the window bar and the keys under
 /// the picture's half; and a phone held upright (`PhonePortraitLayout`: the picture in a 16:10 pane
 /// at the top, then row 1 with Apps, Aa, Keyboard, Desktop and Settings, the thumbnails, six keys
-/// and the trackpad; the Duo's outer display upright too).
+/// and the trackpad; the Duo's outer display upright too). A phone with Larger Picture in effect (the
+/// switch on while a window streams: no thumbnails, a taller picture) is still `.phone` to the rule,
+/// so switching it, or a switch between the Desktop and a window that brings it or takes it away, is
+/// no turn; only its bar card's targets and words differ (`thumbnails`).
 enum TourLayout: String, Hashable {
     case landscape, portrait, phone
 
@@ -31,13 +37,17 @@ enum TourLayout: String, Hashable {
     var upright: Bool { self != .landscape }
 }
 
-/// What a step lights: each reported by its view as a frame in the stream screen's space.
+/// What a step lights: each reported by its view as a frame in the stream screen's space. `apps` is
+/// a phone's row 1 Apps button, lit only where the thumbnails are hidden (Larger Picture); `menus`
+/// the Menus button, which reports itself wherever it is drawn (MacMenuButton), so only while the
+/// Mac sent menus and the bar has room for it.
 enum TourTarget: String, CaseIterable, Hashable {
-    case stream, strip, textSize, keyboard, settings, keys, trackpad
+    case stream, apps, strip, menus, textSize, keyboard, settings, keys, trackpad
 }
 
 /// What this device remembers (UserDefaults `Sill.tourSeen`, `Sill.tourSkipped`): the steps passed
-/// with Next or Done, and whether Skip was ever tapped.
+/// with Next or Done, and whether Skip was ever tapped. Beside them `Sill.tourVersion`, the tour's
+/// version they are of: a memory of an older one is cleared once (`TourPolicy.upgraded`).
 struct TourMemory: Equatable {
     var seen: Set<TourTopic> = []
     var skipped = false
@@ -148,19 +158,44 @@ struct TourPlacement: Equatable {
 
 // MARK: - The words
 
-/// A stretch of a row's words; `strong` is a control's name, set semibold.
+/// A stretch of a row's words; `strong` is a control's name, set semibold; `isNew` the "New:" that
+/// starts a row about what this version adds (`TourPolicy.newPrefix`), set semibold in the accent.
 struct TourSpan: Equatable {
     var text: String
     var strong = false
+    var isNew = false
 }
 
 struct TourRow: Equatable {
     /// An SF Symbol (iOS 17.0 or older), decorative: VoiceOver never reads it.
     var symbol: String
     var spans: [TourSpan]
-    /// What VoiceOver reads for the row (the key row's caps by their full names).
+    /// What VoiceOver reads for the row (the key row's caps by their full names; "New:" with it).
     var spoken: String
     var text: String { spans.map(\.text).joined() }
+    /// The row starts with "New:": it is about what this version adds.
+    var isNew: Bool { spans.first?.isNew == true }
+}
+
+/// What some of the words depend on, on this Mac and this device as they are now (StreamScreen
+/// builds it at each render): a row about something this Mac or this device lacks is left out or
+/// worded for that, never said wrong. An older Mac (Sill for Mac 0.5.1) has no clipboard and no
+/// sound, and its Virtual Display is off unless turned on there.
+struct TourFeatures: Equatable {
+    /// The Menus button is on screen (its target reported: the Mac sent menus, and the bar holds it).
+    var menus: Bool
+    /// This device's Three-Finger Gestures are on, and the Mac takes them (its window list says so).
+    var gestures: Bool
+    /// The Mac's Virtual Display setting is on.
+    var virtualDisplay: Bool
+    /// The Mac shares its clipboard (its window list says so).
+    var clipboard: Bool
+    /// Paste on ‹Mac› Right Away, this device's own (on unless turned off).
+    var pasteRightAway: Bool
+    /// The Mac has sound: its settings carry Send Audio, on or off.
+    var sound: Bool
+    /// The Settings panel offers Larger Picture here: an iPhone without a hinge, where it is larger.
+    var largerPicture: Bool
 }
 
 struct TourCopy: Equatable {
@@ -177,10 +212,10 @@ enum TourPolicy {
     /// A second after the picture, or after a turn, with nothing happening in it.
     static let beat = 1.0
 
-    /// Every step of a layout, in order. Under VoiceOver the picture's step goes: VoiceOver takes
-    /// its gestures for itself, and the picture is no accessibility element.
+    /// Every step of a layout, in order: four sideways, five upright. Under VoiceOver the picture's
+    /// step goes: VoiceOver takes its gestures for itself, and the picture is no accessibility element.
     static func steps(_ layout: TourLayout, voiceOver: Bool) -> [TourTopic] {
-        let all: [TourTopic] = layout == .landscape ? [.touch, .bar, .settings] : [.touch, .bar, .settings, .laptop]
+        let all: [TourTopic] = layout == .landscape ? [.touch, .bar, .sharing, .settings] : [.touch, .bar, .sharing, .settings, .laptop]
         return voiceOver ? all.filter { $0 != .touch } : all
     }
 
@@ -192,11 +227,19 @@ enum TourPolicy {
 
     /// What each step lights. Sideways and on a phone upright the Keyboard button is in the bar (a
     /// phone's row 1, over the thumbnails); in the halves the keyboard is a cap in the key row, part
-    /// of `keys`.
-    static func targets(_ topic: TourTopic, _ layout: TourLayout) -> [TourTarget] {
+    /// of `keys`. The Menus button is lit where it is drawn (after the strip; a phone's at the end of
+    /// row 2, under Settings); while it is not (no menus from the Mac, or no room), the rest are.
+    /// `thumbnails`: false for a phone with Larger Picture in effect (a window streaming with the
+    /// switch on: PhonePortraitLayout.largerPicture(switchOn:streaming:)), whose thumbnails are
+    /// hidden: its bar card lights Apps, Menus, Aa and Keyboard in row 1. With the Desktop streaming
+    /// the switch changes nothing, and the thumbnails show. The clipboard's and the sound's card
+    /// lights the Settings button, where their switches are.
+    static func targets(_ topic: TourTopic, _ layout: TourLayout, thumbnails: Bool = true) -> [TourTarget] {
         switch topic {
         case .touch: return [.stream]
-        case .bar: return layout == .portrait ? [.strip, .textSize] : [.strip, .textSize, .keyboard]
+        case .bar where layout == .phone && !thumbnails: return [.apps, .menus, .textSize, .keyboard]
+        case .bar: return layout == .portrait ? [.strip, .menus, .textSize] : [.strip, .menus, .textSize, .keyboard]
+        case .sharing: return [.settings]
         case .settings: return [.settings]
         case .laptop: return [.keys, .trackpad]
         }
@@ -231,6 +274,21 @@ enum TourPolicy {
     }
 
     // MARK: Memory
+
+    /// The tour's version: 2 since 0.6, whose cards mark what's new and show once more to every device
+    /// that saw or skipped version 1's (0.5 and 0.5.1 stored none). Raise it, and mark the new rows,
+    /// when a release's tour should show once more.
+    static let version = 2
+
+    /// What is saved, as this version reads it (TourStore, at the stream screen): a memory of an older
+    /// version's tour, or with no version at all (a fresh install, and 0.5 and 0.5.1, which stored
+    /// none), is cleared, nothing seen and not skipped, and `write` says to store that with this
+    /// version, so the tour shows once more and once only; this version's memory, or a later build's
+    /// (back on this one after a downgrade), is kept as it is, and its version never lowered.
+    static func upgraded(_ saved: TourMemory, savedVersion: Int?) -> (memory: TourMemory, write: Bool) {
+        guard let v = savedVersion, v >= version else { return (TourMemory(), true) }
+        return (saved, false)   // this version's, or a later build's: kept, never lowered
+    }
 
     /// Next or Done passed a step.
     static func passed(_ t: TourTopic, _ m: TourMemory) -> TourMemory {
@@ -358,15 +416,17 @@ enum TourPolicy {
         return lit.isNull || lit.isEmpty ? nil : lit
     }
 
-    /// The cutout's corner radius: the picture's 12 plus the outset; the bar's buttons and the
-    /// laptop half's caps and pad, 20.
+    /// The cutout's corner radius: the picture's 12 plus the outset; the bar's buttons (Settings for
+    /// the clipboard's and the sound's card too) and the laptop half's caps and pad, 20.
     static func radius(_ topic: TourTopic) -> CGFloat {
         topic == .touch ? 16 : 20
     }
 
     /// Where the card goes, in the screen's space (§6.3). `card` is its width and the height its
     /// words want there; `targets` the union of what its step lights (nil before they are
-    /// measured: centred in the picture); `stream` the picture's panel.
+    /// measured: centred in the picture); `stream` the picture's panel; `room`, with Larger Picture
+    /// on a phone, the room the picture's frame sits at the top of, which counts as the picture's
+    /// half (so a card can stand in the black under a short picture, its tail at row 1).
     ///
     /// - The picture's step: centred in the picture. Too tall for the picture, it grows toward the
     ///   top margin, then, upright without a crease, toward the bottom margin.
@@ -391,14 +451,16 @@ enum TourPolicy {
     /// - The book pose (the Duo half-folded sideways, `info` its fold): a card that would cross the
     ///   fold goes onto the page its middle is on, or the other when only that one holds it.
     static func place(card: CGSize, targets: CGRect?, isStream: Bool, screen: CGSize, layout: TourLayout,
-                      stream: CGRect, bottomInset: CGFloat, fold info: FoldInfo = .inferred) -> TourPlacement {
+                      stream: CGRect, room: CGRect? = nil, bottomInset: CGFloat, fold info: FoldInfo = .inferred) -> TourPlacement {
         let w = card.width
         let h = max(0, card.height)
         let top = margin
         let bottom = max(top, screen.height - margin - max(0, bottomInset))
         let fold = crease(screen, info)
-        // Upright, how low a card goes while it stays in the picture's half.
-        let pictureBottom = min(bottom, max(top, min(stream.maxY - gap, fold.map { $0 - margin } ?? .infinity)))
+        // Upright, how low a card goes while it stays in the picture's half: the picture's, or with
+        // Larger Picture its room's, which a short picture leaves black below it.
+        let half = room ?? stream
+        let pictureBottom = min(bottom, max(top, min(half.maxY - gap, fold.map { $0 - margin } ?? .infinity)))
 
         func x(centredOn mid: CGFloat) -> CGFloat {
             DuoPosture.offTheFold(x: clamped(mid), width: w, screenWidth: screen.width, margin: margin, fold: info)
@@ -491,53 +553,132 @@ enum TourPolicy {
         count > 1 ? "\(copy.title), \(count)단계 중 \(index + 1)단계" : copy.title
     }
 
+    /// What starts a row about what this version's tour adds (a row built with `new: true`): drawn
+    /// semibold in the accent (TourCard.attributed), and read by VoiceOver with the row ("New: Pinch
+    /// to zoom…"). Which rows carry it is this version's: the next tour version clears its marks.
+    static let newPrefix = "새 기능:"
+
     /// A step's card. ‹Mac› is the Mac's name ("your Mac" when there is none yet); ‹device› is
     /// "iPad" or "iPhone". Under VoiceOver the rows that name a gesture say VoiceOver's way instead,
-    /// and the trackpad's rows go (the trackpad is no accessibility element). `keysOnItsSide`: the
+    /// or go (the trackpad's, Reverse Scrolling's and the thumbnail hold's: the trackpad is no
+    /// accessibility element, and VoiceOver has no drag or hold of its own). `keysOnItsSide`: the
     /// iPhone Duo open (its inner display), which shows the keys and the trackpad with the device
-    /// turned on its side, so its words say so where an iPhone's say upright.
+    /// turned on its side, so its words say so where an iPhone's say upright. `thumbnails`: false for
+    /// a phone with Larger Picture in effect (a window streaming with the switch on), whose bar card
+    /// is about Apps where the thumbnails were. `features`: what this Mac and this device have now;
+    /// a row about what they lack is left out or worded for that.
+    ///
+    /// Tour version 2 (0.6; Noah, 2026-10-31: "Mark the new features with 'New:' and make the tutorial
+    /// run for anyone who launches this version for the first time. You don't need to explain the Aa
+    /// stuff, maybe add an explanation with Virtual Desktop's explanation"): the rows about what is new
+    /// since the tour was written start with "New:" (`newPrefix`): what 0.6 adds, and what came after the
+    /// tour of 0.5 without a card of its own (the Menus button, the three-finger gestures, Virtual
+    /// Display in either form), which that tour never explained. Aa is named only in the Virtual
+    /// Display row.
     static func copy(_ t: TourTopic, _ layout: TourLayout, mac: String, device: String,
-                     voiceOver: Bool, firstOfRun: Bool, keysOnItsSide: Bool = false) -> TourCopy {
-        let mac = mac.isEmpty ? "사용 중인 Mac" : mac
+                     voiceOver: Bool, firstOfRun: Bool, keysOnItsSide: Bool = false, thumbnails: Bool = true,
+                     features: TourFeatures) -> TourCopy {
+        let mac = mac.isEmpty ? "Mac" : mac
         let iPad = device == "iPad"
-        let keyboardRow = row("keyboard", [strong("키보드"), plain("로 화면 키보드나 외장 키보드를 사용해 \(mac)에 입력합니다.")])
         switch t {
         case .touch:
             var rows = [row("hand.tap", [strong("탭"), plain("하면 클릭합니다.")]),
-                        row("contextualmenu.and.cursorarrow", [strong("길게 터치"), plain("하면 오른쪽 클릭합니다.")]),
-                        row("hand.draw", [strong("드래그"), plain("하면 스크롤합니다.")])]
-            if iPad { rows.append(row("applepencil", [strong("Apple Pencil"), plain("을 마우스처럼 사용할 수 있습니다.")])) }
+                        row("contextualmenu.and.cursorarrow", [strong("두 손가락으로 짧게 탭"), plain("하면 오른쪽 클릭합니다.")]),
+                        row("hand.draw", [strong("드래그"), plain("하면 스크롤합니다. 손가락을 길게 누른 채 드래그하면 창을 이동하거나 텍스트를 선택합니다.")])]
+            if iPad { rows.append(row("applepencil", [strong("Apple Pencil"), plain("로 드래그하면 마우스처럼 창을 이동하거나 텍스트를 선택할 수 있습니다.")])) }
+            // Pinch to zoom (StreamZoom, PR #196): this device's alone, 1× to 5× about the pinch;
+            // zoomed in, two fingers are the picture's and one finger still the Mac's.
+            rows.append(row("plus.magnifyingglass", [strong("두 손가락 오므리기·펼치기"), plain("로 화면을 최대 5배까지 확대합니다. 확대된 화면은 두 손가락으로 이동합니다. 한 손가락으로는 \(mac)에서 탭하거나 길게 누른 채 드래그할 수 있습니다.")], new: true))
+            // The three-finger gestures (TrackpadGestures, the Mac's GestureChords): only while this
+            // device's switch is on and the Mac takes them. The pinch and the spread are the Settings
+            // panel's rows.
+            if features.gestures {
+                rows.append(row("hand.raised.fingers.spread", [strong("세 손가락으로 쓸어넘기기"), plain("를 사용하세요. 위로는 미션 컨트롤, 아래로는 앱 윈도우 보기, 좌우로는 데스크탑 공간 전환을 실행합니다.")], new: true))
+            }
             let hint: String
             switch layout {
             case .landscape: hint = "\(mac) 화면이 도구 막대 아래를 채웁니다."
             case .portrait: hint = "\(mac) 화면이 위쪽 절반을 채웁니다."
             case .phone: hint = "\(mac) 화면이 맨 위에 표시됩니다."
             }
-            return TourCopy(title: "탭, 길게 터치, 드래그", subtitle: "여기서 조작하면 \(mac)에 반영됩니다.", rows: rows, hint: hint)
+            return TourCopy(title: "탭·길게 누르기·드래그·확대", subtitle: "여기서 조작하면 \(mac)에 반영됩니다.", rows: rows, hint: hint)
         case .bar:
             var rows: [TourRow]
-            // Aa sizes a window, never the Desktop (the Mac ignores a viewport's scale for it), and
-            // the first picture is the Desktop: the rows say whose text it is.
             if voiceOver {
-                rows = [row("hand.point.up.left", [strong("각 창"), plain("에서 닫기, 최소화, 전체 화면, 좌우 이동을 사용할 수 있습니다. 위아래로 쓸어넘겨 동작을 들으세요.")]),
-                        row("textformat.size", [strong("글자 크기"), plain("로 \(mac) 창의 글자를 키우거나 줄입니다. 항목 위에서 위아래로 쓸어넘기세요.")])]
+                rows = [row("hand.point.up.left", [strong("각 창"), plain("에는 닫기, 최소화, 전체 화면, 좌우 이동 동작이 있습니다. 위아래로 쓸어넘겨 동작을 확인하세요.")])]
             } else {
-                rows = [row("hand.point.up.left", [strong("길게 터치"), plain("하면 창을 닫거나 최소화하거나 전체 화면으로 전환할 수 있습니다. 누른 채 드래그하면 창이 이동합니다.")]),
-                        row("textformat.size", [strong("Aa"), plain("를 터치한 채 밀면 창의 글자를 키우거나 줄일 수 있습니다.")])]
+                rows = [row("hand.point.up.left", [strong("창 썸네일을 길게 누르면"), plain(" 닫기, 최소화, 전체 화면 버튼이 나타납니다. 누른 채 드래그하면 창을 이동합니다.")])]
+            }
+            // A phone with Larger Picture has no thumbnails: windows come from Apps, which shows an
+            // open app's next window when it is chosen again (AppDrawer).
+            if layout == .phone && !thumbnails {
+                rows[0] = voiceOver
+                    ? row("magnifyingglass", [strong("앱"), plain("에서 \(mac)의 앱을 볼 수 있습니다. 실행 중인 앱을 다시 선택하면 다음 창이 표시됩니다.")])
+                    : row("magnifyingglass", [strong("앱"), plain("에서 \(mac)의 앱을 볼 수 있습니다. 실행 중인 앱을 다시 탭하면 다음 창이 표시됩니다.")])
+            }
+            // The Menus button (MacMenuButton): only while it is on screen.
+            if features.menus {
+                rows.append(row("filemenu.and.selection", [strong("메뉴"), plain("를 누르면 \(mac)에서 사용 중인 앱의 메뉴 막대가 열립니다.")], new: true))
+            }
+            // Virtual Display, on by default in Sill for Mac since PR #236 (HostConfig.app), with Aa in it:
+            // the only row that names Aa. Aa sizes a window, never the Desktop (dimmed over it:
+            // TextScale.selectable), and on the virtual display a window is the panel ÷ Aa's scale.
+            // On, it says so; off, where the switch is. Both forms are New: the tour never told of it.
+            let aa = voiceOver ? [plain(" "), strong("텍스트 크기"), plain("에서 위아래로 쓸어넘기면 텍스트 크기를 조절합니다.")]
+                               : [plain(" "), strong("Aa"), plain("로 텍스트 크기를 조절합니다.")]
+            if features.virtualDisplay {
+                rows.append(row("display", [strong("가상 디스플레이"), plain("가 켜져 있습니다. 선택한 창은 \(mac)의 별도 디스플레이에서 스트리밍되어 다른 창에 가려져도 계속 갱신됩니다.")] + aa, new: true))
+            } else {
+                rows.append(row("display", [strong("가상 디스플레이"), plain("를 설정에서 켜면 선택한 창을 \(mac)의 별도 디스플레이에서 스트리밍합니다. 다른 창에 가려져도 계속 갱신됩니다.")] + aa, new: true))
             }
             // The Keyboard button is the bar's sideways and a phone's upright; the halves' keyboard
-            // is a cap, which the laptop card names.
-            if layout != .portrait { rows.append(keyboardRow) }
+            // is a cap, which the laptop card names. A hardware keyboard's keys go to the Mac without
+            // it (HardwareKeyboardPolicy), and with one attached it brings iPadOS's keyboard bar.
+            if layout != .portrait {
+                rows.append(row("keyboard", [strong("키보드"), plain("를 누르면 \(mac)에 입력할 화면 키보드가 열립니다.")]))
+                rows.append(row("keyboard.badge.ellipsis", [strong("외장 키보드"), plain("는 Esc 키를 포함해 \(mac)에 바로 입력됩니다. "), strong("키보드"), plain("를 누르면 키보드 막대가 열립니다.")], new: true))
+            }
             let hint: String
             switch layout {
-            case .landscape: hint = "상단 도구 막대의 ‘앱’ 다음에 있습니다."
-            case .portrait: hint = "화면 아래 도구 막대의 ‘앱’ 다음에 있습니다."
-            case .phone: hint = "화면 아래 첫째 줄에는 Aa와 키보드, 둘째 줄에는 창이 있습니다."
+            case .landscape: hint = "상단 도구 막대의 앱 버튼 다음에 있습니다."
+            case .portrait: hint = "화면 아래 도구 막대의 앱 버튼 다음에 있습니다."
+            case .phone where !thumbnails: hint = features.menus ? "화면 아래 버튼 줄에 앱, 메뉴, Aa, 키보드가 있습니다."
+                                                                 : "화면 아래 버튼 줄에 앱, Aa, 키보드가 있습니다."
+            case .phone: hint = features.menus ? "화면 아래 첫째 줄에 Aa와 키보드, 둘째 줄에 창과 메뉴가 있습니다."
+                                               : "화면 아래 첫째 줄에 Aa와 키보드, 둘째 줄에 창이 있습니다."
             }
-            return TourCopy(title: "창과 글자 크기", subtitle: nil, rows: rows, hint: hint)
+            let title = features.menus ? "창과 메뉴" : "창"
+            return TourCopy(title: title, subtitle: nil, rows: rows, hint: hint)
+        case .sharing:
+            // The clipboard both ways (docs/clipboard-plan.md) and the Mac's sound (docs/audio-plan.md),
+            // both new, their switches behind the Settings button: only what this Mac has, and an older
+            // Mac's update. A password manager's copies go like any other (2026-10-29), so no row
+            // speaks of them.
+            var rows: [TourRow] = []
+            if features.clipboard {
+                rows.append(row("doc.on.clipboard", [plain(""), strong("클립보드 공유"), plain("를 켜면 \(mac)에서 복사한 텍스트를 이 \(device)에 붙여넣을 수 있습니다.")], new: true))
+                rows.append(row("doc.on.doc", [plain("이 \(device)에서 복사한 뒤 Sill로 돌아오세요. "), strong("\(mac)에 붙여넣기"),
+                                               plain("를 알림이나 설정에서 누르면"),
+                                               plain(features.pasteRightAway ? " \(mac)의 커서 위치에 붙여넣습니다." : " \(mac)의 클립보드로 보냅니다.")], new: true))
+            }
+            if features.sound {
+                rows.append(row("speaker.wave.2", [strong("Mac 소리 전송"), plain("은 베타 기능으로 \(mac)의 소리를 이 기기에서 재생합니다. "), strong("이 기기 음소거"), plain("를 켜면 이 \(device)에서만 소리가 꺼집니다.")], new: true))
+            }
+            if !features.clipboard && !features.sound {
+                rows.append(row("arrow.down.circle", [strong("\(mac)의 Sill 업데이트"), plain("로 이 \(device)와 복사·붙여넣기를 주고받고 Mac의 소리를 들을 수 있습니다.")], new: true))
+            }
+            let title = features.clipboard == features.sound ? "클립보드와 소리" : features.clipboard ? "클립보드" : "소리"
+            return TourCopy(title: title, subtitle: nil, rows: rows,
+                            hint: layout == .phone ? "화면 아래 버튼 줄의 마지막에 있는 설정에서 찾을 수 있습니다." : "도구 막대 마지막에 있는 설정에서 찾을 수 있습니다.")
         case .settings:
             var rows = [row("xmark.circle", [strong("연결 해제"), plain("는 설정 맨 아래에 있습니다.")]),
-                        row("questionmark.circle", [strong("사용 안내"), plain("도 같은 곳에 있습니다. 안내를 다시 보려면 선택하세요.")])]
+                        row("questionmark.circle", [strong("사용 안내"), plain("도 같은 곳에서 다시 볼 수 있습니다.")])]
+            // This device's own new switches (its Settings group): a finger's drag and a thumbnail's
+            // hold, which VoiceOver has no way of its own to make.
+            if !voiceOver {
+                rows.append(row("arrow.up.arrow.down", [strong("스크롤 방향 반전"), plain("을 켜면 손가락 드래그와 화면 트랙패드의 두 손가락 스크롤 방향이 반대로 바뀝니다.")], new: true))
+                rows.append(row("timer", [strong("창 조작 버튼 표시 대기 시간"), plain("으로 창 썸네일을 길게 눌렀을 때 조작 버튼이 나타나기까지 걸리는 시간을 정합니다.")], new: true))
+            }
             if layout == .landscape {
                 let turn = keysOnItsSide ? "\(device)를 가로로 돌리세요" : "\(device)를 세로로 세우세요"
                 rows.append(row(iPad ? "ipad" : "iphone", [strong(turn), plain(". 트랙패드와 키가 표시됩니다.")]))
@@ -555,22 +696,36 @@ enum TourPolicy {
             }
             // A phone's keyboard is row 1's button, which the bar card names; the halves' is a cap.
             if layout != .phone {
-                rows.append(row("keyboard", [strong("키보드 키"), plain("로 화면 키보드나 외장 키보드를 사용해 \(mac)에 입력합니다.")]))
+                rows.append(row("keyboard", [strong("키보드 키"), plain("를 누르면 \(mac)에 입력할 화면 키보드가 열립니다.")]))
+                rows.append(row("keyboard.badge.ellipsis", [strong("외장 키보드"), plain("는 Esc 키를 포함해 \(mac)에 바로 입력됩니다. "), strong("키보드 키"), plain("를 누르면 키보드 막대가 열립니다.")], new: true))
             }
             if !voiceOver {
-                rows.append(row("cursorarrow.click.2", [strong("두 손가락으로 탭"), plain("하면 트랙패드에서 오른쪽 클릭합니다.")]))
+                rows.append(row("cursorarrow.click.2", [strong("두 손가락으로 짧게 탭"), plain("하면 트랙패드에서 오른쪽 클릭합니다.")]))
                 rows.append(row("hand.draw", [plain("트랙패드를 "), strong("길게 터치"), plain("한 채 "), strong("드래그"), plain("하면 창을 이동하거나 텍스트를 선택할 수 있습니다.")]))
             }
-            let subtitle = keysOnItsSide ? "가로로 돌리면 키와 트랙패드가 표시됩니다." : "세로로 세우면 키와 트랙패드가 표시됩니다."
-            return TourCopy(title: "키와 트랙패드", subtitle: firstOfRun ? subtitle : nil,
-                            rows: rows, hint: layout == .phone ? "창 아래에 키가, 그 아래에 트랙패드가 있습니다."
-                                                               : "도구 막대 아래에 키가, 그 아래에 트랙패드가 있습니다.")
+            // Larger Picture (docs/larger-picture-plan.md), where the Settings panel offers it: on this
+            // card, upright's alone, which a phone is always offered at its first upright turn (the
+            // Settings card's would miss a tour taken sideways).
+            if layout == .phone && features.largerPicture {
+                rows.append(row("rectangle.expand.vertical", [strong("화면 크게 보기"), plain("를 설정에서 켜면 썸네일 대신 창 화면이 키보드가 열리는 위치까지 커집니다.")], new: true))
+            }
+            let subtitle = keysOnItsSide ? "기기를 가로로 돌리면 키와 트랙패드가 표시됩니다." : "기기를 세로로 세우면 키와 트랙패드가 표시됩니다."
+            let hint: String
+            switch layout {
+            case .landscape, .portrait: hint = "도구 막대 아래에 키 줄과 트랙패드가 차례로 있습니다."
+            case .phone: hint = thumbnails ? "창 아래에 키 줄과 트랙패드가 차례로 있습니다." : "버튼 아래에 키 줄과 트랙패드가 차례로 있습니다."
+            }
+            return TourCopy(title: "키와 트랙패드", subtitle: firstOfRun ? subtitle : nil, rows: rows, hint: hint)
         }
     }
 
     private static func strong(_ text: String) -> TourSpan { TourSpan(text: text, strong: true) }
     private static func plain(_ text: String) -> TourSpan { TourSpan(text: text, strong: false) }
-    private static func row(_ symbol: String, _ spans: [TourSpan], spoken: String? = nil) -> TourRow {
-        TourRow(symbol: symbol, spans: spans, spoken: spoken ?? spans.map(\.text).joined())
+    /// A row; `new`: about what this version adds, so "New: " goes ahead of its words, the same in
+    /// what VoiceOver reads.
+    private static func row(_ symbol: String, _ spans: [TourSpan], spoken: String? = nil, new: Bool = false) -> TourRow {
+        let mark = new ? [TourSpan(text: newPrefix, strong: true, isNew: true), TourSpan(text: " ")] : []
+        let all = mark + spans
+        return TourRow(symbol: symbol, spans: all, spoken: spoken.map { mark.map(\.text).joined() + $0 } ?? all.map(\.text).joined())
     }
 }

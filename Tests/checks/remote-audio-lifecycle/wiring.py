@@ -39,19 +39,28 @@ def wired(source: str) -> bool:
 
 source = pathlib.Path(sys.argv[1]).read_text()
 assert wired(source), "coordinator bypasses the tested capture lifecycle"
+# wired()가 읽는 구간 안의 호출만 변형한다. 앞선 부가 함수의 동명 호출은 보존한다.
 mutants = [
-    "remoteAudioLifecycle.scheduleStop",
-    "await self.remoteAudioCapture.stop()",
-    "remoteAudioLifecycle.waitUntilIdle()",
-    "remoteAudioLifecycle.waitToStart",
-    "remoteAudioLifecycle.acquireStart",
-    "remoteAudioLifecycle.settleStart(start)",
-    "remoteAudioLifecycle.isStopping",
+    ("private func stopRemoteAudioIfIdle()", "private func revokeRemoteAudio", "remoteAudioLifecycle.scheduleStop"),
+    ("private func stopRemoteAudioIfIdle()", "private func revokeRemoteAudio", "await self.remoteAudioCapture.stop()"),
+    ("private func revokeRemoteAudio", "private func canEnableRemoteAudio", "remoteAudioLifecycle.waitUntilIdle()"),
+    ("private func controlRemoteAudio", "private func sendCatalog", "remoteAudioLifecycle.waitToStart"),
+    ("private func controlRemoteAudio", "private func sendCatalog", "remoteAudioLifecycle.acquireStart"),
+    ("private func controlRemoteAudio", "private func sendCatalog", "remoteAudioLifecycle.settleStart(start)"),
+    ("private func controlRemoteAudio", "private func sendCatalog", "remoteAudioLifecycle.isStopping"),
 ]
-for marker in mutants:
-    assert marker in source, marker
-    assert not wired(source.replace(marker, "bypassedLifecycle", 1)), marker
-off_call = "            stopRemoteAudioIfIdle()\n            return\n        }\n        guard canEnableRemoteAudio"
-assert off_call in source, "OFF branch shape changed; update the deletion witness"
-assert not wired(source.replace(off_call, "            return\n        }\n        guard canEnableRemoteAudio", 1)), "OFF stop deletion survived"
+for start, end, marker in mutants:
+    begin = source.index(start)
+    finish = source.index(end, begin)
+    target = source[begin:finish]
+    assert marker in target, marker
+    mutated = source[:begin] + target.replace(marker, "bypassedLifecycle", 1) + source[finish:]
+    assert not wired(mutated), marker
+control_begin = source.index("private func controlRemoteAudio")
+off_begin = source.index("if !request.enabled {", control_begin)
+off_end = source.index("guard canEnableRemoteAudio", off_begin)
+off = source[off_begin:off_end]
+assert off.count("stopRemoteAudioIfIdle()") == 1, "OFF stop call missing or ambiguous"
+mutated = source[:off_begin] + off.replace("stopRemoteAudioIfIdle()", "/* deleted OFF stop */", 1) + source[off_end:]
+assert not wired(mutated), "OFF stop deletion survived"
 print(f"remote audio coordinator wiring: {len(mutants) + 1} of {len(mutants) + 1} mutants caught")

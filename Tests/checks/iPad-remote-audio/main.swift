@@ -25,11 +25,12 @@ private final class Probe {
     var requests: [(ObjectIdentifier, RemoteAudioSubscription)] = []
     var stops = 0
     var played: [Data] = []
+    var playedSubscriptions: [UUID] = []
     var updates: [IPadRemoteAudioController.Status] = []
     lazy var control = IPadRemoteAudioController(
         send: { [unowned self] in requests.append(($0, $1)) },
         stop: { [unowned self] in stops += 1 },
-        play: { [unowned self] packet, _ in played.append(packet) },
+        play: { [unowned self] packet, requestID in played.append(packet); playedSubscriptions.append(requestID) },
         changed: { [unowned self] in updates.append($0) })
     var id: ObjectIdentifier { ObjectIdentifier(peer) }
     var otherID: ObjectIdentifier { ObjectIdentifier(other) }
@@ -95,6 +96,7 @@ struct Check {
         expect(p.played.isEmpty, "audio must come from current peer")
         p.packet()
         expect(p.played == [Data([33])], "matching ACK admits current peer packet")
+        expect(p.playedSubscriptions == [on.requestID], "play receives the exact acknowledged subscription UUID")
         let before = p.stops
         p.control.toggle()
         let off = p.last
@@ -204,6 +206,7 @@ struct Check {
         expect(StreamMessage.parseHeader(message)?.kind == .remoteAudioControl, "actual adapter sends kind200")
         let on = Wire.decode(RemoteAudioSubscription.self, from: message.subdata(in: 14..<message.count))!
         expect(on.enabled, "transport payload is ON")
+        expect(c.sound.sessionEnds == 1, "new CCR request retires the upstream sound session once")
         expect(!c.receiveRemoteAudio(header(.frame), Data(), from: old), "audio adapter leaves video route alone")
         expect(c.receiveRemoteAudio(header(.audio), Data([1]), from: old), "audio route consumes kind33")
         await drain()
@@ -212,11 +215,13 @@ struct Check {
         _ = c.receiveRemoteAudio(header(.audio), Data([2]), from: old)
         await drain()
         expect(c.remoteAudio.packets == [Data([2])], "adapter processes ACK before following audio")
+        expect(c.remoteAudio.subscriptions == [on.requestID], "actual adapter preserves the acknowledged playback ticket")
         _ = c.receiveRemoteAudio(header(.audio), Data([3]), from: old)
         c.toggleRemoteAudio()
         let offData = old.writes.last!
         let off = Wire.decode(RemoteAudioSubscription.self, from: offData.subdata(in: 14..<offData.count))!
         expect(!off.enabled && off.requestID != on.requestID, "actual transport sends distinct OFF")
+        expect(c.sound.sessionEnds == 1, "OFF does not invent another upstream output session stop")
         await drain()
         expect(c.remoteAudio.packets.count == 1, "OFF beats already enqueued packet")
         c.toggleRemoteAudio()

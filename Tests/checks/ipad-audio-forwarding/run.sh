@@ -1,7 +1,7 @@
 #!/bin/sh
 set -eu
 root="$(CDPATH= cd -- "$(dirname -- "$0")/../../.." && pwd)"
-out="${1:?승인된 외장 검사 출력 경로 필요}"
+out="${1:-$root/.build/checks/ipad-audio-forwarding}"
 mkdir -p "$out"
 cd "$root"
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"

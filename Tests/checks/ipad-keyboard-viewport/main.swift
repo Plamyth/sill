@@ -41,10 +41,14 @@ struct HEVCDisplayView {
 struct InputProbe {
     let bounds: CGRect
     let videoSize: CGSize
+    var zoom = StreamZoom()
+    func readZoom() -> StreamZoom { zoom }
     private var videoRect: CGRect { HEVCDisplayView.videoRect(in: bounds, videoSize: videoSize) }
     // PRODUCTION_NORMALIZED
     func point(_ point: CGPoint, clamped: Bool) -> (x: Double, y: Double)? { normalized(point, clamped: clamped) }
 }
+
+// PRODUCTION_ZOOM
 
 var checks = 0
 var failures = 0

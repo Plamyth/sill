@@ -25,7 +25,8 @@ assert "if UIDevice.current.userInterfaceIdiom == .pad {" in block(portrait, "pr
 assert "IPadWorkspaceMenu(" in block(screen, "private struct TopBar: View")
 assert "IPadWorkspaceMenu(" in block(portrait, "private func windowBar(")
 assert "IPadWorkspaceMenuTrigger(" in block(screen, "struct IPadWorkspaceMenu: View")
-assert "workspaceMenuOpen ||" in block(screen, "private var toolbarPinned:")
+assert "private var toolbarPinned:" not in screen and "toolbarAutoHide" not in screen
+assert "workspaceMenuOpen ||" in block(screen, "private var keyboardTakers:")
 assert "onOpenChange: workspaceMenuChanged" in block(screen, "private struct TopBar: View")
 assert "onOpenChange: workspaceMenuChanged" in block(portrait, "private func windowBar(")
 assert screen.count("workspaceMenuChanged: { workspaceMenuOpen = $0 }") == 2
@@ -34,7 +35,7 @@ assert 'UIAction(title: "iPad 앱 업데이트"' in block(screen, "private struc
 assert "openAppUpdate: openAppUpdate" in block(screen, "struct IPadWorkspaceMenu: View")
 content = (root / "iOSClient/ContentView.swift").read_text()
 assert 'Button("iPad 앱 업데이트"' in content and "if !client.connected {" in content
-assert '.environment(\\.openIPadAppUpdate, { appUpdatePresented = true })' in content
+assert '.environment(\\.openIPadAppUpdate, { client.appUpdatePresented = true })' in content
 types = [block(screen, "struct IPadToolbarLayout {"), block(screen, "struct BarMetrics {")]
 types.append(block(portrait, "struct PortraitMetrics {").split("    static let phone = PortraitMetrics(")[0] + "}")
 types.append("struct MacMenuButton {" + block(menus, "static func fits(") + "}")
