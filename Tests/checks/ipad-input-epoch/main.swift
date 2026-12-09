@@ -300,4 +300,22 @@ ownerView.touchesBegan([secondaryOwner], with: secondaryClick); ownerClient.flus
 check(inputs(ownerPeer).last?.event == .pointer(.rightDown, x: 0.2, y: 0.3), "cancel 뒤 새 포인터의 secondary 버튼도 허용")
 ownerView.touchesCancelled([secondaryOwner], with: nil); ownerClient.flush()
 check(inputs(ownerPeer).last?.event == .pointer(.rightUp, x: 0.2, y: 0.3), "secondary owner cancel은 대응 rightUp으로 종료")
+let auxiliary = StreamClient(), auxiliaryPeer = NWConnection()
+auxiliary.isSecondaryScene = true
+auxiliary.connection = auxiliaryPeer
+let auxiliaryEpoch = makeEpoch("aux-display")
+present(auxiliary, auxiliaryPeer, auxiliaryEpoch)
+let deniedAuxInput = auxiliary.captureInputSender()
+deniedAuxInput(.text("대상 확정 전")); auxiliary.flush()
+check(inputs(auxiliaryPeer).isEmpty, "보조 창 화면 대상 확정 전 입력 차단")
+auxiliary.secondaryPhysicalInputReady = true
+deniedAuxInput(.text("확정 전 잡힌 이전 입력")); auxiliary.flush()
+check(inputs(auxiliaryPeer).isEmpty, "이전 비허용 입력 closure가 확정 뒤에도 재사용되지 않음")
+let allowedAuxInput = auxiliary.captureInputSender()
+allowedAuxInput(.text("확정된 보조 물리 화면")); auxiliary.flush()
+check(inputs(auxiliaryPeer).count == 1 && inputs(auxiliaryPeer).last?.videoEpoch == auxiliaryEpoch.id,
+      "보조 창은 자기 영상 세대의 입력만 전송")
+auxiliary.secondaryPhysicalInputReady = false
+allowedAuxInput(.text("보조 창 폐기 후")); auxiliary.flush()
+check(inputs(auxiliaryPeer).count == 1, "보조 창 대상 폐기 뒤 이미 캡처한 입력도 차단")
 print("iPad 입력 epoch \(checks)/\(checks)")

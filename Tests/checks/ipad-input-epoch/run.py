@@ -61,6 +61,10 @@ import StreamProtocol
 func CACurrentMediaTime() -> Double { ProcessInfo.processInfo.systemUptime }
 final class StreamClient {
     let link = SessionLink()
+    var isSecondaryScene = false
+    var secondaryPhysicalInputReady = false
+    var secondaryPendingAck: (list: WindowList, peer: NWConnection)?
+    func observeDisplaySelection(_ list: WindowList, peer: NWConnection) {}
     let queue = DispatchQueue(label: "ipad.epoch.fixture")
     var inputGeneration: String? = "A"
     var lastInputAt = 0.0
@@ -69,6 +73,10 @@ final class StreamClient {
     // Menu cancellation is exercised by menu-state/scope.py, outside this input-only fixture.
     var menuRevocations = 0
     func revokeMenuRequests() { menuRevocations += 1 }
+    // App activation has a separate wire fixture. This fixture observes its revocation boundary.
+    var activationRevocations = 0
+    func cancelApplicationActivation(clearCatalog: Bool) { activationRevocations += 1 }
+    func observeApplicationActivationCatalog(_ list: WindowList, from: NWConnection) {}
     var inputPaused = false
     var shownOnlyInPictureInPicture = false
     static let reverseScrollOn = false

@@ -48,6 +48,19 @@ struct UIApplication {
 }
 @MainActor final class Client {
     static let noAutoDesktop = false
+    var isSecondaryScene = false
+    var secondarySelection: (peer: ObjectIdentifier, inventory: UUID, display: UInt32, epoch: UUID)?
+    func secondaryPeerIsAllowed(_ peer: NWConnection, macID: String?) -> Bool { false }
+    var secondaryPendingAck: (list: WindowList, peer: NWConnection)?
+    var visionInputBinding = StubPresentation()
+    var visionInputPermit: UUID?
+    let displayView = StubDisplay()
+    struct StubPresentation {
+        var isConfirmed = false
+        var epoch: VideoEpoch?
+    }
+    struct StubDisplay { func renewInputPresentation() {} }
+    func cancelVisionInputs() {}
     // EXPECTED_SOURCE
     // EXPECTED_SOURCE_STATE
     // AUTOMATIC_TICKET
