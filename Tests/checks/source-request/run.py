@@ -27,7 +27,7 @@ def block(text, signature):
         depth += (text[end] == '{') - (text[end] == '}')
         end += 1
     return text[start:end]
-methods = '\n'.join(block(text,s) for s in ['func select(_ source:', 'func selectDisplay(', 'private func requestDisplay(', 'private func request(', 'func launch(bundleID:', 'private func noteSourceIntent(', 'private func automaticTicket(', 'private func requestAutomatic(', 'private func observeSourceIntent(', 'private func beginAutomaticConnectionOpportunity(', 'private func authenticatedDisplayMacID(', 'private func observeDisplaySelection(', 'private func requestInitialDisplay(', 'private func requestAutomaticDisplay(', 'private func observeSourceSelectionAdmission(', 'private func revokeAutomaticSelection(', 'private func automaticTicketIsCurrent('])
+methods = '\n'.join(block(text,s) for s in ['func select(_ source:', 'func selectDisplay(', 'private func requestDisplay(', 'private func request(', 'func launch(bundleID:', 'private func noteSourceIntent(', 'private func automaticTicket(', 'private func requestAutomatic(', 'private func observeSourceIntent(', 'private func beginAutomaticConnectionOpportunity(', 'private func authenticatedDisplayMacID(', 'private func observeDisplaySelection(', 'private func requestInitialDisplay(', 'private func requestAutomaticDisplay(', 'private func observeSourceSelectionAdmission(', 'private func revokeAutomaticSelection(', 'private func automaticTicketIsCurrent(', 'private func restoreSecondaryDisplay(', 'private func cancelSecondaryDisplayRecovery(', 'func setSecondarySceneForeground(', 'private func setAppPresentationForeground('])
 client = (here/'Client.swift').read_text().replace('// CLIENT_METHODS', methods.replace('private ','').replace('UserDefaults.standard', 'defaults'))
 client = client.replace('// SOURCE_ADMISSION_STATE', block(text, 'private struct SourceSelectionObservation').replace('private ', '') + '\n' + '\n'.join(line.strip().replace('private ', '') for line in text.splitlines() if 'private var sourceSelectionObservation:' in line or 'private var pendingAutomaticSourceTicket:' in line))
 client = client.replace('// EXPECTED_SOURCE_STATE', next(line.strip().replace('private ', '') for line in text.splitlines() if 'private var expectedSourceIntent:' in line))
@@ -36,7 +36,7 @@ client = client.replace('// AUTOMATIC_TICKET', '\n'.join(block(text, s).replace(
 client = client.replace('// DISPLAY_TYPES', '\n'.join(block(text, s).replace('private ','') for s in ['private struct InitialDisplayOpportunity', 'private struct RememberedDisplay', 'private struct PendingDisplaySelection']))
 client = client.replace('// DISPLAY_MEMORY_STATE', next(line.strip().replace('private ', '') for line in text.splitlines() if 'private static var rememberedDisplays:' in line))
 client = client.replace('// RESUME_SOURCE',block(text,'if let resume = self.resumeSource'))
-client = client.replace('// IDLE_FALLBACK',block(text,'if let ticket = self.automaticTicket'))
+client = client.replace('// IDLE_FALLBACK',block(text,'if !self.isSecondaryScene, let ticket = self.automaticTicket'))
 consumer_path = here.parent/'ipad-extended-display/fixture.py'
 consumer_spec = importlib.util.spec_from_file_location('extended_consumer', consumer_path)
 consumer = importlib.util.module_from_spec(consumer_spec)
@@ -52,6 +52,7 @@ golden_evidence = {'path': str(golden_path.relative_to(root)), 'sha256': golden_
 inputs[golden_path.name] = golden_bytes.decode('utf-8')
 inputs['AdmissionGolden.swift'] = 'import Foundation\nlet sourceSelectionAdmissionGoldenJSON = Data(base64Encoded: "' + base64.b64encode(golden_bytes).decode() + '")!\n'
 inputs['Client.swift'] = client
+inputs['IPadInteractivePolicy.swift'] = (root/'iOSClient/IPadInteractivePolicy.swift').read_text()
 inputs['main.swift'] = (here/'main.swift').read_text()
 if args.suite == 'client': inputs['AutomaticDisplay.swift'] = (here/'AutomaticDisplay.swift').read_text()
 inputs['SessionLink.swift'] = (root/'iOSClient/SessionLink.swift').read_text().replace('import Network\n','')

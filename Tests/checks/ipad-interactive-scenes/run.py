@@ -39,8 +39,37 @@ final class NWConnection {
     var sent: [Data] = []
     func send(content: Data?, completion: Completion) { if let content { sent.append(content) } }
 }
-final class StreamClient: ObservableObject { @Published var interactivePrimaryTarget: IPadInteractiveTarget? }
+struct SavedMac: Codable {
+    var macID: String; var fingerprintData: Data?; var revoked = false; var newKey = false
+}
+enum SavedMacs {
+    static let defaultsKey = "fixture-trust"
+    static func decode(_ value: String?) -> [SavedMac] {
+        guard let bytes = value?.data(using: .utf8) else { return [] }
+        return (try? JSONDecoder().decode([SavedMac].self, from: bytes)) ?? []
+    }
+    static func automaticTarget(_ records: [SavedMac], preferredID: String) -> SavedMac? {
+        records.first { $0.macID == preferredID && !$0.revoked && !$0.newKey }
+    }
+}
+final class FixtureDefaults {
+    static let standard = FixtureDefaults()
+    var value: String?
+    func string(forKey: String) -> String? { value }
+}
+final class StreamClient: ObservableObject {
+    @Published var interactivePrimaryTarget: IPadInteractiveTarget?
+    var isSecondaryScene = false
+    var connected = true
+    struct Reconnect { var macID: String?; var remoteAllowed = true }
+    struct Session { var macID: String? }
+    var reconnect: Reconnect?
+    var session: Session?
+    var savedMacs: [SavedMac] = []
+    // CONTINUATION
+}
 '''
+    stub=stub.replace('// CONTINUATION',block(client,'func permitsInteractiveContinuation(').replace('UserDefaults.standard', 'FixtureDefaults.standard'))
     registry=block(ui,'final class IPadInteractiveScenes:')
     ack=block(client,'private func observeDisplaySelection(')
     ack='func observeDisplaySelection(_ list: WindowList, peer: NWConnection) {\n'+ack[ack.index('        guard let pending = pendingDisplaySelection'):]
@@ -64,6 +93,8 @@ final class Observer {
     var pendingDisplaySelection: Pending?; var isSecondaryScene = true; var preservesDisplayChoice = false
     var secondarySelection: (peer: ObjectIdentifier, inventory: UUID, display: UInt32, epoch: UUID)?
     var secondaryPendingAck: (list: WindowList, peer: NWConnection)?
+    var secondaryTarget: IPadInteractiveTarget? = .init(macID: "fixture-a", pin: Data(repeating: 1, count: 32))
+    var secondaryRecovery = IPadSecondaryDisplayRecovery()
     var visionInputBinding = Binding(isConfirmed: false, epoch: nil)
     var active = StreamSource.desktop; var activeDisplayID: UInt32? = 7; var displayInventoryID: UUID?
     struct Session { var macID: String? = "fixture-a" }; var session: Session? = Session(); var allowed = true

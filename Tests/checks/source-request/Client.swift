@@ -50,7 +50,13 @@ struct UIApplication {
     static let noAutoDesktop = false
     var isSecondaryScene = false
     var secondarySelection: (peer: ObjectIdentifier, inventory: UUID, display: UInt32, epoch: UUID)?
-    func secondaryPeerIsAllowed(_ peer: NWConnection, macID: String?) -> Bool { false }
+    var secondaryPeerAllowed = false
+    func secondaryPeerIsAllowed(_ peer: NWConnection, macID: String?) -> Bool { secondaryPeerAllowed }
+    var secondaryTarget: IPadInteractiveTarget?
+    var secondaryRecovery = IPadSecondaryDisplayRecovery()
+    var secondaryRecoveryCatalog: (list: WindowList, peer: NWConnection)?
+    var secondarySceneForeground = true
+    var appInForeground = true
     var secondaryPendingAck: (list: WindowList, peer: NWConnection)?
     var visionInputBinding = StubPresentation()
     var visionInputPermit: UUID?
@@ -59,7 +65,11 @@ struct UIApplication {
         var isConfirmed = false
         var epoch: VideoEpoch?
     }
-    struct StubDisplay { func renewInputPresentation() {} }
+    final class StubDisplay {
+        var foreground = true
+        func renewInputPresentation() {}
+        func setPresentationForeground(_ foreground: Bool) { self.foreground = foreground }
+    }
     func cancelVisionInputs() {}
     // EXPECTED_SOURCE
     // EXPECTED_SOURCE_STATE

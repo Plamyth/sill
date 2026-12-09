@@ -66,6 +66,8 @@ final class StreamClient {
     var secondarySceneForeground = false
     var secondaryPhysicalInputReady = false
     var secondaryPendingAck: (list: WindowList, peer: NWConnection)?
+    var secondaryRecoveryCatalog: (list: WindowList, peer: NWConnection)?
+    func restoreSecondaryDisplay(_ list: WindowList, peer: NWConnection) {}
     func observeDisplaySelection(_ list: WindowList, peer: NWConnection) {}
     let queue = DispatchQueue(label: "ipad.epoch.fixture")
     var inputGeneration: String? = "A"

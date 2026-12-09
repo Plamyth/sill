@@ -32,6 +32,7 @@ extension EnvironmentValues {
 final class IPadInteractiveScenes: ObservableObject {
     @Published private(set) var slots = IPadSceneSlots()
     @Published private(set) var target: IPadInteractiveTarget?
+    @Published private(set) var authenticatedTarget: IPadInteractiveTarget?
     private weak var primary: StreamClient?
     private var primaryObservation: AnyCancellable?
     private var pendingOpen: IPadInteractiveTarget?
@@ -47,7 +48,10 @@ final class IPadInteractiveScenes: ObservableObject {
         refreshTarget()
     }
     private func refreshTarget() {
-        let next = primary?.interactivePrimaryTarget
+        let authenticated = primary?.interactivePrimaryTarget
+        if authenticatedTarget != authenticated { authenticatedTarget = authenticated }
+        let continuing = target.flatMap { primary?.permitsInteractiveContinuation($0) == true ? $0 : nil }
+        let next = authenticated ?? continuing
         guard target != next else { return }
         pendingOpen = nil
         // Cancel the old peer before exposing another primary Mac. Keep the OS window reusable.
@@ -55,16 +59,21 @@ final class IPadInteractiveScenes: ObservableObject {
         target = next
     }
     func permits(_ candidate: IPadInteractiveTarget) -> Bool {
+        slots.owners[.primary] != nil &&
+            (primary?.interactivePrimaryTarget == candidate ||
+             (target == candidate && primary?.permitsInteractiveContinuation(candidate) == true))
+    }
+    func permitsNewConnection(_ candidate: IPadInteractiveTarget) -> Bool {
         slots.owners[.primary] != nil && primary?.interactivePrimaryTarget == candidate
     }
     func prepareOpen(from client: StreamClient) -> Bool {
-        guard client === primary, let candidate = client.interactivePrimaryTarget, permits(candidate) else { return false }
+        guard client === primary, let candidate = client.interactivePrimaryTarget, permitsNewConnection(candidate) else { return false }
         if slots.owners[.secondary] == nil { pendingOpen = candidate }
         return true
     }
     func takeExplicitOpen() -> IPadInteractiveTarget? {
         defer { pendingOpen = nil }
-        guard let pendingOpen, permits(pendingOpen) else { return nil }
+        guard let pendingOpen, permitsNewConnection(pendingOpen) else { return nil }
         return pendingOpen
     }
     func claim(_ slot: IPadSceneSlot, owner: UUID) { _ = slots.claim(slot, owner: owner) }
@@ -176,9 +185,9 @@ private struct IPadSecondaryScene: View {
                     Button("연결 해제", systemImage: "xmark") { client.closeSecondaryScene() }
                 } else {
                     Button("주 창의 Mac에 연결", systemImage: "desktopcomputer") {
-                        if let target = scenes.target { connect(target) }
+                        if let target = scenes.authenticatedTarget { connect(target) }
                     }
-                    .disabled(scenes.target == nil)
+                    .disabled(scenes.authenticatedTarget == nil)
                 }
             }
             .padding(12)
@@ -217,6 +226,7 @@ private struct IPadSecondaryScene: View {
     }
 
     private func connect(_ target: IPadInteractiveTarget) {
+        guard scenes.permitsNewConnection(target) else { return }
         client.connectSecondaryScene(target, current: { [weak scenes] in scenes?.permits(target) == true })
     }
 

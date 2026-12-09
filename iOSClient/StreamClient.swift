@@ -1525,7 +1525,12 @@ final class StreamClient: ObservableObject {
     }
 
     private func automaticTicketIsCurrent(_ ticket: AutomaticSourceTicket) -> Bool {
-        guard !isSecondaryScene else { return false }
+        #if os(iOS)
+        if isSecondaryScene {
+            guard active == .none, secondaryRecovery.matches(target: secondaryTarget, launchID: ticket.host,
+                inventory: ticket.inventory, physical: displays.filter { $0.role == nil }.map(\.id)) else { return false }
+        }
+        #endif
         guard let peer = connection, ObjectIdentifier(peer) == ticket.peer,
               explicitSourceIntent == ticket.intent,
               sessionHost == ticket.host, selectionRevision == ticket.revision,
@@ -1602,11 +1607,18 @@ final class StreamClient: ObservableObject {
         #if os(iOS)
         if isSecondaryScene { secondaryPendingAck = nil }
         #endif
+        #if os(iOS)
+        if isSecondaryScene {
+            guard let target = secondaryTarget, target.macID == pending.display.macID,
+                  secondaryPeerIsAllowed(peer, macID: session?.macID),
+                  list.displays?.filter({ $0.id == pending.display.displayID && $0.role == nil }).count == 1 else { return }
+            secondarySelection = (ObjectIdentifier(peer), pending.display.inventoryID, pending.display.displayID, epoch.id)
+            secondaryRecovery.remember(.init(target: target, launchID: pending.display.launchID,
+                inventory: pending.display.inventoryID, display: pending.display.displayID))
+        }
+        #endif
         if pending.origin == .human {
             #if os(iOS)
-            if isSecondaryScene, let epoch = list.videoEpoch {
-                secondarySelection = (ObjectIdentifier(peer), pending.display.inventoryID, pending.display.displayID, epoch.id)
-            }
             preservesDisplayChoice = true
             #endif
             if !isSecondaryScene { Self.rememberedDisplays[pending.display.macID] = pending.display }
@@ -1615,7 +1627,9 @@ final class StreamClient: ObservableObject {
     }
 
     private func requestInitialDisplay(_ list: WindowList, peer: NWConnection) {
-        guard !isSecondaryScene else { return }
+        #if os(iOS)
+        if isSecondaryScene { restoreSecondaryDisplay(list, peer: peer); return }
+        #endif
         #if os(iOS)
         if wantsExtendedDesktop { return }
         #endif
@@ -1787,7 +1801,21 @@ final class StreamClient: ObservableObject {
     }
 
     private func beginAutomaticConnectionOpportunity(peer: NWConnection? = nil, preservingExtendedDesktop: Bool = false) {
-        guard !isSecondaryScene else { return }
+        #if os(iOS)
+        if isSecondaryScene {
+            if let automaticSubmission { link.cancel(automaticSubmission) }
+            automaticSubmission = nil
+            pendingDisplaySelection = nil
+            pendingAutomaticSourceTicket = nil
+            scheduledAutomaticTicket = nil
+            expectedSourceIntent = nil
+            sourceSelectionObservation = nil
+            secondaryRecoveryCatalog = nil
+            secondaryRecovery.transportChanged()
+            automaticSourceIntent = secondaryRecovery.choice == nil ? nil : explicitSourceIntent
+            return
+        }
+        #endif
         #if os(iOS)
         let handoff: (intent: UInt64, deadline: TimeInterval?)? = preservingExtendedDesktop && wantsExtendedDesktop ?
             (explicitSourceIntent, pendingExtendedDesktop?.deadline ?? extendedDesktopHandoff?.deadline) : nil
@@ -2389,6 +2417,9 @@ final class StreamClient: ObservableObject {
             }
             #endif
             #if os(iOS)
+            if isSecondaryScene, let catalog = secondaryRecoveryCatalog {
+                restoreSecondaryDisplay(catalog.list, peer: catalog.peer)
+            }
             resumeIPadDesktopGesture()
             #endif
         } else if ticket == nil {
@@ -2607,6 +2638,8 @@ final class StreamClient: ObservableObject {
 
     #if os(iOS)
     private var secondarySceneForeground = false
+    private var secondaryRecovery = IPadSecondaryDisplayRecovery()
+    private var secondaryRecoveryCatalog: (list: WindowList, peer: NWConnection)?
     private var secondaryPendingAck: (list: WindowList, peer: NWConnection)?
     private var secondaryTarget: IPadInteractiveTarget?
     private var secondaryAdmission: (() -> Bool)?
@@ -2618,6 +2651,19 @@ final class StreamClient: ObservableObject {
               RemoteTLS.negotiatedALPN(peer) == RemoteTLS.sessionALPN,
               RemoteTLS.peerFingerprint(peer) == pin else { return nil }
         return IPadInteractiveTarget(macID: macID, pin: pin)
+    }
+
+    /// A transport loss may keep an already authenticated scene binding only while the existing
+    /// primary reconnect contract still targets that same saved identity. It cannot open a new scene.
+    func permitsInteractiveContinuation(_ target: IPadInteractiveTarget) -> Bool {
+        guard !isSecondaryScene, !connected, let reconnect, reconnect.remoteAllowed,
+              reconnect.macID == target.macID,
+              session == nil || session?.macID == target.macID,
+              let saved = SavedMacs.automaticTarget(savedMacs, preferredID: target.macID),
+              saved.fingerprintData == target.pin,
+              let stored = SavedMacs.automaticTarget(SavedMacs.decode(UserDefaults.standard.string(forKey: SavedMacs.defaultsKey)),
+                                                     preferredID: target.macID), stored.fingerprintData == target.pin else { return false }
+        return true
     }
 
     var secondaryTargetPin: Data? { secondaryTarget?.pin }
@@ -2655,6 +2701,7 @@ final class StreamClient: ObservableObject {
             cancelVisionInputs()
         }
         displayView.setPresentationForeground(foreground && appInForeground)
+        if foreground, let catalog = secondaryRecoveryCatalog { restoreSecondaryDisplay(catalog.list, peer: catalog.peer) }
     }
 
     private func setAppPresentationForeground(_ foreground: Bool) {
@@ -2663,10 +2710,67 @@ final class StreamClient: ObservableObject {
             return
         }
         displayView.setPresentationForeground(foreground && (!isSecondaryScene || secondarySceneForeground))
+        if isSecondaryScene, foreground, let catalog = secondaryRecoveryCatalog { restoreSecondaryDisplay(catalog.list, peer: catalog.peer) }
+    }
+
+    private func cancelSecondaryDisplayRecovery() {
+        secondaryRecovery.cancel()
+        secondaryRecoveryCatalog = nil
+        secondarySelection = nil
+        secondaryPendingAck = nil
+        if let automaticSubmission { link.cancel(automaticSubmission) }
+        automaticSubmission = nil
+        pendingDisplaySelection = nil
+        pendingAutomaticSourceTicket = nil
+        automaticSourceIntent = nil
+        visionInputPermit = nil
+        link.setInputPermit(nil)
+        cancelVisionInputs()
+    }
+
+    private func restoreSecondaryDisplay(_ list: WindowList, peer: NWConnection) {
+        guard isSecondaryScene, secondaryRecovery.choice != nil, connection === peer,
+              secondaryPeerIsAllowed(peer, macID: session?.macID),
+              selectionRevision == list.selectionRevision, displayInventoryID == list.displayInventoryID else { return }
+        secondaryRecoveryCatalog = (list, peer)
+        guard list.displaySelection == 1, list.presentationInput == 1,
+              let revision = list.selectionRevision, !revision.isEmpty, revision.utf8.count <= 128,
+              let id = secondaryRecovery.resolve(target: secondaryTarget, launchID: list.launchID,
+                inventory: list.displayInventoryID, physical: (list.displays ?? []).filter { $0.role == nil }.map(\.id)),
+              list.displays?.filter({ $0.id == id }).count == 1 else {
+            cancelSecondaryDisplayRecovery()
+            return
+        }
+        guard secondarySceneForeground, appInForeground else { return }
+        if list.active == .desktop, list.activeDisplayID == id {
+            secondaryRecoveryCatalog = (list, peer)
+            guard let epoch = list.videoEpoch, epoch.isValid, epoch.source == .desktop,
+                  epoch.generation == list.inputGeneration, visionInputBinding.isConfirmed,
+                  visionInputBinding.epoch == epoch, let inventory = list.displayInventoryID else { return }
+            secondarySelection = (ObjectIdentifier(peer), inventory, id, epoch.id)
+            secondaryRecoveryCatalog = nil
+            return
+        }
+        guard list.active == .none else { cancelSecondaryDisplayRecovery(); return }
+        guard list.automaticDisplaySelection == 1, let admission = list.sourceSelectionAdmission else {
+            cancelSecondaryDisplayRecovery()
+            return
+        }
+        guard admission.ready, let display = displays.first(where: { $0.id == id && $0.role == nil }) else { return }
+        let previousIntent = automaticSourceIntent
+        automaticSourceIntent = explicitSourceIntent
+        guard let ticket = automaticTicket(peer: peer, list: list),
+              secondaryRecovery.reserve(peer: ObjectIdentifier(peer), revision: revision, admission: admission.generation) else {
+            automaticSourceIntent = previousIntent
+            return
+        }
+        if !requestDisplay(display, origin: .automatic, ticket: ticket) { automaticSourceIntent = previousIntent }
     }
 
     func connectSecondaryScene(_ target: IPadInteractiveTarget, current: @escaping () -> Bool) {
         guard isSecondaryScene, !connected, connection == nil, remoteDial == nil else { return }
+        secondaryRecovery.cancel()
+        secondaryRecoveryCatalog = nil
         secondaryTarget = target; secondaryAdmission = current
         savedMacs = SavedMacs.decode(UserDefaults.standard.string(forKey: SavedMacs.defaultsKey))
         guard secondaryTrustIsCurrent(target.macID), DeviceIdentity.existing() != nil else {
@@ -2680,6 +2784,8 @@ final class StreamClient: ObservableObject {
         guard isSecondaryScene else { return }
         secondarySelection = nil
         secondaryPendingAck = nil
+        secondaryRecovery.cancel()
+        secondaryRecoveryCatalog = nil
         secondaryAdmission = nil
         // No fresh-picture delay: retire this peer and its permits before the slot can be reused.
         finishDisconnect()
@@ -5984,6 +6090,8 @@ final class StreamClient: ObservableObject {
     func selectDisplay(_ display: DisplayInfo, extendedDesktopIntent: UInt64? = nil) {
         #if os(iOS)
         if isSecondaryScene {
+            secondaryRecovery.cancel()
+            secondaryRecoveryCatalog = nil
             secondarySelection = nil
             secondaryPendingAck = nil
             visionInputPermit = nil
@@ -6013,8 +6121,11 @@ final class StreamClient: ObservableObject {
     private func requestDisplay(_ display: DisplayInfo, origin: SourceRequest.Origin = .human,
                                 ticket: AutomaticSourceTicket? = nil, extendedDesktopIntent: UInt64? = nil) -> Bool {
         #if os(iOS)
-        guard !isSecondaryScene || (origin == .human && extendedDesktopIntent == nil && display.role == nil &&
-            displays.contains(display) && connection.map { secondaryPeerIsAllowed($0, macID: session?.macID) } == true) else { return false }
+        guard !isSecondaryScene || (extendedDesktopIntent == nil && display.role == nil && displays.contains(display) &&
+            connection.map { secondaryPeerIsAllowed($0, macID: session?.macID) } == true &&
+            (origin == .human || (ticket != nil && secondaryRecovery.choice?.display == display.id &&
+                secondaryRecovery.matches(target: secondaryTarget, launchID: sessionHost, inventory: displayInventoryID,
+                    physical: displays.filter { $0.role == nil }.map(\.id))))) else { return false }
         #endif
         guard displaySelectionReady, let peer = connection, let displayInventoryID,
               displays.filter({ $0.id == display.id }).count == 1 else { return false }
@@ -6075,9 +6186,9 @@ final class StreamClient: ObservableObject {
         visionAudio.stop()
         #else
         if !isSecondaryScene { invalidatePresentedInput() }
-        remoteAudioControl.sourceWillChange()
+        if !isSecondaryScene { remoteAudioControl.sourceWillChange() }
         #if os(iOS)
-        microphoneSourceWillChange()
+        if !isSecondaryScene { microphoneSourceWillChange() }
         #endif
         #endif
         choicesSent += 1
@@ -7233,7 +7344,7 @@ final class StreamClient: ObservableObject {
                 // connection, and again when the window being watched has closed. Not when a pick
                 // failed (the host still lists the window): that is the user's to retry. At most
                 // once every 10 s, so a host that cannot start the Desktop does not loop.
-                if let ticket = self.automaticTicket(peer: peer, list: list), list.active == .none, Date().timeIntervalSince(self.lastAutoDesktop) > 10, !Self.noAutoDesktop, !self.desktopSelectionRequired || self.automaticDisplaySelection == 1 {
+                if !self.isSecondaryScene, let ticket = self.automaticTicket(peer: peer, list: list), list.active == .none, Date().timeIntervalSince(self.lastAutoDesktop) > 10, !Self.noAutoDesktop, !self.desktopSelectionRequired || self.automaticDisplaySelection == 1 {
                     switch previous {
                     case .none where self.automaticDisplaySelection != 1:
                         self.lastAutoDesktop = Date()

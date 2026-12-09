@@ -122,3 +122,75 @@ let ack = notPresented.secondaryPendingAck!
 notPresented.observeDisplaySelection(ack.list, peer: ack.peer)
 check(notPresented.secondarySelection != nil, "confirmed presentation can finish the pending same-epoch ACK")
 print("PASS \(passes) isolated scene/transport/ACK checks")
+
+// Continuation is evidence of the existing primary reconnect, never a new scene-opening authority.
+let retained = IPadInteractiveScenes(), retainedPrimary = StreamClient()
+retained.claim(.primary, owner: UUID()); let retainedOwner = UUID()
+retained.claim(.secondary, owner: retainedOwner)
+retainedPrimary.interactivePrimaryTarget = macA
+retainedPrimary.savedMacs = [.init(macID: macA.macID, fingerprintData: macA.pin)]
+FixtureDefaults.standard.value = String(data: try! JSONEncoder().encode(retainedPrimary.savedMacs), encoding: .utf8)
+retained.bindPrimary(retainedPrimary)
+var retainedStops = 0
+retained.onRetire(owner: retainedOwner) { retainedStops += 1 }
+retainedPrimary.connected = false
+retainedPrimary.reconnect = .init(macID: macA.macID)
+retainedPrimary.interactivePrimaryTarget = nil
+retained.bindPrimary(retainedPrimary)
+check(retained.permits(macA) && retained.target == macA && retainedStops == 0, "primary transport loss preserves only existing same-identity binding")
+check(!retained.prepareOpen(from: retainedPrimary), "offline primary cannot authorize a new secondary scene")
+check(retained.authenticatedTarget == nil && !retained.permitsNewConnection(macA), "continuation never authorizes a fresh connection while primary is offline")
+retainedPrimary.connected = true
+retainedPrimary.interactivePrimaryTarget = macA
+retained.bindPrimary(retainedPrimary)
+check(retained.permits(macA) && retainedStops == 0, "primary returns without cancelling secondary video")
+retainedPrimary.connected = false; retainedPrimary.interactivePrimaryTarget = nil
+retainedPrimary.reconnect = .init(macID: macB.macID)
+retained.bindPrimary(retainedPrimary)
+check(!retained.permits(macA) && retainedStops == 1, "manual primary Mac change cancels old binding")
+for fault in 0..<6 {
+    let p = StreamClient(); p.connected = false; p.reconnect = .init(macID: macA.macID)
+    p.savedMacs = [.init(macID: macA.macID, fingerprintData: macA.pin)]
+    FixtureDefaults.standard.value = String(data: try! JSONEncoder().encode(p.savedMacs), encoding: .utf8)
+    switch fault {
+    case 0: p.reconnect = nil
+    case 1: p.reconnect?.remoteAllowed = false
+    case 2: p.session = .init(macID: macB.macID)
+    case 3: p.savedMacs[0].revoked = true
+    case 4: p.savedMacs[0].fingerprintData = macB.pin
+    default: FixtureDefaults.standard.value = nil
+    }
+    check(!p.permitsInteractiveContinuation(macA), "unconfirmed/revoked primary continuation refused \(fault)")
+}
+
+let chosenInventory = UUID()
+let choice = IPadSecondaryDisplayRecovery.Choice(target: macA, launchID: "boot-a", inventory: chosenInventory, display: 7)
+func recovery() -> IPadSecondaryDisplayRecovery { var p = IPadSecondaryDisplayRecovery(); p.remember(choice); return p }
+var kept = recovery()
+kept.transportChanged()
+check(kept.resolve(target: macA, launchID: "boot-a", inventory: chosenInventory, physical: [1,7]) == 7, "secondary transport loss keeps confirmed physical display")
+let firstPeer = NSObject(), nextPeer = NSObject()
+check(kept.reserve(peer: ObjectIdentifier(firstPeer), revision: "r1", admission: 1), "one automatic restore per admission")
+check(!kept.reserve(peer: ObjectIdentifier(firstPeer), revision: "r1", admission: 1), "duplicate catalog does not resubmit")
+kept.transportChanged()
+check(kept.reserve(peer: ObjectIdentifier(nextPeer), revision: "r2", admission: 1), "new peer requires a fresh automatic admission")
+for fault in 0..<7 {
+    var p = recovery(); var target: IPadInteractiveTarget? = macA
+    var launch: String? = "boot-a"; var inv: UUID? = chosenInventory; var physical: [UInt32] = [7]
+    switch fault {
+    case 0: target = macB
+    case 1: target = .init(macID: macA.macID, pin: macB.pin)
+    case 2: launch = "new-boot"
+    case 3: inv = UUID()
+    case 4: physical = [7,7]
+    case 5: physical = []
+    default: launch = nil; inv = nil
+    }
+    check(p.resolve(target: target, launchID: launch, inventory: inv, physical: physical) == nil && p.choice == nil,
+          "changed or unknown restore evidence requires human selection \(fault)")
+}
+var closed = recovery(); closed.cancel(); closed.transportChanged()
+check(closed.resolve(target: macA, launchID: "boot-a", inventory: chosenInventory, physical: [7]) == nil, "close/detach cancels restoration permanently")
+var restored = IPadSecondaryDisplayRecovery()
+check(restored.choice == nil && !restored.reserve(peer: ObjectIdentifier(nextPeer), revision: "r", admission: 1), "UIKit restored slot has no saved connection/display authority")
+print("PASS \(passes) scene/recovery policy checks total")
