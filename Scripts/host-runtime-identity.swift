@@ -1,6 +1,7 @@
 import Foundation
 import Darwin
 import Security
+import Bootstrap
 
 enum Refused: Error { case identity, signature, arguments }
 
@@ -78,8 +79,19 @@ func negative(_ outside: String, _ sentinel: String) -> [String: Any] {
     var args: [UnsafeMutablePointer<CChar>?] = [executable, nil]
     let rc = posix_spawn(&child, executable, nil, nil, &args, environ)
     if rc == 0 { var status: Int32 = 0; _ = waitpid(child, &status, 0) }
+    var machLookupResults: [String: [String: Any]] = [:]
+    for service in ["com.apple.securityd", "com.apple.cfprefsd.agent", "com.apple.cfprefsd.daemon",
+                    "com.apple.windowserver", "com.apple.windowserver.active"] {
+        var port: mach_port_t = 0
+        let status = service.withCString { bootstrap_look_up(bootstrap_port, $0, &port) }
+        if status == BOOTSTRAP_SUCCESS {
+            _ = mach_port_deallocate(mach_task_self_, port)
+        }
+        machLookupResults[service] = ["status": Int(status), "denied": status == BOOTSTRAP_NOT_PRIVILEGED]
+    }
     return ["outsideWriteDenied": writeDenied, "outsideReadDenied": readDenied,
-            "loopbackTCPDenied": networkDenied, "otherExecDenied": denied(rc)]
+            "loopbackTCPDenied": networkDenied, "otherExecDenied": denied(rc),
+            "machLookupResults": machLookupResults]
 }
 
 do {
