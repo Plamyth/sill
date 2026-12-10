@@ -418,6 +418,7 @@ final class ServiceIsolation {
 
     func result(error: String?) -> [String: Any] {
         ["schema": "ccr.host-service-isolation.v1", "state": error == nil && cleanupVerified ? "passed" : "held",
+         "passed": error == nil && cleanupVerified, "fullProductAccepted": false,
          "scope": "실제 loopback TLS admission·합성 HEVC·dry input; 디코딩 수용 아님",
          "error": error as Any? ?? NSNull(), "listenerPort": port as Any? ?? NSNull(),
          "hostFingerprint": identity.fingerprint.map { String(format: "%02x", $0) }.joined(),
