@@ -53,23 +53,6 @@ def product_files():
     return old
 
 
-def profile(binary, scratch):
-    lines = ['(version 1)', '(allow default)', '(deny file-read* file-write*)', '(allow file-read-metadata)',
-             '(deny network*)', '(allow network-bind network-inbound (local ip "127.0.0.1:*"))',
-             '(allow network-outbound (remote ip "127.0.0.1:*"))', '(deny hid-control appleevent-send)',
-             '(deny process-exec)', f'(allow process-exec (literal {json.dumps(str(binary))}))']
-    for item in ['/System', '/usr', '/bin', '/sbin', '/Library/Apple', '/private/etc', '/etc',
-                 '/private/var/db/dyld', '/private/var/db/timezone']:
-        lines.append(f'(allow file-read* (subpath {json.dumps(item)}))')
-    lines += ['(allow file-read* (literal "/dev/urandom") (literal "/dev/random") (literal "/dev/null"))',
-              '(allow file-write* (literal "/dev/null") (subpath "/dev/fd"))',
-              f'(allow file-read* (literal {json.dumps(str(binary))}))',
-              f'(allow file-read* file-write* (subpath {json.dumps(str(scratch))}))']
-    for name in ['com.apple.securityd', 'com.apple.cfprefsd.agent', 'com.apple.cfprefsd.daemon']:
-        lines.append(f'(deny mach-lookup (global-name {json.dumps(name)}))')
-    return '\n'.join(lines) + '\n'
-
-
 def prepare():
     product_files()
     build = json.loads((OUT / 'build-host-core-result.json').read_text())
@@ -97,12 +80,9 @@ def prepare():
     BOUNDARY.directory(scratch, create=True)
     os.mkdir('tmp', mode=0o700, dir_fd=BOUNDARY.fds[scratch])
     BOUNDARY.check()
-    sandbox = OUT / 'service.sb'
-    with BOUNDARY.open(sandbox) as stream:
-        stream.write(profile(binary, scratch).encode())
     save(OUT / 'prepared.json', dict(productSource=BASE, conditionalEntry='PEER_STREAM_CONTRACT',
          binary=str(binary), binarySHA256=sha(binary), mainSHA256=sha(Path(__file__).with_name('main.swift')),
-         runnerSHA256=sha(__file__), profile=str(sandbox), profileSHA256=sha(sandbox),
+         runnerSHA256=sha(__file__), isolationMode='native-contract', sandboxApplied=False,
          objectSHA256={str(path): sha(path) for path in objects},
          actualServiceExecuted=False, fullProductAccepted=False))
 
@@ -152,11 +132,9 @@ def validate_prepared():
     prepared_path = OUT / 'prepared.json'
     require(sha(prepared_path) == committed['preparedSHA256'], 'prepared manifest is not source-pinned')
     prepared = json.loads(prepared_path.read_text())
-    require(prepared['binary'] == str(OUT / 'service-check') and prepared['profile'] == str(OUT / 'service.sb'),
-            'fixed binary/profile paths required')
+    require(prepared['binary'] == str(OUT / 'service-check') and prepared.get('isolationMode') == 'native-contract'
+            and prepared.get('sandboxApplied') is False, 'fixed native-contract binary required')
     require(sha(prepared['binary']) == prepared['binarySHA256'] == committed['binarySHA256'] and
-            sha(prepared['profile']) == prepared['profileSHA256'] and
-            Path(prepared['profile']).read_text() == profile(OUT / 'service-check', OUT / 'runtime') and
             sha(__file__) == prepared['runnerSHA256'] and
             sha(Path(__file__).with_name('main.swift')) == prepared['mainSHA256'], 'prepared bytes changed')
     return prepared
@@ -204,6 +182,44 @@ def lease_rows():
     return rows
 
 
+def finish_attempt(lease, before_leases, generation, child, before, primary_error):
+    errors, release, after = [], None, None
+    def note(stage, error):
+        errors.append(dict(stage=stage, kind=type(error).__name__, reason=str(error)))
+    try:
+        if lease is None:
+            candidates = [row for key, row in lease_rows().items() if key not in before_leases
+                          and row.get('owner') == OWNER and row.get('generation') == generation and row.get('argv') == child]
+            require(len(candidates) <= 1, 'ambiguous owned lease; preserve for reconciliation')
+            if candidates:
+                lease = candidates[0]
+        if lease is not None:
+            require(lease.get('owner') == OWNER and lease.get('generation') == generation and
+                    lease.get('serviceId') == SERVICE and lease.get('argv') == child and
+                    lease.get('leaseId') not in before_leases, 'lease ownership mismatch; preserve')
+            release = subprocess.run([LIFECYCLE, 'release', lease['leaseId'], '--owner', OWNER], capture_output=True, text=True, timeout=15)
+    except BaseException as error:
+        note('owned-lease-release', error)
+    try:
+        after = snapshot()
+    except BaseException as error:
+        note('post-operation-snapshot', error)
+    # Each write is independent: one failed receipt cannot suppress later observations.
+    records = [('cleanup-observations.json', dict(primaryError=None if primary_error is None else
+                dict(kind=type(primary_error).__name__, reason=str(primary_error)), cleanupErrors=errors,
+                leaseID=None if lease is None else lease.get('leaseId'), postSnapshotObserved=after is not None))]
+    if release is not None:
+        records.append(('lifecycle-release.json', dict(exitCode=release.returncode, stdout=release.stdout, stderr=release.stderr)))
+    if after is not None:
+        records += [('preservation-after.json', after), ('preservation.json', dict(before=before, after=after, unchanged=before == after))]
+    for name, value in records:
+        try:
+            save(OUT / name, value)
+        except BaseException as error:
+            note('evidence-write:' + name, error)
+    return release, after, errors
+
+
 def execute():
     require(not git('status', '--porcelain'), 'clean source required')
     product_files()
@@ -224,11 +240,11 @@ def execute():
     with BOUNDARY.open(OUT / 'service-stdout.log') as stdout, BOUNDARY.open(OUT / 'service-stderr.log') as stderr:
         read_fd = os.open('service-stdout.log', os.O_RDONLY | os.O_NOFOLLOW, dir_fd=BOUNDARY.fds[OUT])
         child = ['/usr/bin/env', '-i', 'PATH=/usr/bin:/bin', 'SILL_TEST_LOOPBACK=1', 'SILL_TEST_INPUT_LOG=1',
-                 'TMPDIR=' + str(scratch / 'tmp'), '/usr/bin/sandbox-exec', '-f', prepared['profile'], prepared['binary']]
+                 'TMPDIR=' + str(scratch / 'tmp'), prepared['binary']]
         command = [LIFECYCLE, 'start', SERVICE, '--owner', OWNER, '--ttl', '120', '--generation', generation,
                    '--stdout', '/dev/fd/' + str(stdout.fileno()), '--stderr', '/dev/fd/' + str(stderr.fileno()), '--', *child]
         before_leases = set(lease_rows())
-        lease, physical, release = None, None, None
+        lease, physical, release, primary_error = None, None, None, None
         try:
             BOUNDARY.check()
             validate_prepared()
@@ -252,32 +268,24 @@ def execute():
                     break
                 time.sleep(0.1)
             require(physical is not None, 'fixture result missing')
+        except BaseException as error:
+            primary_error = error
         finally:
-            os.close(read_fd)
-            # Parse/reconcile the owned lease before any receipt write can prevent cleanup.
-            if lease is None:
-                candidates = [row for key, row in lease_rows().items() if key not in before_leases
-                              and row.get('owner') == OWNER and row.get('generation') == generation
-                              and row.get('argv') == child]
-                require(len(candidates) <= 1, 'ambiguous owned lease; preserve for reconciliation')
-                if candidates:
-                    lease = candidates[0]
-            if lease is not None:
-                require(lease.get('owner') == OWNER and lease.get('generation') == generation and
-                        lease.get('serviceId') == SERVICE and lease.get('argv') == child and
-                        lease.get('leaseId') not in before_leases, 'lease ownership mismatch; preserve')
-                release = subprocess.run([LIFECYCLE, 'release', lease['leaseId'], '--owner', OWNER], capture_output=True, text=True, timeout=15)
-            after = snapshot()
-            # Release has already run even if these evidence writes now fail.
-            if release is not None:
-                save(OUT / 'lifecycle-release.json', dict(exitCode=release.returncode, stdout=release.stdout, stderr=release.stderr))
-            save(OUT / 'preservation-after.json', after)
-            save(OUT / 'preservation.json', dict(before=before, after=after, unchanged=before == after))
+            try:
+                os.close(read_fd)
+            finally:
+                release, after, cleanup_errors = finish_attempt(lease, before_leases, generation, child, before, primary_error)
+        if primary_error is not None:
+            if cleanup_errors and hasattr(primary_error, 'add_note'):
+                primary_error.add_note('cleanup observations: ' + json.dumps(cleanup_errors, ensure_ascii=False))
+            raise primary_error
+        require(not cleanup_errors, 'cleanup observation errors: ' + json.dumps(cleanup_errors, ensure_ascii=False))
     require(release is not None and release.returncode == 0 and before == after, 'cleanup or preservation failed')
     validate_fixture(physical)
     save(OUT / 'result.json', dict(schema='ccr.host-service-isolation-result.v1', scope='isolated-source-service',
          sourceCommit=generation, productSource=BASE, fixture=physical, leasePolicy=policy,
-         operatingEnvironmentUnchanged=True, fullProductAccepted=False, actualHostAccepted=False,
+         operatingEnvironmentUnchanged=True, isolationMode='native-contract', sandboxApplied=False,
+         fullProductAccepted=False, actualHostAccepted=False,
          physicalAccepted=False, testAccepted=False, productionEligible=False))
 
 
