@@ -1,4 +1,5 @@
 import Foundation
+import CoreGraphics
 import StreamProtocol
 
 typealias pid_t = Int32
@@ -58,14 +59,33 @@ final class AXUIElement {}
     static func makeKey(_ element: AXUIElement) { keyed += 1 }
 }
 struct Bundle { static let main = Bundle(); var bundleIdentifier: String? { "com.example.host" } }
+struct ActivationInventory {
+    var revision: UUID? = UUID()
+    var infos = [DisplayInfo(id: 1, name: "physical", width: 640, height: 480, isMain: true,
+                            bounds: DisplayBounds(x: 0, y: 0, width: 640, height: 480))]
+}
+struct ActivationDisplay { var frame = CGRect(x: 0, y: 0, width: 640, height: 480) }
+func CGDisplayBounds(_ id: UInt32) -> CGRect { CGRect(x: 0, y: 0, width: 640, height: 480) }
+@MainActor final class NativeDisplayApplicationActivation {
+    static var calls = 0
+    init(bundleID: String, sizer: WindowSizer) {}
+    func perform(_ request: ActivateApplication, bounds: CGRect, current: @escaping @MainActor () -> Bool) async -> ApplicationActivationResult.Status {
+        guard current() else { return .refused }
+        Self.calls += 1
+        return .activated
+    }
+}
 final class WindowCatalog {
+    var displayInventory = ActivationInventory()
+    var nativeDisplay: ActivationDisplay? = ActivationDisplay()
+    func display(id: UInt32) -> ActivationDisplay? { nativeDisplay }
     static let ownPID: pid_t = 99
     var windows: [UInt32: Window] = [12: Window()]
     func window(id: UInt32) -> Window? { windows[id] }
     static func isPrivateApplication(_ bundleID: String) -> Bool { bundleID == "com.openai.sky.CUAService" }
 }
 @MainActor final class Lane {
-    struct State { var pending: UUID? }
+    struct State { var pending: UUID?; var display: DisplaySelection? }
     var state = State()
     var source = StreamSource.desktop
     var epoch: VideoEpoch? = VideoEpoch(generation: "scope", source: .desktop,
@@ -77,6 +97,7 @@ final class WindowCatalog {
     var hasPendingLaunch = false
     var selectionRevision = "unchanged"
     var displayID: UInt32? = 1
+    var currentDisplayID: UInt32? { displayID }
     func inputRect(generation: String?, epoch: UUID?) -> Int? {
         rectReady && generation == self.generation && epoch != nil && epoch == self.epoch?.id ? 1 : nil
     }
@@ -279,6 +300,51 @@ final class Server {
             host.sendRaw(Data("{".utf8), connection: connection)
             precondition(NSWorkspace.shared.opens == 1)
         }
+        let scopeCases: [(String, (Coordinator, NWConnection, Lane, inout ActivateApplication) -> Void)] = [
+            ("valid", { _, _, _, _ in }),
+            ("wrong display", { _, _, _, r in r.displayID = 2 }),
+            ("old inventory", { _, _, _, r in r.displayInventoryID = UUID() }),
+            ("partial pair", { _, _, _, r in r.displayInventoryID = nil }),
+            ("none", { _, _, l, _ in l.source = .none; l.epoch = nil }),
+            ("window", { _, _, l, _ in l.source = .window(12) }),
+            ("pending", { _, _, l, _ in l.state.pending = UUID() }),
+            ("virtual", { h, _, _, _ in h.catalog.displayInventory.infos[0].role = "ipadExtendedDesktop" }),
+            ("no geometry", { h, _, _, _ in h.catalog.displayInventory.infos[0].bounds = nil }),
+            ("stale geometry", { h, _, _, _ in h.catalog.displayInventory.infos[0].bounds?.x = 10 }),
+            ("duplicate display", { h, _, _, _ in h.catalog.displayInventory.infos.append(h.catalog.displayInventory.infos[0]) }),
+            ("topology invalid", { h, _, _, _ in h.catalog.nativeDisplay = nil }),
+            ("peer display changed", { _, _, l, _ in l.displayID = 2 }),
+            ("peer inventory changed", { _, _, l, _ in l.state.display?.inventoryID = UUID() }),
+            ("legacy", { h, c, _, _ in h.independentStreamsEnabled = false; _ = h.inputFence.join(ObjectIdentifier(c), source: .desktop, switching: false) })
+        ]
+        for (label, mutate) in scopeCases {
+            let (h, c, l, original, app) = setup()
+            var request = original
+            request.displayID = 1; request.displayInventoryID = h.catalog.displayInventory.revision
+            l.state.display = DisplaySelection(displayID: 1, inventoryID: request.displayInventoryID!)
+            NativeDisplayApplicationActivation.calls = 0
+            mutate(h, c, l, &request)
+            let epoch = l.epoch, revision = l.selectionRevision, source = l.source
+            h.send(request, connection: c)
+            for _ in 0..<20 { await Task.yield() }
+            if label == "valid" {
+                precondition(NativeDisplayApplicationActivation.calls == 1 && h.server.sent.last?.status == .activated)
+            } else {
+                precondition(NativeDisplayApplicationActivation.calls == 0 && h.server.sent.allSatisfy { $0.status != .activated }, label)
+            }
+            precondition(NSWorkspace.shared.opens == 0 && app.activations == 0 && l.epoch == epoch && l.selectionRevision == revision && l.source == source)
+        }
+        do {
+            let (h, c, l, original, _) = setup()
+            var r = original; r.displayID = 1; r.displayInventoryID = h.catalog.displayInventory.revision
+            l.state.display = DisplaySelection(displayID: 1, inventoryID: r.displayInventoryID!)
+            NativeDisplayApplicationActivation.calls = 0
+            h.send(r, connection: c)
+            l.state.pending = UUID()
+            for _ in 0..<20 { await Task.yield() }
+            precondition(NativeDisplayApplicationActivation.calls == 0 && h.server.sent.last?.status == .refused)
+        }
+        print("PASS extracted scoped peer admission and asynchronous revocation; native effects replaced by inert adapter")
         print("NOTE legacy scope branches use a counterfactual isolated mode; production independentStreamsEnabled is always true for nonsynthetic hosts, so these are not legacy runtime acceptance")
         print("PASS extracted production coordinator activation/current/window functions; isolated authority/workspace/capture fakes, actual OS effects 0; production TLS acceptance not claimed")
     }

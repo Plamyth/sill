@@ -96,6 +96,69 @@ import StreamProtocol
             return .refused
         })
         precondition(timedResults.last?.status == .failed)
+        for order in [false, true] {
+            let shared = ApplicationActivationController<Int>()
+            var done: [Completion] = [], gates: [() -> Bool] = []
+            var allowedPeers = Set([1, 2])
+            var effects: [Int] = [], replies: [ApplicationActivationResult] = []
+            let sameID = UUID()
+            var a = request(id: sameID), b = request(id: sameID)
+            if order { a.displayID = 1; a.displayInventoryID = UUID() }
+            else { b.displayID = 2; b.displayInventoryID = UUID() }
+            func submit(_ item: ActivateApplication, _ peer: Int) {
+                shared.handle(item, from: peer, current: { allowedPeers.contains(peer) }, open: { _, gate, callback in
+                    gates.append(gate); done.append(callback)
+                }, reply: { replies.append($0) })
+            }
+            submit(a, 1); submit(b, 2)
+            precondition(!gates[0]() && gates[1]())
+            submit(a, 1)
+            var conflict = a; conflict.bundleID = "other"
+            submit(conflict, 1)
+            allowedPeers.remove(1); submit(request(), 1)
+            precondition(gates[1](), "replay/conflict/admission refusal must not steal latest token")
+            done[1]({ gate in precondition(gate()); effects.append(2); return .activated })
+            done[0]({ _ in effects.append(1); return .activated })
+            precondition(effects == [2], "reverse callbacks across same request UUID and general/scoped share focus authority")
+            allowedPeers.insert(1)
+            submit(request(), 1); submit(request(), 2)
+            done[3](nil)
+            precondition(!gates[2](), "failed newest never resurrects older")
+            done[2]({ _ in effects.append(3); return .activated })
+            submit(request(), 1); submit(request(), 2)
+            shared.disconnect(2)
+            precondition(!gates[4]() && !gates[5](), "disconnect newest never resurrects older")
+            done[4]({ _ in effects.append(4); return .activated })
+            done[5]({ _ in effects.append(5); return .activated })
+            precondition(effects == [2])
+        }
+        for capacityLimited in [false, true] {
+            let shared = ApplicationActivationController<Int>(capacity: capacityLimited ? 1 : 20)
+            var callbacks: [Completion] = [], gates: [() -> Bool] = []
+            var results: [ApplicationActivationResult] = []
+            func submit(_ item: ActivateApplication, peer: Int) {
+                shared.handle(item, from: peer, current: { true }, open: { _, gate, done in gates.append(gate); callbacks.append(done) }, reply: { results.append($0) })
+            }
+            for _ in 0..<(capacityLimited ? 1 : 4) { submit(request(), peer: 1) }
+            submit(request(), peer: 2)
+            let newest = gates.count - 1
+            submit(request(), peer: 1)
+            precondition(results.last?.status == .refused && gates[newest](), "capacity/inflight refusal preserves newer peer focus intent")
+            callbacks[newest]({ gate in precondition(gate()); return .activated })
+        }
+        do {
+            let shared = ApplicationActivationController<Int>()
+            var callbacks: [Completion] = [], gates: [() -> Bool] = []
+            func submit(_ item: ActivateApplication, peer: Int) {
+                shared.handle(item, from: peer, current: { true }, open: { _, gate, done in gates.append(gate); callbacks.append(done) }, reply: { _ in })
+            }
+            let old = request()
+            submit(old, peer: 1); callbacks[0]({ _ in .activated })
+            submit(request(), peer: 2); submit(old, peer: 1)
+            precondition(gates.count == 2 && gates[1](), "completed replay cannot cancel newest")
+            callbacks[1]({ gate in precondition(gate()); return .activated })
+        }
+        print("PASS two-peer reverse callbacks, general/scoped latest record identity, refusal/replay/no resurrection")
         print("PASS monotonic timeout frees slots, late callback before/after timer has zero effects, success/disconnect suppress duplicate timeout replies")
         print("PASS controller duplicate/conflict/revocation/failure/disconnect/capacity/inflight; fake authority only, OS effects 0")
     }

@@ -13,7 +13,8 @@ parser.add_argument('--sdk', action='store_true')
 args = parser.parse_args()
 out = args.output.resolve()
 expected = Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/dock-activate-preserve-20261209')
-assert out == expected or expected in out.parents
+scoped = Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/display-scoped-activation-20261210')
+assert out == expected or expected in out.parents or scoped in out.parents
 out.mkdir(parents=True, exist_ok=True)
 env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', SILL_TEST_LOOPBACK='1')
 records = []

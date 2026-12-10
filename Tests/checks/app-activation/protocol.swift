@@ -34,3 +34,28 @@ for value in [-1, 4_294_967_296] as [Int64] {
     json["windowID"] = value
     precondition(Wire.decode(ActivateApplication.self, from: try! JSONSerialization.data(withJSONObject: json)) == nil)
 }
+
+var scoped = request
+scoped.displayID = 7; scoped.displayInventoryID = UUID()
+precondition(Wire.decode(ActivateApplication.self, from: Wire.encode(scoped)) == scoped)
+for key in ["displayID", "displayInventoryID"] {
+    var json = try! JSONSerialization.jsonObject(with: Wire.encode(scoped)) as! [String: Any]
+    json.removeValue(forKey: key)
+    precondition(Wire.decode(ActivateApplication.self, from: try! JSONSerialization.data(withJSONObject: json)) == nil)
+}
+advertised.displayScopedAppActivation = 1
+precondition(Wire.decode(WindowList.self, from: Wire.encode(catalog))?.displayScopedAppActivation == nil)
+precondition(Wire.decode(WindowList.self, from: Wire.encode(advertised))?.displayScopedAppActivation == 1)
+print("PASS paired display fields and separate optional scoped capability")
+
+for dropID in [false, true] {
+    var partial = scoped
+    if dropID { partial.displayID = nil } else { partial.displayInventoryID = nil }
+    do {
+        _ = try JSONEncoder().encode(partial)
+        preconditionFailure("partial display scope must fail encoding")
+    } catch is EncodingError {} catch { preconditionFailure("unexpected encode failure") }
+}
+let oldKeys = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(idle)) as! [String: Any]
+precondition(oldKeys["displayID"] == nil && oldKeys["displayInventoryID"] == nil)
+print("PASS encode refuses partial pair; old nil/nil wire omits scoped keys")

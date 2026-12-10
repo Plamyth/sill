@@ -1597,7 +1597,8 @@ package final class StreamCoordinator {
     private func applicationActivationIsCurrent(_ request: ActivateApplication, connection: NWConnection,
                                                 participation: ApplicationActivationParticipation) -> Bool {
         let id = ObjectIdentifier(connection)
-        guard request.bundleID != Bundle.main.bundleIdentifier,
+        guard request.hasValidDisplayScope else { return false }
+        guard request.bundleID != Bundle.main.bundleIdentifier, !WindowCatalog.isPrivateApplication(request.bundleID),
               !shuttingDown, !synthetic, server.connectionIsCurrent(connection),
               connections[id] === connection, connection.state == .ready,
               let route = routes[id], route.encrypted, let fingerprint = route.fingerprint,
@@ -1607,6 +1608,15 @@ package final class StreamCoordinator {
               server.sentryAdmission.allowsActions(id) else { return false }
         if independentStreamsEnabled {
             guard let lane = peerStreams[id], !lane.hasPendingLaunch, lane.generation == request.generation else { return false }
+            if let displayID = request.displayID, let inventoryID = request.displayInventoryID {
+                guard lane.source == .desktop, lane.state.pending == nil,
+                      lane.currentDisplayID == displayID, lane.state.display?.inventoryID == inventoryID,
+                      catalog.displayInventory.revision == inventoryID,
+                      let bounds = scopedApplicationBounds(request),
+                      let epoch = lane.epoch, epoch.source == .desktop,
+                      epoch.geometry.x == bounds.minX, epoch.geometry.y == bounds.minY,
+                      epoch.geometry.width == bounds.width, epoch.geometry.height == bounds.height else { return false }
+            }
             if lane.source == .none {
                 return request.videoEpoch == nil && lane.epoch == nil && lane.state.pending == nil
             }
@@ -1614,10 +1624,21 @@ package final class StreamCoordinator {
                 server.sentryAdmission.allows(id, epoch: request.videoEpoch) &&
                 lane.inputRect(generation: request.generation, epoch: request.videoEpoch) != nil
         }
-        guard !switching, pendingLaunch == nil, inputGeneration == request.generation, inputFence.contains(id) else { return false }
+        guard request.displayID == nil, !switching, pendingLaunch == nil, inputGeneration == request.generation, inputFence.contains(id) else { return false }
         if active == .none { return request.videoEpoch == nil && videoEpoch == nil && pendingLaunch == nil }
         return request.videoEpoch != nil && videoEpoch?.id == request.videoEpoch &&
             videoEpoch?.generation == request.generation && server.sentryAdmission.allows(id, epoch: request.videoEpoch)
+    }
+
+    private func scopedApplicationBounds(_ request: ActivateApplication) -> CGRect? {
+        guard let id = request.displayID, let revision = request.displayInventoryID,
+              catalog.displayInventory.revision == revision,
+              catalog.displayInventory.infos.filter({ $0.id == id }).count == 1,
+              let info = catalog.displayInventory.infos.first(where: { $0.id == id }), info.role == nil,
+              let bounds = info.bounds, bounds.isValid, let display = catalog.display(id: id),
+              display.frame == CGRect(x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height),
+              CGDisplayBounds(id) == display.frame else { return nil }
+        return display.frame
     }
 
     private func activateApplication(_ message: StreamMessage, from connection: NWConnection) {
@@ -1628,6 +1649,22 @@ package final class StreamCoordinator {
             guard let self, let connection else { return false }
             return self.applicationActivationIsCurrent(request, connection: connection, participation: participation)
         }, open: { [weak self, weak connection] bundleID, operationIsCurrent, completion in
+            if request.displayID != nil {
+                guard let self, let connection, operationIsCurrent(),
+                      self.applicationActivationIsCurrent(request, connection: connection, participation: participation),
+                      !WindowCatalog.isPrivateApplication(bundleID), let bounds = self.scopedApplicationBounds(request) else { completion(nil); return }
+                Task { @MainActor [weak self, weak connection] in
+                    guard let self, let connection else { completion(nil); return }
+                    let adapter = NativeDisplayApplicationActivation(bundleID: bundleID, sizer: self.sizer)
+                    let status = await adapter.perform(request, bounds: bounds, current: { [weak self, weak connection] in
+                        guard let self, let connection else { return false }
+                        return operationIsCurrent() && self.applicationActivationIsCurrent(request, connection: connection, participation: participation) &&
+                            self.scopedApplicationBounds(request) == bounds
+                    })
+                    completion({ _ in status })
+                }
+                return
+            }
             guard let self, let connection,
                   self.applicationActivationIsCurrent(request, connection: connection, participation: participation),
                   self.applicationActivationWindowIsCurrent(request),
@@ -3275,7 +3312,8 @@ package final class StreamCoordinator {
                                                       desktopSelectionRequired: synthetic ? nil : catalog.displayInventory.requiresSelection,
                                                       dockApps: synthetic ? nil : dockApps(), providerCalls: synthetic ? nil : 1,
                                                       configuredCraftActions: synthetic || configuredCraftRuntime == nil ? nil : (injector.configuredCraftReady ? 2 : 1),
-                                                      extendedDesktopControl: synthetic ? nil : 1, appActivation: synthetic ? nil : 1)))
+                                                      extendedDesktopControl: synthetic ? nil : 1, appActivation: synthetic ? nil : 1,
+                                                      displayScopedAppActivation: synthetic ? nil : 1)))
     }
 
     /// Read only the current user's Dock app tiles; no Dock preference is changed.
