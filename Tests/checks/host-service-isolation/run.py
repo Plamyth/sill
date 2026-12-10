@@ -147,6 +147,63 @@ def snapshot():
     return reader().operating_snapshot()
 
 
+def validate_prepared():
+    committed = json.loads(git('show', 'HEAD:Tests/checks/host-service-isolation/fixture-manifest.json'))
+    prepared_path = OUT / 'prepared.json'
+    require(sha(prepared_path) == committed['preparedSHA256'], 'prepared manifest is not source-pinned')
+    prepared = json.loads(prepared_path.read_text())
+    require(prepared['binary'] == str(OUT / 'service-check') and prepared['profile'] == str(OUT / 'service.sb'),
+            'fixed binary/profile paths required')
+    require(sha(prepared['binary']) == prepared['binarySHA256'] == committed['binarySHA256'] and
+            sha(prepared['profile']) == prepared['profileSHA256'] and
+            Path(prepared['profile']).read_text() == profile(OUT / 'service-check', OUT / 'runtime') and
+            sha(__file__) == prepared['runnerSHA256'] and
+            sha(Path(__file__).with_name('main.swift')) == prepared['mainSHA256'], 'prepared bytes changed')
+    return prepared
+
+
+def validate_fixture(value):
+    require(value.get('schema') == 'ccr.host-service-isolation.v1' and value.get('state') == 'passed'
+            and value.get('error') is None, 'fixture schema/state/error invalid')
+    require(all(value.get(k) is True for k in ('passed', 'inputInjectorDryRun',
+                'captureStoppedAndEncoderReleased', 'sentryValidSourceChangeAfterRecovery')), 'fixture positive evidence missing')
+    require(all(value.get(k) is False for k in ('fullProductAccepted', 'actualHostAccepted',
+                'physicalAccepted', 'productionEligible', 'operatingSystemInputPosted',
+                'keychainOrPairingCopied', 'remoteAccessOrCoreBootstrapStarted', 'decoderAccepted',
+                'encoderDrainCompletionObserved')), 'fixture scope/side-effect boundary changed')
+    require(value.get('logicalInputAdmissions') == 6 and value.get('dryOSPostAttempts') == 12
+            and value.get('in.dry') == 12, 'logical/dry input evidence missing')
+    media, epochs = value.get('media', {}), value.get('epochs', {})
+    names = {'A', 'B', 'A2', 'recovery', 'Bprotected'}
+    require(set(media) == names == set(epochs) and len(set(epochs.values())) == 5, 'independent/recovered epoch evidence missing')
+    for name in names:
+        row = media[name]
+        require(row.get('epoch') == epochs[name] and isinstance(row.get('generation'), str)
+                and bool(row['generation']) and all(type(row.get(k)) is int and row[k] > 0
+                    for k in ('frames', 'bytes', 'parameterSetMessages')), 'HEVC media evidence missing')
+    require(len({row['generation'] for row in media.values()}) == 5, 'generation identities reused')
+    clients, untrusted = value.get('clients', []), value.get('untrusted', {})
+    require(len(clients) == 4 and all(all(clients[i].get(k) is True for k in
+                ('tlsReady', 'tls13', 'hostPinAndALPNVerified')) for i in (0, 1, 3)), 'TLS/paired reconnect evidence missing')
+    require(untrusted.get('messageCount') == 0 and untrusted.get('cancelledLocally') is False
+            and (untrusted.get('remoteEOF') is True or bool(untrusted.get('actualErrors'))), 'untrusted rejection evidence missing')
+    require(type(value.get('encodedFrames')) is int and value['encodedFrames'] > 0
+            and type(value.get('encodedBytes')) is int and value['encodedBytes'] > 0, 'encoded media missing')
+    require(type(value.get('checkCount')) is int and value['checkCount'] == len(value.get('checks', []))
+            and value['checkCount'] > 0, 'fixture checks missing')
+
+
+def lease_rows():
+    rows = {}
+    for path in Path('/Users/ambrion/.local/state/service-lifecycle/leases').glob('*.json'):
+        if path.is_symlink():
+            continue
+        row = json.loads(path.read_text())
+        if row.get('serviceId') == SERVICE:
+            rows[row['leaseId']] = row
+    return rows
+
+
 def execute():
     require(not git('status', '--porcelain'), 'clean source required')
     product_files()
@@ -154,12 +211,10 @@ def execute():
     require(proof['commit'] == git('rev-parse', 'HEAD') and proof['tree'] == git('rev-parse', 'HEAD^{tree}') and proof['source_worktree'] == str(ROOT), 'source receipt mismatch')
     verified = subprocess.run(['/Users/ambrion/.local/bin/codex-source-guard', 'verify', '--repo', str(ROOT), '--receipt', str(OUT / 'support-sourceguard.json')], capture_output=True, text=True, timeout=30)
     require(verified.returncode == 0 and json.loads(verified.stdout).get('ok') is True, 'sourceguard held')
-    prepared = json.loads((OUT / 'prepared.json').read_text())
-    require(sha(prepared['binary']) == prepared['binarySHA256'] and
-            sha(prepared['profile']) == prepared['profileSHA256'] and sha(__file__) == prepared['runnerSHA256'] and
-            sha(Path(__file__).with_name('main.swift')) == prepared['mainSHA256'], 'prepared bytes changed')
+    prepared = validate_prepared()
     require(not (OUT / 'execution-intent.json').exists(), 'one execution intent only; reconcile existing attempt')
-    save(OUT / 'execution-intent.json', dict(sourceCommit=git('rev-parse', 'HEAD'), sourceTree=git('rev-parse', 'HEAD^{tree}'),
+    generation = git('rev-parse', 'HEAD')
+    save(OUT / 'execution-intent.json', dict(sourceCommit=generation, sourceTree=git('rev-parse', 'HEAD^{tree}'),
          scope='production HostCore contract entry, temporary mutual TLS, synthetic capture, dry physical input',
          productSource=BASE, operatingHostAppStarted=False, fullProductAccepted=False))
     policy = register_lease_policy()
@@ -168,19 +223,22 @@ def execute():
     scratch = OUT / 'runtime'
     with BOUNDARY.open(OUT / 'service-stdout.log') as stdout, BOUNDARY.open(OUT / 'service-stderr.log') as stderr:
         read_fd = os.open('service-stdout.log', os.O_RDONLY | os.O_NOFOLLOW, dir_fd=BOUNDARY.fds[OUT])
-        command = [LIFECYCLE, 'start', SERVICE, '--owner', OWNER, '--ttl', '120', '--generation', git('rev-parse', 'HEAD'),
-                   '--stdout', '/dev/fd/' + str(stdout.fileno()), '--stderr', '/dev/fd/' + str(stderr.fileno()), '--',
-                   '/usr/bin/env', '-i', 'PATH=/usr/bin:/bin', 'SILL_TEST_LOOPBACK=1', 'SILL_TEST_INPUT_LOG=1',
-                   'TMPDIR=' + str(scratch / 'tmp'), '/usr/bin/sandbox-exec', '-f', prepared['profile'], prepared['binary']]
-        BOUNDARY.check()
-        result = subprocess.run(command, capture_output=True, text=True, timeout=15,
-                                pass_fds=(stdout.fileno(), stderr.fileno()))
-        save(OUT / 'lifecycle-start.json', dict(exitCode=result.returncode, stdout=result.stdout, stderr=result.stderr))
-        require(result.returncode == 0, 'service start refused; inspect lifecycle-start.json; do not resubmit')
-        lease = json.loads(result.stdout)
-        save(OUT / 'lease.json', lease)
-        physical = None
+        child = ['/usr/bin/env', '-i', 'PATH=/usr/bin:/bin', 'SILL_TEST_LOOPBACK=1', 'SILL_TEST_INPUT_LOG=1',
+                 'TMPDIR=' + str(scratch / 'tmp'), '/usr/bin/sandbox-exec', '-f', prepared['profile'], prepared['binary']]
+        command = [LIFECYCLE, 'start', SERVICE, '--owner', OWNER, '--ttl', '120', '--generation', generation,
+                   '--stdout', '/dev/fd/' + str(stdout.fileno()), '--stderr', '/dev/fd/' + str(stderr.fileno()), '--', *child]
+        before_leases = set(lease_rows())
+        lease, physical, release = None, None, None
         try:
+            BOUNDARY.check()
+            validate_prepared()
+            result = subprocess.run(command, capture_output=True, text=True, timeout=15,
+                                    pass_fds=(stdout.fileno(), stderr.fileno()))
+            if result.returncode == 0:
+                lease = json.loads(result.stdout)
+            save(OUT / 'lifecycle-start.json', dict(exitCode=result.returncode, stdout=result.stdout, stderr=result.stderr))
+            require(result.returncode == 0, 'service start refused; do not resubmit')
+            save(OUT / 'lease.json', lease)
             deadline = time.monotonic() + 45
             while time.monotonic() < deadline:
                 BOUNDARY.check()
@@ -189,21 +247,36 @@ def execute():
                 require(len(reports) <= 1, 'multiple fixture results')
                 if reports:
                     physical = json.loads(reports[0])
+                    validate_fixture(physical)
                     save(OUT / 'fixture-readback.json', physical)
                     break
                 time.sleep(0.1)
             require(physical is not None, 'fixture result missing')
         finally:
             os.close(read_fd)
-            release = subprocess.run([LIFECYCLE, 'release', lease['leaseId'], '--owner', OWNER], capture_output=True, text=True, timeout=15)
-            save(OUT / 'lifecycle-release.json', dict(exitCode=release.returncode, stdout=release.stdout, stderr=release.stderr))
+            # Parse/reconcile the owned lease before any receipt write can prevent cleanup.
+            if lease is None:
+                candidates = [row for key, row in lease_rows().items() if key not in before_leases
+                              and row.get('owner') == OWNER and row.get('generation') == generation
+                              and row.get('argv') == child]
+                require(len(candidates) <= 1, 'ambiguous owned lease; preserve for reconciliation')
+                if candidates:
+                    lease = candidates[0]
+            if lease is not None:
+                require(lease.get('owner') == OWNER and lease.get('generation') == generation and
+                        lease.get('serviceId') == SERVICE and lease.get('argv') == child and
+                        lease.get('leaseId') not in before_leases, 'lease ownership mismatch; preserve')
+                release = subprocess.run([LIFECYCLE, 'release', lease['leaseId'], '--owner', OWNER], capture_output=True, text=True, timeout=15)
             after = snapshot()
+            # Release has already run even if these evidence writes now fail.
+            if release is not None:
+                save(OUT / 'lifecycle-release.json', dict(exitCode=release.returncode, stdout=release.stdout, stderr=release.stderr))
             save(OUT / 'preservation-after.json', after)
             save(OUT / 'preservation.json', dict(before=before, after=after, unchanged=before == after))
-    require(release.returncode == 0 and before == after, 'cleanup or operational preservation failed')
-    require(physical.get('passed') is True and physical.get('fullProductAccepted') is False, 'fixture not accepted')
+    require(release is not None and release.returncode == 0 and before == after, 'cleanup or preservation failed')
+    validate_fixture(physical)
     save(OUT / 'result.json', dict(schema='ccr.host-service-isolation-result.v1', scope='isolated-source-service',
-         sourceCommit=git('rev-parse', 'HEAD'), productSource=BASE, fixture=physical, leasePolicy=policy,
+         sourceCommit=generation, productSource=BASE, fixture=physical, leasePolicy=policy,
          operatingEnvironmentUnchanged=True, fullProductAccepted=False, actualHostAccepted=False,
          physicalAccepted=False, testAccepted=False, productionEligible=False))
 

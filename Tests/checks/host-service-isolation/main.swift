@@ -256,6 +256,7 @@ final class ServiceIsolation {
     private var epochs: [String: String] = [:]
     private var media: [String: [String: Any]] = [:]
     private var untrustedEvidence: [String: Any] = [:]
+    private var sentryValidSourceChangeAfterRecovery = false
     private(set) var cleanupVerified = false
 
     init() throws {
@@ -392,7 +393,7 @@ final class ServiceIsolation {
 
         host.contractSentryProtection(verified: false)
         b.send(.input, SourceInput(event: .text("X"), generation: eb.generation, videoEpoch: eb.id))
-        b.send(.selectSource, SourceRequest(source: .window(99), origin: .human)); b.ping(91)
+        b.send(.selectSource, SourceRequest(source: .window(10), origin: .human)); b.ping(91)
         try await waitFor("차단 중 peer wire 생존") { b.hasPong(91) }
         try await Task.sleep(for: .milliseconds(200))
         try check(host.contractPeerInputs.count == 5 && b.catalogs.last?.active == .window(20), "실패 Sentry가 입력·source 변경 거부")
@@ -400,6 +401,14 @@ final class ServiceIsolation {
         b.send(.input, SourceInput(event: .text("V"), generation: eb.generation, videoEpoch: eb.id))
         try await waitFor("검증된 Sentry 뒤 입력 복구") { self.host.contractPeerInputs.count >= 6 }
         try check(host.contractPeerInputs.count == 6 && host.contractPeerInputs.last == .window(20), "보호 복구가 기존 B scope 사용")
+        b.send(.selectSource, SourceRequest(source: .window(10), origin: .human))
+        try await waitFor("보호 복구 뒤 같은 유효 source 요청 허용") {
+            guard let epoch = b.catalogs.last?.videoEpoch else { return false }
+            return b.catalogs.last?.active == .window(10) && epoch.id != eb.id && b.hevc(epoch: epoch.id).valid
+        }
+        try remember(b, epoch: b.catalogs.last!.videoEpoch!, label: "Bprotected")
+        sentryValidSourceChangeAfterRecovery = true
+        try check(sentryValidSourceChangeAfterRecovery, "같은 유효 source는 보호 실패 때 거부·복구 뒤 허용")
         try await waitFor("in.dry 통계 readback") { self.dryEvents >= 12 }
         try check(dryEvents == 12 && host.injector.dryRun, "여섯 문자 입력의 in.dry 12·OS post 없음")
         try check(drivers.allSatisfy { !$0.hung }, "실제 소프트웨어 encoder watchdog 실패 없음")
@@ -428,6 +437,7 @@ final class ServiceIsolation {
          "logicalInputAdmissions": host.contractPeerInputs.count, "dryOSPostAttempts": dryEvents,
          "in.dry": dryEvents, "inputInjectorDryRun": host.injector.dryRun,
          "untrusted": untrustedEvidence, "clients": clients.map(\.publicSummary),
+         "sentryValidSourceChangeAfterRecovery": sentryValidSourceChangeAfterRecovery,
          "encodedFrames": drivers.reduce(0) { $0 + $1.frames }, "encodedBytes": drivers.reduce(0) { $0 + $1.bytes },
          "captureStoppedAndEncoderReleased": cleanupVerified, "encoderDrainCompletionObserved": false,
          "sourceDriverFrameDecodeVerified": false, "decoderAccepted": false,
