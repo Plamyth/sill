@@ -28,7 +28,7 @@ require, Rejected = files.require, files.Rejected
 ROOT = Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision')
 PACKAGE = ROOT / 'host247-pr119-signed-20261210'
 PROTOTYPE = ROOT / 'host247-isolated-runtime-20261210/encoder-prototype'
-OUT = ROOT / 'host247-isolated-runtime-20261210/runtime-candidate'
+OUT = ROOT / 'host247-isolated-runtime-20261210/runtime-candidate/runtime'
 APPS = {'247': PACKAGE / 'candidate247.app', '246': ROOT / 'host-freshness246-root-release-20261106/candidate246.app'}
 ARTIFACTS = {'247': files.NEW, '246': files.OLD}
 SCHEMA = 'ccr.host-isolated-runtime.v1'
@@ -332,7 +332,7 @@ def negative_check(out, helper):
 
 
 def run(out):
-    require(out == OUT, '고정 storage-route runtime-candidate만 허용합니다.')
+    require(out == OUT, '고정 storage-route runtime-candidate/runtime만 허용합니다.')
     files.canonical(out, missing=True)
     require(out.parent.stat().st_dev != Path('/').stat().st_dev, '외장 출력이 필요합니다.')
     route = json.loads(command(['/Users/ambrion/.local/bin/storage-route', 'path', 'development-output',

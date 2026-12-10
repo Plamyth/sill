@@ -18,7 +18,7 @@ Pstack Feature/architect, Ponytail full을 적용한다. 추가 agent·ARENA·�
 
 ## 소비 계약
 
-`python3 Scripts/host-isolated-runtime.py run --out <storage-route development-output --project CCR-Vision의 path>/host247-isolated-runtime-20261210/runtime-candidate`
+`python3 Scripts/host-isolated-runtime.py run --out <storage-route development-output --project CCR-Vision의 path>/host247-isolated-runtime-20261210/runtime-candidate/runtime`
 
 `python3 Scripts/host-isolated-runtime.py check --receipt <out>/runtime-receipt.json`
 
@@ -42,3 +42,5 @@ Root progress.json은 이 worker가 쓰지 않는다. 중간 계약 전달은 na
 - 재실행은 기존 out을 거부한다. 실패 시 receipt/error/reconciliation을 보존하며 자동으로 다른 run ID/출력 경로를 만들지 않는다. SIGKILL/전원 손실 자동 복구·운영 Host/Core/원격·오디오 복원은 제공하지 않는다.
 
 소스 SHA 고정 대상은 `Scripts/host-isolated-runtime.py`, `Scripts/host-runtime-identity.swift`, 재사용한 `Scripts/host-isolated-rollout.py` 세 개다. 제품18a와 지원 source commit/tree는 별개다. 최종 검수·push/PR/공식 merge·설치 여부는 Root가 판단한다. 이 문서의 자체 검사는 독립 검수 verdict가 아니다.
+
+2026-12-10 Root가 등록 writer를 통해 확정한 배열은 deploy=`[/usr/bin/python3,program,run,--out,outputRoot/runtime]`, accept=`[/usr/bin/python3,program,check,--receipt,outputRoot/runtime/runtime-receipt.json]`이다. outputRoot는 위 `runtime-candidate`이며 등록 측이 소유한 기존 부모 디렉터리여야 한다. invocation은 등록 핀 전용이고 별도 runtimeManifest는 없다. adapter는 새 `runtime`만 만들며 기존 runtime을 덮어쓰지 않는다. 이전 suffix 없는 output은 파일 접근 전에 거부한다. 이 경로 조정 뒤에도 실제 run·프로세스 실험은 실행하지 않았다.

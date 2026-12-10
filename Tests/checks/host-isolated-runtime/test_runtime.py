@@ -61,8 +61,10 @@ class EncoderAndPins(unittest.TestCase):
         self.assertNotIn('HOME', profile)
 
     def test_no_run_on_existing_or_wrong_output(self):
-        with self.assertRaises(r.Rejected):
-            r.run(Path('/Applications/runtime'))
+        for out in [Path('/Applications/runtime'), r.OUT.parent]:
+            with self.subTest(out=out), patch.object(r.files, 'canonical') as canonical, self.assertRaises(r.Rejected):
+                r.run(out)
+            canonical.assert_not_called()
 
     def test_accept_rejects_broader_claim_without_execution(self):
         for field in r.FALSE_FLAGS:
