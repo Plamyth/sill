@@ -617,6 +617,7 @@ final class StreamClient: ObservableObject {
     }
 
     var canSelectIPadExtendedDesktop: Bool {
+        guard !isSecondaryScene else { return false }
         guard !extendedDesktopRequestPending else { return false }
         if extendedDesktopCandidate != nil, extendedDesktopControl != 1 { return true }
         return extendedDesktopRequestReady
@@ -2230,6 +2231,9 @@ final class StreamClient: ObservableObject {
     /// the direct connection to the network one (SessionLink).
     let link: SessionLink
     let isSecondaryScene: Bool
+    private(set) var workspaceCapacityHeld = false
+    var workspaceWindowsManaged = false
+    private var workspaceSceneForeground = false
     #if os(iOS)
     lazy var macRouteTransport = MacAudioRouteTransport(link: link)
     #endif
@@ -2405,7 +2409,7 @@ final class StreamClient: ObservableObject {
 
     private func visionPresentationChanged(_ ticket: VisionPresentation.Ticket?) {
         #if os(iOS)
-        if ticket != nil, isSecondaryScene, !secondarySceneForeground {
+        if ticket != nil, (isSecondaryScene && !secondarySceneForeground) || (workspaceWindowsManaged && !workspaceSceneForeground) {
             visionInputPermit = nil
             link.setInputPermit(nil)
             cancelVisionInputs()
@@ -2712,12 +2716,50 @@ final class StreamClient: ObservableObject {
     }
 
     private func setAppPresentationForeground(_ foreground: Bool) {
+        if workspaceWindowsManaged, !workspaceSceneForeground {
+            displayView.setPresentationForeground(false)
+            return
+        }
         if isSecondaryScene, !foreground {
             setSecondarySceneForeground(false)
             return
         }
         displayView.setPresentationForeground(foreground && (!isSecondaryScene || secondarySceneForeground))
         if isSecondaryScene, foreground, let catalog = secondaryRecoveryCatalog { restoreSecondaryDisplay(catalog.list, peer: catalog.peer) }
+    }
+
+    func setWorkspaceSceneForeground(_ active: Bool) {
+        workspaceSceneForeground = active
+        if isSecondaryScene { setSecondarySceneForeground(active) }
+        else if active { displayView.setPresentationForeground(appInForeground) }
+        else { retireWorkspacePresentation() }
+    }
+
+    func retireWorkspacePresentation() {
+        workspaceSceneForeground = false
+        if case .presented(let epoch) = visionInputBinding {
+            visionInputBinding = .awaitingPresentation(epoch)
+        }
+        visionInputPermit = nil
+        link.setInputPermit(nil)
+        cancelVisionInputs()
+        displayView.setPresentationForeground(false)
+    }
+
+    @discardableResult func stopWorkspaceCapacityRetry(reason: String?) -> Bool {
+        guard isSecondaryScene, reason == Goodbye.busy else { return false }
+        workspaceCapacityHeld = true
+        reconnectCheck?.cancel(); reconnectCheck = nil
+        reconnect = nil
+        cancelRemoteDial()
+        tearDown(status: "Mac의 원격 연결 한도에 도달했습니다. 다른 연결을 종료한 뒤 다시 연결해 주세요.", restartSearch: false)
+        return true
+    }
+
+    func closeWorkspaceOwner() {
+        guard !isSecondaryScene else { return }
+        retireWorkspacePresentation()
+        finishDisconnect()
     }
 
     private func cancelSecondaryDisplayRecovery() {
@@ -2776,6 +2818,7 @@ final class StreamClient: ObservableObject {
 
     func connectSecondaryScene(_ target: IPadInteractiveTarget, current: @escaping () -> Bool) {
         guard isSecondaryScene, !connected, connection == nil, remoteDial == nil else { return }
+        workspaceCapacityHeld = false
         secondaryRecovery.cancel()
         secondaryRecoveryCatalog = nil
         secondaryTarget = target; secondaryAdmission = current
@@ -6340,7 +6383,7 @@ final class StreamClient: ObservableObject {
 
     private var applicationActivationUnavailableReason: String? {
         #if os(iOS)
-        if isSecondaryScene, active != .desktop { return "보조 화면의 물리 모니터가 선택되지 않았습니다." }
+        if isSecondaryScene, active != .desktop { return "이 원격 창의 물리 모니터가 선택되지 않았습니다." }
         if active == .desktop, applicationActivationCapability != 1 || displayScopedApplicationActivationCapability != 1 {
             return "이 Mac은 선택한 모니터에서 앱 열기를 지원하지 않습니다. Mac 호스트 업데이트가 필요합니다."
         }
@@ -7985,6 +8028,9 @@ extension StreamClient {
     }
 
     private func captureMenuTarget() -> MenuTarget? {
+        #if os(iOS)
+        if isSecondaryScene, !secondaryPhysicalInputReady { return nil }
+        #endif
         guard !revokingMenuRequests, !deviceInputHeld, appInForeground, sceneInFront, connected, moving == nil, active != .none,
               visionInputBinding.isConfirmed, let peer = connection, let permit = visionInputPermit else { return nil }
         if let epoch = visionInputBinding.epoch, epoch.source != active { return nil }

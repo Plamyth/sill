@@ -459,6 +459,7 @@ struct PortraitStreamScreen: View {
                         Text("그림판").font(.system(size: 11, weight: .medium))
                     }
                 }
+                .disabled(client.isSecondaryScene)
                 .accessibilityIdentifier("openCanvasBridge")
             }
 

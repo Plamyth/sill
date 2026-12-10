@@ -26,7 +26,9 @@ def block(text, signature):
     return text[a:i]
 
 names=['iOSClient/IPadInteractivePolicy.swift','iOSClient/IPadInteractiveScenes.swift','iOSClient/StreamClient.swift',
-       'iOSClient/SessionLink.swift','iOSClient/SillApp.swift','iOSClient/HEVCDisplayView.swift','Scripts/ipad-source-identity.py']
+       'iOSClient/SessionLink.swift','iOSClient/SillApp.swift','iOSClient/HEVCDisplayView.swift','Scripts/ipad-source-identity.py',
+       'iOSClient/ContentView.swift','iOSClient/StreamScreen.swift','iOSClient/PortraitStreamScreen.swift',
+       'iOSClient/StreamClient+Remote.swift','Tests/checks/ipad-interactive-scenes/main.swift','Tests/checks/ipad-interactive-scenes/run.py']
 hashes={n:hashlib.sha256((root/n).read_bytes()).hexdigest() for n in names}
 passed=False
 try:
@@ -66,11 +68,43 @@ final class StreamClient: ObservableObject {
     var reconnect: Reconnect?
     var session: Session?
     var savedMacs: [SavedMac] = []
+    var workspaceWindowsManaged = false
+    var closes = 0, ownerCloses = 0, retired = 0, connections = 0
+    var selectedDisplay: UInt32?; let videoEpoch = UUID()
+    final class Sound { var foreground: [Bool] = []; func setSceneForeground(_ v: Bool) { foreground.append(v) } }
+    final class Audio { var backgrounds = 0; func backgrounded() { backgrounds += 1 } }
+    let sound = Sound(), remoteAudioControl = Audio()
+    var microphoneEvents = 0
+    enum Event { case interruptionBegan, interruptionEnded(shouldResume: Bool), outputUnavailable, routeChanged, mediaReset }
+    var audioEvents: [Event] = []
+    init(secondaryScene: Bool = false) { isSecondaryScene = secondaryScene }
+    func connectSecondaryScene(_ target: IPadInteractiveTarget, current: @escaping () -> Bool) { if current() { connections += 1 } }
+    func closeSecondaryScene() { closes += 1; connected = false }
+    func closeWorkspaceOwner() { ownerCloses += 1; connected = false }
+    func retireWorkspacePresentation() { retired += 1 }
+    func microphoneBecameInactive() { microphoneEvents += 1 }
+    func microphoneBackgrounded() { microphoneEvents += 1 }
+    func audioSessionChanged(_ e: Event) { audioEvents.append(e) }
+    var extendedDesktopRequestPending = false, extendedDesktopRequestReady = true
+    var extendedDesktopCandidate: Int?, extendedDesktopControl: Int? = 1
+    // EXTENDED_OWNER
     // CONTINUATION
 }
 '''
+    stub=stub.replace('// EXTENDED_OWNER',block(client,'var canSelectIPadExtendedDesktop:'))
     stub=stub.replace('// CONTINUATION',block(client,'func permitsInteractiveContinuation(').replace('UserDefaults.standard', 'FixtureDefaults.standard'))
-    registry=block(ui,'final class IPadInteractiveScenes:')
+    stub += """
+enum AVAudioSession {
+    static let interruptionNotification = Notification.Name("fixture.interruption")
+    static let routeChangeNotification = Notification.Name("fixture.route")
+    static let mediaServicesWereResetNotification = Notification.Name("fixture.reset")
+    enum InterruptionType: UInt { case began = 1, ended = 0 }
+    struct InterruptionOptions: OptionSet { let rawValue: UInt; static let shouldResume = Self(rawValue: 1) }
+    enum RouteChangeReason: UInt { case categoryChange = 3, oldDeviceUnavailable = 2, noSuitableRouteForCategory = 7 }
+}
+let AVAudioSessionInterruptionTypeKey = "type", AVAudioSessionInterruptionOptionKey = "options", AVAudioSessionRouteChangeReasonKey = "reason"
+"""
+    registry=block(ui,'final class IPadInteractiveScenes:').replace('private func cancelOpen(', 'func cancelOpen(')
     ack=block(client,'private func observeDisplaySelection(')
     ack='func observeDisplaySelection(_ list: WindowList, peer: NWConnection) {\n'+ack[ack.index('        guard let pending = pendingDisplaySelection'):]
     ack=ack.replace('#if os(iOS)','').replace('#endif','')
@@ -101,21 +135,54 @@ final class Observer {
     func authenticatedDisplayMacID() -> String? { currentMac }
     func secondaryPeerIsAllowed(_ peer: NWConnection, macID: String?) -> Bool { allowed }
 '''+ack+'\n}\n'
-    (out/'Dependencies.swift').write_text(stub+registry+observer)
+    native = block(ui, 'final class LifetimeView: UIView {')
+    native_stub = """
+import CoreGraphics
+class UIScene: NSObject {
+    enum ActivationState { case unattached, foregroundActive }
+    static let didDisconnectNotification = Notification.Name("fixture.scene.disconnected")
+    var activationState = ActivationState.foregroundActive
+}
+final class UIWindowScene: UIScene {}
+final class UIWindow: NSObject { var windowScene: UIWindowScene? }
+class UIView: NSObject {
+    weak var window: UIWindow?
+    var isHidden = false, isUserInteractionEnabled = true
+    init(frame: CGRect) { super.init() }
+    required init?(coder: NSCoder) { super.init() }
+    func didMoveToWindow() {}
+}
+"""
+    (out/'Dependencies.swift').write_text(stub+registry+observer+native_stub+native)
     (out/'SessionLink.swift').write_text(link)
     swift=['/usr/bin/xcrun','swiftc','-swift-version','5','-module-cache-path',out/'modules']
     run('compile',swift+[root/names[0],out/'Dependencies.swift',out/'SessionLink.swift',Path(__file__).with_name('main.swift'),'-o',out/'check'])
     result=run('check',[out/'check']).strip()
     # Assert immutable wire numbers are still the real enum's numbers (not renumbered fixtures).
     kinds=dict((n,int(v)) for n,v in re.findall(r'case (\w+) = (\d+)',(root/'Sources/StreamProtocol/StreamMessage.swift').read_text()))
-    assert {kinds[n] for n in ['input','viewport','ping','clientStats','hello','keyframeRequest','selectDisplay','fetchCatalog','activateApplication']} == {8,9,10,12,23,44,211,212,227}
-    assert {kinds[n] for n in ['appIcon','appList','applicationActivationResult']} == {4,5,228}
+    assert {kinds[n] for n in ['input','viewport','ping','clientStats','hello','pressMenuItem','fetchMenu','keyframeRequest','selectDisplay','fetchCatalog','activateApplication']} == {8,9,10,12,23,25,27,44,211,212,227}
+    assert {kinds[n] for n in ['appIcon','appList','macMenu','applicationActivationResult']} == {4,5,24,228}
     app=(root/'iOSClient/SillApp.swift').read_text()
     gate=block(app,'private var interactiveEntryAllowed:')
     assert 'guard isOfficialApp, IPadInteractiveSceneFeature.enabled' in gate and 'guard case .normal = CanvasRuntime.launch' in gate
     assert 'if interactiveEntryAllowed' in app and 'WindowGroup("CCR Sill", id: "ipad-interactive", for: IPadSceneSlot.self)' in app
-    assert 'Menu("저장된 Mac"' not in ui and 'client.selectDisplay(display)' in ui
-    assert 'StreamView(client: client)' in ui and ui.count('InputOverlay(videoSize:') == 1
+    assert 'Menu("저장된 Mac"' not in ui and 'private struct IPadSecondaryScene:' not in ui
+    assert 'ContentView(client: client' in ui and 'InputOverlay(' not in ui
+    content = (root/'iOSClient/ContentView.swift').read_text()
+    screen = (root/'iOSClient/StreamScreen.swift').read_text()
+    assert 'StreamScreen(client: client)' in content
+    assert 'StateObject(wrappedValue: client ?? StreamClient())' in content
+    assert 'slot ??' not in app and 'defaultValue: { .workspace(UUID()) }' in app
+    assert '.onDisappear' not in block(ui, 'struct IPadInteractiveSceneRoot:')
+    assert '.onAppear { scenes.claim' not in ui
+    assert 'Button("새 원격 창"' in screen and '.disabled(!canOpenWorkspaceWindow)' in screen
+    assert 'if !client.isSecondaryScene { canvasPresented = true }' in screen
+    assert 'guard !isSecondaryScene' in block(client, 'var canSelectIPadExtendedDesktop:')
+    assert 'guard !open || !client.isSecondaryScene' in block(screen, 'private func setSettings(')
+    remote = (root/'iOSClient/StreamClient+Remote.swift').read_text()
+    assert 'stopWorkspaceCapacityRetry(reason: Goodbye.busy)' in block(remote,'func remoteDialFailed(')
+    assert 'stopWorkspaceCapacityRetry(reason: goodbye?.reason)' in block(remote,'func sessionEnded(')
+    assert 'workspaceCapacityHeld' in block(remote,'func dialSaved(')
     assert 'secondaryPeerIsAllowed' not in block(client,'private func handle(').split('switch header.kind')[0]
     select=block(client,'func selectDisplay(')
     assert select.index('link.setInputPermit(nil)') < select.index('noteSourceIntent()')

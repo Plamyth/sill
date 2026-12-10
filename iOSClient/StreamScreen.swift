@@ -639,6 +639,7 @@ struct StreamScreen: View {
                                  command: { action in client.command(action, window: id); closeWindowMenu() },
                                  dismiss: closeWindowMenu,
                                  alwaysBelow: DuoLayout.drawsPhone)
+                    .disabled(client.isSecondaryScene)
             }
         }
         .animation(.spring(duration: 0.25, bounce: 0.2), value: windowMenu)
@@ -652,13 +653,16 @@ struct StreamScreen: View {
                 windowMenu = nil
                 menuOpen = false
                 displayMenuOpen = false
-                client.remoteAudioControl.backgrounded()
-                if phase == .background { client.microphoneBackgrounded() }
-                else { client.microphoneBecameInactive() }
+                if !client.isSecondaryScene, !client.workspaceWindowsManaged {
+                    client.remoteAudioControl.backgrounded()
+                    if phase == .background { client.microphoneBackgrounded() }
+                    else { client.microphoneBecameInactive() }
+                }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
             .receive(on: RunLoop.main)) { note in
+            guard !client.isSecondaryScene, !client.workspaceWindowsManaged else { return }
             let kind = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue
             if kind == AVAudioSession.InterruptionType.began.rawValue {
                 client.audioSessionChanged(.interruptionBegan)
@@ -670,6 +674,7 @@ struct StreamScreen: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
             .receive(on: RunLoop.main)) { note in
+            guard !client.isSecondaryScene, !client.workspaceWindowsManaged else { return }
             let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? NSNumber)?.uintValue
             if reason != AVAudioSession.RouteChangeReason.categoryChange.rawValue {
                 let unavailable = reason == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue ||
@@ -679,6 +684,7 @@ struct StreamScreen: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.mediaServicesWereResetNotification)
             .receive(on: RunLoop.main)) { _ in
+            guard !client.isSecondaryScene, !client.workspaceWindowsManaged else { return }
             client.audioSessionChanged(.mediaReset)
         }
         // A thumbnail's traffic lights put the Settings panel away.
@@ -1232,6 +1238,7 @@ struct StreamScreen: View {
     /// Larger Picture it opened with (`largerPictureHeld`); a change of the switch, or of what
     /// streams, applies as it closes.
     private func setSettings(_ open: Bool, restoreKeyboard: Bool = true) {
+        guard !open || !client.isSecondaryScene else { return }
         guard open != settingsOpen else { return }
         if open {
             withAnimation(.easeOut(duration: 0.18)) { drawerOpen = false }
@@ -1426,6 +1433,7 @@ struct StreamScreen: View {
     /// iOS's Shake to Undo for the app: off only while the interface is hidden and a shake is Sill's
     /// (FullScreenPolicy.shakeToUndoOff), so a shake never brings an Undo alert then; otherwise as it was.
     private func applyShakeToUndo() {
+        guard !client.isSecondaryScene else { return }
         let off = FullScreenPolicy.shakeToUndoOff(chrome, switchOn: shakeShowsControls)
         guard off != shakeToUndoTurnedOff else { return }
         UIApplication.shared.applicationSupportsShakeToEdit = !off
@@ -1729,6 +1737,7 @@ struct StreamScreen: View {
     /// The automatic tour's rule (TourPolicy.automatic), asked at the picture, at a layout change
     /// and when a wait runs out. One decision per session and layout.
     private func considerTour() {
+        guard !client.isSecondaryScene else { return }
         tourWait?.cancel()
         tourWait = nil
         guard tour == nil, let layout = tourLayout else { return }
@@ -1785,6 +1794,7 @@ struct StreamScreen: View {
     /// down, and so hardware keys stop reaching the Mac. `keyboardAfter` is whether it comes back at
     /// the end (Take the Tour: whether it was up before Settings opened).
     private func startTour(_ run: TourRun?, keyboardAfter: Bool? = nil) {
+        guard !client.isSecondaryScene else { return }
         guard let run else { return }
         tourWait?.cancel()
         tourWait = nil
@@ -1914,7 +1924,7 @@ struct StreamScreen: View {
                        settingsOpen: settingsOpen,
                        menusFit: layout.menusInline, workspaceInline: layout.workspaceInline,
                        buttonWidth: layout.buttonWidth,
-                       openCanvas: { canvasPresented = true },
+                       openCanvas: { if !client.isSecondaryScene { canvasPresented = true } },
                        toggleKeyboard: { overlay.toggleKeyboard() },
                        setSettings: { setSettings($0, restoreKeyboard: $1) },
                        menusOpened: menusOpened, menusClosed: menusClosed,
@@ -1937,7 +1947,7 @@ struct StreamScreen: View {
                              settingsOpen: settingsOpen,
                              setSettings: { setSettings($0, restoreKeyboard: $1) },
                              menusOpened: menusOpened, menusClosed: menusClosed,
-                             openCanvas: { canvasPresented = true },
+                             openCanvas: { if !client.isSecondaryScene { canvasPresented = true } },
                              settingsTransition: { settingsTransition(anchor: $0) },
                              onPanelSize: { if !preview { panelSize = $0 } },
                              displayMenuChanged: { displayMenuOpen = $0 },
@@ -2286,6 +2296,7 @@ struct IPadWorkspaceMenu: View {
 }
 
 private struct IPadWorkspaceMenuTrigger: UIViewRepresentable {
+    @Environment(\.workspaceControlWindow) private var workspaceControlWindow
     let settingsOpen: Bool
     let openSettings: () -> Void
     let openCanvas: () -> Void
@@ -2308,12 +2319,16 @@ private struct IPadWorkspaceMenuTrigger: UIViewRepresentable {
     func updateUIView(_ button: MacMenuTriggerButton, context: Context) {
         button.onOpenChange = { open in DispatchQueue.main.async { onOpenChange(open) } }
         let title = settingsOpen ? "설정 닫기" : "설정"
-        guard button.menu?.children.first?.title != title else { return }
-        button.menu = UIMenu(children: [
-            UIAction(title: title, image: UIImage(systemName: "gearshape")) { _ in openSettings() },
-            UIAction(title: "그림판", image: UIImage(systemName: "pencil.tip.crop.circle")) { _ in openCanvas() },
-            UIAction(title: "iPad 앱 업데이트", image: UIImage(systemName: "arrow.down.app")) { _ in openAppUpdate() }
-        ])
+        let attributes: UIMenuElement.Attributes = workspaceControlWindow == nil ? [] : [.disabled]
+        var actions: [UIMenuElement] = [
+            UIAction(title: title, image: UIImage(systemName: "gearshape"), attributes: attributes) { _ in openSettings() },
+            UIAction(title: "그림판", image: UIImage(systemName: "pencil.tip.crop.circle"), attributes: attributes) { _ in openCanvas() },
+            UIAction(title: "iPad 앱 업데이트", image: UIImage(systemName: "arrow.down.app"), attributes: attributes) { _ in openAppUpdate() }
+        ]
+        if let workspaceControlWindow {
+            actions.append(UIAction(title: "공유 제어 창 열기", image: UIImage(systemName: "rectangle.on.rectangle")) { _ in workspaceControlWindow() })
+        }
+        button.menu = UIMenu(children: actions)
     }
 }
 
@@ -2371,7 +2386,8 @@ private struct TopBar: View {
             if workspaceInline {
                 button(open: false, symbol: "pencil.tip.crop.circle", label: "그림판",
                        accessibilityLabel: "그림판 열기", action: openCanvas)
-                    .accessibilityIdentifier("openCanvasBridge")
+                    .disabled(client.isSecondaryScene)
+                .accessibilityIdentifier("openCanvasBridge")
             }
 
             // Text size: the host sizes the Mac window to the panel divided by this scale, so a
@@ -2485,6 +2501,7 @@ enum IPadExtendedDisplaySelection {
 struct MacDisplayChooser: View {
     #if os(iOS)
     @Environment(\.requestIPadSecondaryScene) private var requestSecondaryScene
+    @Environment(\.canOpenWorkspaceWindow) private var canOpenWorkspaceWindow
     #endif
     @ObservedObject var client: StreamClient
     var width: CGFloat
@@ -2567,8 +2584,8 @@ struct MacDisplayChooser: View {
         Text("Mac 모니터 선택")
         #if os(iOS)
         if let requestSecondaryScene {
-            Button("보조 화면 열기", systemImage: "rectangle.on.rectangle") { requestSecondaryScene(client) }
-                .disabled(client.interactivePrimaryTarget == nil)
+            Button("새 원격 창", systemImage: "plus.rectangle.on.rectangle") { requestSecondaryScene(client) }
+                .disabled(!canOpenWorkspaceWindow)
         }
         #endif
         if !client.supportsDisplaySelection {
@@ -2576,9 +2593,10 @@ struct MacDisplayChooser: View {
                 client.select(.desktop)
                 pickerOpen = false
             }
+            .disabled(client.isSecondaryScene)
         } else if !client.displaySelectionReady { Text("모니터 목록을 갱신하는 중입니다.") }
         else if client.displays.isEmpty { Text("연결된 모니터가 없습니다.") }
-        let monitors = client.displays.filter { !isPad || $0.role != "ipadExtendedDesktop" }
+        let monitors = client.displays.filter { client.isSecondaryScene ? $0.role == nil : (!isPad || $0.role != "ipadExtendedDesktop") }
         ForEach(Array(monitors.enumerated()), id: \.element.id) { index, display in
             Button {
                 client.selectDisplay(display)

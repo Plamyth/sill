@@ -31,9 +31,9 @@ for marker in ['struct WindowStrip:', 'struct AppDrawer:']:
     assert 'activateApplication(bundleID:' in extract(screen, marker)
 assert 'client.selectDisplay(display)' in screen and 'client.select(.desktop)' in screen
 secondary = (root/'iOSClient/IPadInteractiveScenes.swift').read_text()
-assert secondary.count('InputOverlay(videoSize:') == 1
-assert 'RemoteDock(client: client)' in secondary and '.safeAreaInset(edge: .bottom' in secondary
-assert 'AppDrawer(client: client, drawerOpen: $appsOpen)' in secondary
+assert 'ContentView(client: client' in secondary and 'InputOverlay(' not in secondary
+assert 'RemoteDock(client: client)' in screen and '.safeAreaInset(edge: .bottom' in screen
+assert 'AppDrawer(client: client' in screen
 assert 'if !client.isSecondaryScene, let mac = client.appDrawerMacID' in screen
 assert 'guard !client.isSecondaryScene, mac == client.appDrawerMacID' in screen
 
@@ -223,8 +223,10 @@ geometry = 'enum HEVCDisplayView {\n' + extract((root/'iOSClient/HEVCDisplayView
 geometry += 'struct GeometryProbe { var bounds: CGRect; var videoSize: CGSize; var zoom = StreamZoom()\n'
 geometry += extract((root/'iOSClient/InputOverlay.swift').read_text(), 'private var videoRect:').replace('private ', '') + '\n'
 geometry += extract((root/'iOSClient/InputOverlay.swift').read_text(), 'private func normalized(').replace('private ', '') + '\n}\n'
-geometry += 'struct SecondaryViewportProducer { let client: StreamClient; var panel: CGSize\n'
-geometry += extract(secondary, 'private func sendViewport()').replace('private ', '') + '\n}\n'
+geometry += extract(screen, 'enum IPadViewportSizing {') + '\n'
+geometry += 'final class WorkspaceViewportProducer { let client: StreamClient; var panelSize: CGSize; var availableSize: CGSize; var textScale: Double?; var isPadDevice = true; var pendingViewport: Task<Void, Never>?\n'
+geometry += 'init(client: StreamClient, panel: CGSize, available: CGSize) { self.client = client; panelSize = panel; availableSize = available }\n'
+geometry += select_platform(extract(screen, 'private func sendViewport(after'), vision=False, ios=True).replace('private ', '') + '\n}\n'
 fixture += geometry
 
 # b5bb9dd5 PeerStreamState.accepts 원문과 같은 predicate. capture/AX는 실행하지 않는다.
@@ -648,7 +650,8 @@ func check(_ ok: @autoclosure () -> Bool, _ name: String) {
             for dock: CGFloat in [62,94] {
                 let panel = CGSize(width: size.width, height: size.height - 48 - dock)
                 let client = StreamClient(), peer = NWConnection(); client.connection = peer
-                SecondaryViewportProducer(client: client, panel: panel).sendViewport()
+                let producer = WorkspaceViewportProducer(client: client, panel: panel, available: size)
+                producer.sendViewport(); await producer.pendingViewport?.value
                 let sent = payload(peer.writes.last!, Viewport.self)
                 check(sent.width == panel.width && sent.height == panel.height && sent.scale == nil, "viewport reports reduced panel without changing scale")
                 for video in [CGSize(width:1920,height:1080), CGSize(width:1440,height:2560)] {

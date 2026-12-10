@@ -55,6 +55,8 @@ struct UIApplication {
     var secondaryTarget: IPadInteractiveTarget?
     var secondaryRecovery = IPadSecondaryDisplayRecovery()
     var secondaryRecoveryCatalog: (list: WindowList, peer: NWConnection)?
+    var workspaceWindowsManaged = false
+    var workspaceSceneForeground = true
     var secondarySceneForeground = true
     var appInForeground = true
     var secondaryPendingAck: (list: WindowList, peer: NWConnection)?

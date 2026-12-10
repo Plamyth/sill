@@ -358,4 +358,33 @@ present(primaryScene, primaryScenePeer, makeEpoch("primary-scene"))
 primaryScene.setSecondarySceneForeground(false)
 primaryScene.sendInput(.text("주 창 유지")); primaryScene.flush()
 check(inputs(primaryScenePeer).count == 1 && primaryScene.displayView.foreground, "보조 경계 함수는 주 창 입력과 presentation을 바꾸지 않음")
+// Common workspace control UI can close while another independent viewer remains.
+let workspace = StreamClient(), workspacePeer = NWConnection()
+workspace.workspaceWindowsManaged = true; workspace.workspaceSceneForeground = true
+workspace.connection = workspacePeer
+let workspaceEpoch = makeEpoch("workspace-owner")
+present(workspace, workspacePeer, workspaceEpoch)
+let capturedWorkspace = workspace.captureInputSender()
+workspace.sendInput(.key(hidUsage: 40, down: true, modifiers: 0)); workspace.flush()
+let beforeRetire = inputs(workspacePeer).count
+workspace.setWorkspaceSceneForeground(false); workspace.flush()
+check(workspace.connection === workspacePeer && workspace.disconnectCalls == 0, "공유 제어 UI 비활성은 owner 전송 연결을 종료하지 않음")
+check(workspace.visionInputPermit == nil && !workspace.displayView.foreground, "닫힌 owner UI는 입력 permit과 native presentation을 철회")
+workspace.setAppPresentationForeground(true)
+check(!workspace.displayView.foreground, "다른 창이나 app 활성 알림은 닫힌 owner 입력을 재개하지 않음")
+capturedWorkspace(.text("closed owner stale input")); workspace.flush()
+check(inputs(workspacePeer).count == beforeRetire + 1, "닫힌 owner의 실제 down 해제만 전송되고 캡처 입력은 폐기")
+workspace.setWorkspaceSceneForeground(true)
+check(workspace.displayView.foreground && workspace.visionInputPermit == nil, "같은 UI 재부착도 새 presentation proof 전까지 입력 대기")
+workspace.ready(VisionPresentation.Ticket(epoch: workspaceEpoch, peer: ObjectIdentifier(workspacePeer), layer: ObjectIdentifier(layer)))
+workspace.sendInput(.text("reattached owner")); workspace.flush()
+check(inputs(workspacePeer).count == beforeRetire + 2, "재부착한 own epoch proof 뒤에만 새 입력 전송")
+let busy = StreamClient(); busy.isSecondaryScene = true
+let retry = DispatchWorkItem {}; busy.reconnectCheck = retry
+check(busy.stopWorkspaceCapacityRetry(reason: Goodbye.busy), "추가 창의 initial busy는 별도 정지 경계")
+check(busy.workspaceCapacityHeld && busy.reconnect == nil && busy.reconnectCheck == nil && retry.isCancelled, "busy는 자동 retry 예약과 reconnect를 제거")
+check(busy.dialCancellations == 1 && busy.teardownCalls == 1, "busy는 자기 dial만 취소하고 자기 세션만 정리")
+let unaffected = StreamClient()
+check(!unaffected.stopWorkspaceCapacityRetry(reason: Goodbye.busy) && unaffected.reconnect != nil && unaffected.teardownCalls == 0, "기존 primary busy 정책을 변경하지 않음")
+check(!busy.stopWorkspaceCapacityRetry(reason: Goodbye.quit), "일반 단절은 기존 재접속 계약을 유지")
 print("iPad 입력 epoch \(checks)/\(checks)")

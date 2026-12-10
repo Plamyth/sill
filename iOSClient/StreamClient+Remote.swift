@@ -387,6 +387,9 @@ extension StreamClient {
     /// on its network row, the session after a pairing, the automatic reconnect, `-SillDialSaved`.
     func dialSaved(_ macID: String, why: DialReason, ownerWired: OwnerWiredTarget? = nil) {
         #if os(iOS)
+        guard !isSecondaryScene || !workspaceCapacityHeld else { return }
+        #endif
+        #if os(iOS)
         cancelOwnerBootstrap()
         #endif
         guard let mac = savedMac(macID), let pin = mac.fingerprintData else { return }
@@ -561,6 +564,10 @@ extension StreamClient {
 
     func remoteDialFailed(macID: String, why: DialReason, failure: RemoteDialPolicy.Failure, candidate: RemoteDialPolicy.Candidate?,
                           retry: RemoteDialPolicy.RetryDisposition = .stop) {
+        #if os(iOS)
+        if failure == .busy, stopWorkspaceCapacityRetry(reason: Goodbye.busy) { return }
+        #endif
+
         let name = displayName(macID)
         // Every address the dial had, the remembered ones too: a VPN off on the Mac while this device
         // connected at home is still named ("…or Tailscale may be off on the Mac").
@@ -617,6 +624,9 @@ extension StreamClient {
     func sessionEnded(error: NWError?, end: RemoteDialPolicy.End?) {
         let s = session
         let goodbye = self.goodbye
+        #if os(iOS)
+        if stopWorkspaceCapacityRetry(reason: goodbye?.reason) { return }
+        #endif
         firstListDeadline?.cancel()
         firstListDeadline = nil
         let saved = s?.macID.flatMap { savedMac($0) }

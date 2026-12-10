@@ -1,8 +1,34 @@
 import Foundation
 
-/// Finite restoration values; these identify a place, never a trusted Mac, display or input proof.
-enum IPadSceneSlot: String, Codable, CaseIterable {
-    case primary, secondary
+/// A UI identity, never saved Mac trust, source selection or input proof.
+/// Legacy primary/secondary restoration strings remain decodable.
+enum IPadSceneSlot: Hashable, Codable {
+    case primary, secondary, workspace(UUID)
+
+    var rawValue: String {
+        switch self {
+        case .primary: return "primary"
+        case .secondary: return "secondary"
+        case .workspace(let id): return id.uuidString
+        }
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.singleValueContainer()
+        let raw = try c.decode(String.self)
+        switch raw {
+        case "primary": self = .primary
+        case "secondary": self = .secondary
+        default:
+            guard let id = UUID(uuidString: raw) else {
+                throw DecodingError.dataCorruptedError(in: c, debugDescription: "invalid workspace identity")
+            }
+            self = .workspace(id)
+        }
+    }
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.singleValueContainer()
+        try c.encode(rawValue)
+    }
 }
 
 struct IPadInteractiveTarget: Equatable {
@@ -11,25 +37,45 @@ struct IPadInteractiveTarget: Equatable {
 }
 
 struct IPadSceneSlots {
+    static let maximumViewers = 8
     private(set) var owners: [IPadSceneSlot: UUID] = [:]
+    private(set) var pending: Set<IPadSceneSlot> = []
+    private(set) var control: IPadSceneSlot?
 
+    // The control connection survives its UI while another window/reservation still needs it.
+    var viewerCount: Int { owners.count + pending.count + (control.map { owners[$0] == nil ? 1 : 0 } ?? 0) }
+    var canReserve: Bool { control != nil && viewerCount < Self.maximumViewers }
+
+    mutating func reserve(_ slot: IPadSceneSlot) -> Bool {
+        guard canReserve, slot != control, owners[slot] == nil, !pending.contains(slot) else { return false }
+        pending.insert(slot)
+        return true
+    }
+    mutating func cancelReservation(_ slot: IPadSceneSlot) {
+        pending.remove(slot)
+        if owners.isEmpty && pending.isEmpty { control = nil }
+    }
     mutating func claim(_ slot: IPadSceneSlot, owner: UUID) -> Bool {
-        guard owners[slot] == nil || owners[slot] == owner else { return false }
+        if let current = owners[slot] { return current == owner }
+        guard control != nil || slot != .secondary else { return false }
+        guard pending.contains(slot) || slot == control || viewerCount < Self.maximumViewers else { return false }
+        if control == nil { control = slot }
+        pending.remove(slot)
         owners[slot] = owner
         return true
     }
-
     @discardableResult mutating func release(_ slot: IPadSceneSlot, owner: UUID) -> Bool {
         guard owners[slot] == owner else { return false }
         owners[slot] = nil
+        if owners.isEmpty && pending.isEmpty { control = nil }
         return true
     }
 }
 
 /// Existing wire numbers, checked against StreamMessageKind by the focused check. No new protocol.
 enum IPadInteractivePolicy {
-    static let outgoing: Set<UInt8> = [8, 9, 10, 12, 23, 44, 211, 212, 227]
-    static let incoming: Set<UInt8> = [2, 4, 5, 11, 13, 14, 18, 22, 26, 202, 203, 228]
+    static let outgoing: Set<UInt8> = [8, 9, 10, 12, 23, 25, 27, 44, 211, 212, 227]
+    static let incoming: Set<UInt8> = [2, 4, 5, 11, 13, 14, 18, 22, 24, 26, 202, 203, 228]
 
     static func allowsMessage(_ bytes: Data) -> Bool {
         bytes.count >= 14 && bytes.first.map(outgoing.contains) == true

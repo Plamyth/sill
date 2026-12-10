@@ -3,19 +3,26 @@ import Network
 import StreamProtocol
 
 struct ContentView: View {
-    @StateObject private var client = StreamClient()
+    @StateObject private var client: StreamClient
+    private let reconnectWorkspace: ((StreamClient) -> Void)?
+
+    init(client: StreamClient? = nil, reconnectWorkspace: ((StreamClient) -> Void)? = nil) {
+        _client = StateObject(wrappedValue: client ?? StreamClient())
+        self.reconnectWorkspace = reconnectWorkspace
+    }
     @StateObject private var appUpdate = IPadAppUpdateController()
     /// Tells the host what this device sees, once a second while connected. Also covers the DEBUG
     /// harness's `-SillLive 1` session, which runs on this same client.
     @StateObject private var statsReporter = ClientStatsReporter()
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.reportIPadPrimaryScene) private var reportPrimaryScene
+    @Environment(\.reportWorkspaceForeground) private var reportWorkspaceForeground
 
     var body: some View {
         root
             .environment(\.openIPadAppUpdate, { client.appUpdatePresented = true })
             .overlay(alignment: .topTrailing) {
-                if !client.connected {
+                if !client.connected, !client.isSecondaryScene {
                     Menu {
                         Button("iPad 앱 업데이트", systemImage: "arrow.down.app") { client.appUpdatePresented = true }
                     } label: {
@@ -26,11 +33,16 @@ struct ContentView: View {
                     .padding()
                 }
             }
-            .sheet(isPresented: $client.appUpdatePresented) { IPadAppUpdateView(controller: appUpdate) }
-            .onAppear { statsReporter.attach(to: client); reportPrimaryScene(client) }
-            .onDisappear { reportPrimaryScene(nil) }
-            .onChange(of: scenePhase) { _, phase in if phase == .active { appUpdate.readback() } }
-            .onChange(of: scenePhase, initial: true) { _, phase in client.sound.setSceneForeground(phase != .background) }
+            .sheet(isPresented: $client.appUpdatePresented) {
+                if !client.isSecondaryScene { IPadAppUpdateView(controller: appUpdate) }
+            }
+            .onAppear { statsReporter.attach(to: client); if !client.workspaceWindowsManaged { reportPrimaryScene(client) } }
+            .onChange(of: scenePhase) { _, phase in if phase == .active, !client.isSecondaryScene { appUpdate.readback() } }
+            .onChange(of: scenePhase, initial: true) { _, phase in
+                if client.workspaceWindowsManaged { client.setWorkspaceSceneForeground(phase == .active) }
+                if let reportWorkspaceForeground { reportWorkspaceForeground(client, phase == .active, phase != .background) }
+                else if !client.isSecondaryScene { client.sound.setSceneForeground(phase != .background) }
+            }
     }
 
     @ViewBuilder private var root: some View {
@@ -54,7 +66,7 @@ struct ContentView: View {
                 StreamScreen(client: client)
             } else {
                 #if os(iOS)
-                AutomaticConnectionStatus(client: client)
+                AutomaticConnectionStatus(client: client, reconnectWorkspace: reconnectWorkspace)
                 #else
                 ConnectScreen(client: client)
                 #endif
@@ -65,6 +77,7 @@ struct ContentView: View {
         // it is the app's one window.
         .background(WindowSessionObserver(client: client))
         .onAppear {
+            guard !client.isSecondaryScene else { return }
             #if DEBUG
             SecondWindow.openFromLaunchArgument()   // -SillSecondWindow 1
             #endif
@@ -80,22 +93,22 @@ struct ContentView: View {
         }
         #if os(iOS)
         .onChange(of: client.connected) { _, connected in
-            if connected { client.rememberAuthenticatedMac() }
-            client.offerInitialAudioRoutes()
+            if connected, !client.isSecondaryScene { client.rememberAuthenticatedMac() }
+            if !client.isSecondaryScene { client.offerInitialAudioRoutes() }
             MacMenuHub.shared.menusChanged(client)
         }
-        .onChange(of: client.active) { _, _ in client.offerInitialAudioRoutes() }
-        .onChange(of: client.macInfoSaved) { _, _ in client.offerInitialAudioRoutes() }
-        .onChange(of: client.audioRouteCapabilities) { _, _ in client.offerInitialAudioRoutes() }
+        .onChange(of: client.active) { _, _ in if !client.isSecondaryScene { client.offerInitialAudioRoutes() } }
+        .onChange(of: client.macInfoSaved) { _, _ in if !client.isSecondaryScene { client.offerInitialAudioRoutes() } }
+        .onChange(of: client.audioRouteCapabilities) { _, _ in if !client.isSecondaryScene { client.offerInitialAudioRoutes() } }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { client.offerInitialAudioRoutes() }
+            if phase == .active, !client.isSecondaryScene { client.offerInitialAudioRoutes() }
             else if phase == .background {
                 client.audioRouteAuthorization = nil
                 client.audioRouteChooserPresented = false
             } else if client.audioRouteAuthorization == nil { client.audioRouteChooserPresented = false }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in
-            client.offerInitialAudioRoutes()
+            if !client.isSecondaryScene { client.offerInitialAudioRoutes() }
         }
         .sheet(isPresented: Binding(get: { client.audioRouteChooserPresented }, set: { presented in
             if !presented, client.audioRouteChooserPresented { client.dismissAudioRoutesByUser() }
@@ -127,16 +140,22 @@ struct ContentView: View {
 #if os(iOS)
 struct AutomaticConnectionStatus: View {
     @ObservedObject var client: StreamClient
+    var reconnectWorkspace: ((StreamClient) -> Void)? = nil
 
     var body: some View {
         let presentation = client.automaticConnectionPresentation
         VStack(spacing: 16) {
             if presentation.busy { ProgressView() }
-            Text(presentation.title).font(.headline)
-            Text(presentation.detail)
-                .foregroundStyle(Palette.muted)
-                .multilineTextAlignment(.center)
-                .fixedSize(horizontal: false, vertical: true)
+            Text(client.isSecondaryScene ? client.status : presentation.title).font(.headline)
+            if client.isSecondaryScene, let reconnectWorkspace {
+                Button("Mac에 연결", systemImage: "desktopcomputer") { reconnectWorkspace(client) }
+            }
+            if !client.isSecondaryScene {
+                Text(presentation.detail)
+                    .foregroundStyle(Palette.muted)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(24)
         .onChange(of: presentation.title + presentation.detail, initial: true) { _, line in

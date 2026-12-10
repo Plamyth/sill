@@ -31,9 +31,9 @@ struct SillApp: App {
         #if os(iOS)
         WindowGroup("CCR Sill", id: "ipad-interactive", for: IPadSceneSlot.self) { $slot in
             if interactiveEntryAllowed {
-                IPadInteractiveSceneRoot(slot: slot ?? .primary, scenes: interactiveScenes) { primaryContent }
+                IPadInteractiveSceneRoot(slot: slot, scenes: interactiveScenes)
             } else { primaryContent }
-        } defaultValue: { .primary }
+        } defaultValue: { .workspace(UUID()) }
         #else
         WindowGroup { primaryContent }
         #endif
