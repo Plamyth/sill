@@ -495,12 +495,18 @@ final class StreamClient: ObservableObject {
     @Published var windows: [WindowInfo] = []          // front to back, in the host's order
     @Published var dockApps: [AppInfo] = []
     @Published private(set) var applicationActivationCapability: Int?
+    @Published private(set) var displayScopedApplicationActivationCapability: Int?
     @Published private(set) var applicationActivationStatus: String?
+    private struct ApplicationActivationDisplay: Equatable {
+        let id: UInt32
+        let inventory: UUID
+    }
     private struct ApplicationActivationCatalog: Equatable {
         let peer: ObjectIdentifier
         let source: StreamSource
         let generation: String
         let epoch: VideoEpoch?
+        let display: ApplicationActivationDisplay?
     }
     private struct ApplicationActivationTarget: Equatable {
         let peer: NWConnection
@@ -2165,6 +2171,7 @@ final class StreamClient: ObservableObject {
                 revokeMenuRequests()
                 cancelApplicationActivation(clearCatalog: true)
                 applicationActivationCapability = nil
+                displayScopedApplicationActivationCapability = nil
                 #if os(iOS)
                 cancelOwnerEnrollment()
                 invalidateIPadSentryReturn()
@@ -6014,6 +6021,7 @@ final class StreamClient: ObservableObject {
         dockApps = []
         cancelApplicationActivation(clearCatalog: true)
         applicationActivationCapability = nil
+        displayScopedApplicationActivationCapability = nil
         applicationActivationStatus = nil
         lockWhy = nil
         lockView = false
@@ -6330,8 +6338,22 @@ final class StreamClient: ObservableObject {
         pendingApplicationActivation == nil && captureApplicationActivationTarget() != nil
     }
 
+    private var applicationActivationUnavailableReason: String? {
+        #if os(iOS)
+        if isSecondaryScene, active != .desktop { return "보조 화면의 물리 모니터가 선택되지 않았습니다." }
+        if active == .desktop, applicationActivationCapability != 1 || displayScopedApplicationActivationCapability != 1 {
+            return "이 Mac은 선택한 모니터에서 앱 열기를 지원하지 않습니다. Mac 호스트 업데이트가 필요합니다."
+        }
+        if active == .desktop, let id = activeDisplayID,
+           displays.first(where: { $0.id == id })?.role != nil {
+            return "현재는 물리 모니터에서만 앱을 열 수 있습니다. 가상 확장 화면은 지원하지 않습니다."
+        }
+        #endif
+        return applicationActivationCapability == 1 ? nil : "이 Mac은 앱 활성화를 지원하지 않습니다."
+    }
+
     var applicationActivationMessage: String? {
-        guard applicationActivationCapability == 1 else { return "이 Mac은 앱 활성화를 지원하지 않습니다." }
+        if let reason = applicationActivationUnavailableReason { return reason }
         if pendingApplicationActivation != nil { return "Mac 앱을 활성화하는 중입니다." }
         if let applicationActivationStatus { return applicationActivationStatus }
         if captureApplicationActivationTarget() == nil { return "현재 Mac 화면이나 연결이 준비되지 않았습니다." }
@@ -6341,16 +6363,29 @@ final class StreamClient: ObservableObject {
     private func observeApplicationActivationCatalog(_ list: WindowList, from peer: NWConnection) {
         guard connection === peer else { return }
         let next: ApplicationActivationCatalog?
+        let display: ApplicationActivationDisplay?
+        #if os(iOS)
+        if list.active == .desktop, list.displaySelection == 1,
+           let id = list.activeDisplayID, let inventory = list.displayInventoryID,
+           list.displays?.filter({ $0.id == id }).count == 1,
+           list.displays?.first(where: { $0.id == id })?.role == nil {
+            display = ApplicationActivationDisplay(id: id, inventory: inventory)
+        } else { display = nil }
+        #else
+        display = nil
+        #endif
         if list.appActivation == 1, let generation = list.inputGeneration, !generation.isEmpty,
            (list.active == .none && list.videoEpoch == nil) ||
             (list.videoEpoch?.matches(source: list.active, generation: generation) == true) {
             next = ApplicationActivationCatalog(peer: ObjectIdentifier(peer), source: list.active,
-                generation: generation, epoch: list.videoEpoch)
+                generation: generation, epoch: list.videoEpoch, display: display)
         } else { next = nil }
-        if applicationActivationCatalog != next || list.appActivation != 1 {
+        if applicationActivationCatalog != next || list.appActivation != 1 ||
+            (list.active == .desktop && displayScopedApplicationActivationCapability != list.displayScopedAppActivation) {
             cancelApplicationActivation(clearCatalog: true)
         }
         applicationActivationCapability = list.appActivation
+        displayScopedApplicationActivationCapability = list.displayScopedAppActivation
         applicationActivationCatalog = next
         if let pending = pendingApplicationActivation, let id = pending.request.windowID,
            !list.windows.contains(where: { $0.id == id && $0.bundleID == pending.request.bundleID }) {
@@ -6362,6 +6397,16 @@ final class StreamClient: ObservableObject {
         guard !revokingMenuRequests, !deviceInputHeld, appInForeground, sceneInFront, connected, moving == nil,
               applicationActivationCapability == 1, let peer = connection, let catalog = applicationActivationCatalog,
               catalog.peer == ObjectIdentifier(peer), catalog.source == active else { return nil }
+        #if os(iOS)
+        guard applicationActivationUnavailableReason == nil else { return nil }
+        if isSecondaryScene { guard secondaryPhysicalInputReady else { return nil } }
+        if active == .desktop {
+            guard let display = catalog.display, displaySelectionReady,
+                  activeDisplayID == display.id, displayInventoryID == display.inventory,
+                  displays.filter({ $0.id == display.id }).count == 1,
+                  displays.first(where: { $0.id == display.id })?.role == nil else { return nil }
+        }
+        #endif
         if active == .none {
             // Separate app-action capability, not an input/presentation permit. Host rechecks stable idle.
             guard catalog.epoch == nil else { return nil }
@@ -6375,8 +6420,7 @@ final class StreamClient: ObservableObject {
     func activateApplication(bundleID: String, windowID: UInt32? = nil) {
         guard pendingApplicationActivation == nil else { return }
         guard let target = captureApplicationActivationTarget() else {
-            applicationActivationStatus = applicationActivationCapability == 1
-                ? "현재 Mac 화면이나 연결이 준비되지 않았습니다." : "이 Mac은 앱 활성화를 지원하지 않습니다."
+            applicationActivationStatus = applicationActivationUnavailableReason ?? "현재 Mac 화면이나 연결이 준비되지 않았습니다."
             return
         }
         if let windowID {
@@ -6393,9 +6437,10 @@ final class StreamClient: ObservableObject {
             }
         }
         let request = ActivateApplication(requestID: UUID(), bundleID: bundleID,
-            generation: target.catalog.generation, videoEpoch: target.catalog.epoch?.id, windowID: windowID)
+            generation: target.catalog.generation, videoEpoch: target.catalog.epoch?.id, windowID: windowID,
+            displayID: target.catalog.display?.id, displayInventoryID: target.catalog.display?.inventory)
         let payload = Wire.encode(request)
-        guard payload.count <= ActivateApplication.maximumPayload else {
+        guard !payload.isEmpty, payload.count <= ActivateApplication.maximumPayload else {
             applicationActivationStatus = "앱 활성화 요청이 너무 큽니다."
             return
         }
@@ -6428,7 +6473,9 @@ final class StreamClient: ObservableObject {
         pendingApplicationActivation = nil
         applicationActivationExpiry?.cancel(); applicationActivationExpiry = nil
         switch result.status {
-        case .activated: applicationActivationStatus = "Mac에서 앱을 활성화했습니다."
+        case .activated:
+            applicationActivationStatus = pending.request.displayID == nil
+                ? "Mac에서 앱을 활성화했습니다." : "선택한 모니터에서 앱을 활성화했습니다."
         case .refused: applicationActivationStatus = result.note.map { String($0.prefix(300)) } ?? "Mac이 앱 활성화를 허용하지 않았습니다."
         case .failed: applicationActivationStatus = result.note.map { String($0.prefix(300)) } ?? "Mac 앱을 활성화하지 못했습니다."
         }
@@ -7381,10 +7428,22 @@ final class StreamClient: ObservableObject {
         case .appIcon:
             guard let (bundleID, png) = ImageBlob.decodeIcon(data),
                   let image = UIImage(data: png) else { return }
-            DispatchQueue.main.async { self.icons[bundleID] = image }
+            DispatchQueue.main.async {
+                guard self.connection === peer else { return }
+                #if os(iOS)
+                if self.isSecondaryScene, !self.secondaryPeerIsAllowed(peer, macID: self.session?.macID) { return }
+                #endif
+                self.icons[bundleID] = image
+            }
         case .appList:
             guard let apps = Wire.decode([AppInfo].self, from: data) else { return }
-            DispatchQueue.main.async { self.apps = apps }
+            DispatchQueue.main.async {
+                guard self.connection === peer else { return }
+                #if os(iOS)
+                if self.isSecondaryScene, !self.secondaryPeerIsAllowed(peer, macID: self.session?.macID) { return }
+                #endif
+                self.apps = apps
+            }
         case .cursorShape:
             guard let (hotspot, size, png) = CursorShapeBlob.decode(data), let image = UIImage(data: png) else { return }
             DispatchQueue.main.async { self.cursorShape = CursorShape(image: image, hotspot: hotspot, size: size) }

@@ -164,6 +164,7 @@ private struct IPadSecondaryScene: View {
     @StateObject private var client = StreamClient(secondaryScene: true)
     @State private var overlay = InputOverlayProxy()
     @State private var keyboardShown = false
+    @State private var appsOpen = false
     @State private var panel = CGSize.zero
     @Environment(\.scenePhase) private var phase
 
@@ -181,6 +182,7 @@ private struct IPadSecondaryScene: View {
                             .disabled(!client.displaySelectionReady)
                         }
                     }
+                    Button("앱 목록", systemImage: "square.grid.2x2") { appsOpen = true }
                     Button("키보드", systemImage: "keyboard") { overlay.setKeyboard(shown: !keyboardShown) }
                     Button("연결 해제", systemImage: "xmark") { client.closeSecondaryScene() }
                 } else {
@@ -208,6 +210,12 @@ private struct IPadSecondaryScene: View {
                 Spacer()
             }
         }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if client.connected {
+                RemoteDock(client: client).padding(.horizontal, 18).padding(.vertical, 8).background(.black)
+            }
+        }
+        .sheet(isPresented: $appsOpen) { AppDrawer(client: client, drawerOpen: $appsOpen) }
         .background(.black).foregroundStyle(.white)
         .background(WindowSessionObserver(client: client))
         .onAppear {
@@ -220,6 +228,10 @@ private struct IPadSecondaryScene: View {
         }
         .onDisappear { client.closeSecondaryScene() }
         .onChange(of: phase) { _, _ in updateInput() }
+        .onChange(of: appsOpen) { _, open in
+            if open { client.cancelVisionInputs() }
+            updateInput()
+        }
         .onChange(of: client.active) { _, _ in overlay.caretMayHaveMoved(); sendViewport() }
         .onChange(of: client.connected) { _, _ in sendViewport() }
         .onReceive(HardwareKeyboardMonitor.shared.$attached) { overlay.update(attached: $0) }
@@ -232,7 +244,9 @@ private struct IPadSecondaryScene: View {
 
     private func updateInput() {
         client.setSecondarySceneForeground(phase == .active)
-        overlay.update(takers: phase == .active ? [] : [.inactive])
+        var takers: Set<HardwareKeyboardPolicy.Taker> = phase == .active ? [] : [.inactive]
+        if appsOpen { takers.insert(.workspace) }
+        overlay.update(takers: takers)
         if phase != .active { overlay.inputAdmissionChanged() }
     }
     private func sendViewport() {

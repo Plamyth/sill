@@ -236,6 +236,7 @@ public struct WindowList: Codable {
     public var dockApps: [AppInfo]?
     /// Version 1 permits source-preserving application activation (kinds 227/228).
     public var appActivation: Int?
+    public var displayScopedAppActivation: Int?
 
     public init(macName: String, windows: [WindowInfo], active: StreamSource, launchID: String? = nil,
                 hostVersion: String? = nil, protocol: Int? = nil, gestures: Int? = nil,
@@ -246,7 +247,7 @@ public struct WindowList: Codable {
                 catalogRefresh: Int? = nil, responseRequestID: UUID? = nil, providerCalls: Int? = nil,
                 sourceSelectionAdmission: SourceSelectionAdmission? = nil, extendedDesktopControl: Int? = nil,
                 providerCallKinds: [String]? = nil, configuredCraftActions: Int? = nil,
-                clipboard: Int? = nil, appActivation: Int? = nil) {
+                clipboard: Int? = nil, appActivation: Int? = nil, displayScopedAppActivation: Int? = nil) {
         self.macName = macName; self.windows = windows; self.active = active; self.launchID = launchID
         self.hostVersion = hostVersion; self.protocol = `protocol`; self.gestures = gestures
         self.remoteAudio = remoteAudio
@@ -271,6 +272,7 @@ public struct WindowList: Codable {
         self.desktopSelectionRequired = desktopSelectionRequired
         self.dockApps = dockApps
         self.appActivation = appActivation
+        self.displayScopedAppActivation = displayScopedAppActivation
         self.clipboard = clipboard
     }
 }
@@ -390,10 +392,44 @@ public struct ActivateApplication: Codable, Equatable, Sendable {
     /// Required for desktop/window; nil only for a stable no-source generation.
     public var videoEpoch: UUID?
     public var windowID: UInt32?
+    public var displayID: UInt32?
+    public var displayInventoryID: UUID?
 
-    public init(requestID: UUID, bundleID: String, generation: String, videoEpoch: UUID?, windowID: UInt32? = nil) {
+    public init(requestID: UUID, bundleID: String, generation: String, videoEpoch: UUID?, windowID: UInt32? = nil,
+                displayID: UInt32? = nil, displayInventoryID: UUID? = nil) {
         self.requestID = requestID; self.bundleID = bundleID; self.generation = generation
         self.videoEpoch = videoEpoch; self.windowID = windowID
+        self.displayID = displayID; self.displayInventoryID = displayInventoryID
+    }
+
+    private enum CodingKeys: String, CodingKey {
+        case requestID, bundleID, generation, videoEpoch, windowID, displayID, displayInventoryID
+    }
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        requestID = try c.decode(UUID.self, forKey: .requestID)
+        bundleID = try c.decode(String.self, forKey: .bundleID)
+        generation = try c.decode(String.self, forKey: .generation)
+        videoEpoch = try c.decodeIfPresent(UUID.self, forKey: .videoEpoch)
+        windowID = try c.decodeIfPresent(UInt32.self, forKey: .windowID)
+        displayID = try c.decodeIfPresent(UInt32.self, forKey: .displayID)
+        displayInventoryID = try c.decodeIfPresent(UUID.self, forKey: .displayInventoryID)
+        guard (displayID == nil) == (displayInventoryID == nil) else {
+            throw DecodingError.dataCorruptedError(forKey: .displayID, in: c, debugDescription: "display scope requires both fields")
+        }
+    }
+    public func encode(to encoder: Encoder) throws {
+        guard (displayID == nil) == (displayInventoryID == nil) else {
+            throw EncodingError.invalidValue(self, .init(codingPath: encoder.codingPath, debugDescription: "display scope requires both fields"))
+        }
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(requestID, forKey: .requestID)
+        try c.encode(bundleID, forKey: .bundleID)
+        try c.encode(generation, forKey: .generation)
+        try c.encodeIfPresent(videoEpoch, forKey: .videoEpoch)
+        try c.encodeIfPresent(windowID, forKey: .windowID)
+        try c.encodeIfPresent(displayID, forKey: .displayID)
+        try c.encodeIfPresent(displayInventoryID, forKey: .displayInventoryID)
     }
 }
 

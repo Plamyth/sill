@@ -30,6 +30,12 @@ assert 'client.select(.window' not in screen and 'client.launch(bundleID:' not i
 for marker in ['struct WindowStrip:', 'struct AppDrawer:']:
     assert 'activateApplication(bundleID:' in extract(screen, marker)
 assert 'client.selectDisplay(display)' in screen and 'client.select(.desktop)' in screen
+secondary = (root/'iOSClient/IPadInteractiveScenes.swift').read_text()
+assert secondary.count('InputOverlay(videoSize:') == 1
+assert 'RemoteDock(client: client)' in secondary and '.safeAreaInset(edge: .bottom' in secondary
+assert 'AppDrawer(client: client, drawerOpen: $appsOpen)' in secondary
+assert 'if !client.isSecondaryScene, let mac = client.appDrawerMacID' in screen
+assert 'guard !client.isSecondaryScene, mac == client.appDrawerMacID' in screen
 
 # 메인 스레드 철회 hook도 실제 소스에 있어야 한다. 테스트용 callback만으로 통과시키지 않는다.
 for marker in ['@Published var active:', 'var connection: NWConnection?',
@@ -43,7 +49,7 @@ methods = ['func subscribeToMenus()', 'func fetchTopMenu(', 'func fetchMenu(_ ro
            'private func receiveMenus(', 'private func finishMenus(', 'private var menusTimeout:',
            'private func scheduleMenusExpiry()', 'private func expireMenus()', 'func resetMenus()',
            'func menusMoved()', 'private func nextMenuToken()', 'private func runningChanged()', 'func pictureInPictureChanged(', 'var canActivateApplication:', 'var applicationActivationMessage:',
-           'private func observeApplicationActivationCatalog(', 'private func captureApplicationActivationTarget()',
+           'private var applicationActivationUnavailableReason:', 'private func observeApplicationActivationCatalog(', 'private func captureApplicationActivationTarget()',
            'func activateApplication(', 'private func receiveApplicationActivation(', 'private func cancelApplicationActivation(',
            'private func expireApplicationActivation(', 'private func invalidatePresentedInput()']
 selected = select_platform('\n'.join(extract(source, m) for m in methods), vision=False, ios=True)
@@ -64,6 +70,7 @@ scene_observer = 'func fixtureSceneDeactivation() {' + deactivation + '\n}\n'
 fixture = r'''
 import Foundation
 import StreamProtocol
+final class UIImage { let bytes: Data; init?(data: Data) { bytes = data } }
 final class NWConnection {
     enum Completion { case contentProcessed((Error?) -> Void) }
     var writes: [Data] = []
@@ -100,6 +107,27 @@ final class StreamClient {
     func considerKeyframeAsk() {}
     func pictureBackInSill() {}
     var applicationActivationCapability: Int?
+    var displayScopedApplicationActivationCapability: Int?
+    var isSecondaryScene = false
+    var secondaryPhysicalInputReady = true
+    var secondaryPeerAllowed = true
+    struct Session { var macID: String? = "fixture" }
+    var session: Session? = Session()
+    func secondaryPeerIsAllowed(_ peer: NWConnection, macID: String?) -> Bool { secondaryPeerAllowed }
+    var activeDisplayID: UInt32?
+    var displayInventoryID: UUID?
+    var displays: [DisplayInfo] = []
+    var displaySelectionReady = true
+    let fixtureInventory = UUID()
+    var icons: [String: UIImage] = [:]
+    var lastViewport: Viewport?
+    var viewportHeld: Viewport?
+    final class LocalCursor { var wanted: Bool? }
+    let localCursorState = LocalCursor()
+    var awayCapsFrameRate = false
+    static func wantedFPS(remote: Bool) -> Int { 60 }
+    func reconcileExtendedDesktopIntent() {}
+
     var applicationActivationStatus: String?
     private var applicationActivationCatalog: ApplicationActivationCatalog?
     private var pendingApplicationActivation: PendingApplicationActivation?
@@ -110,12 +138,18 @@ final class StreamClient {
     var sourceIntents = 101, choicesSent = 202
     var actions = 0
     func noteAction() { actions += 1 }
-    func activationCatalog(_ epoch: VideoEpoch?, peer: NWConnection, capability: Int? = 1, generation: String? = nil) {
+    func activationCatalog(_ epoch: VideoEpoch?, peer: NWConnection, capability: Int? = 1, generation: String? = nil,
+                           scoped: Int? = 1, displayID: UInt32? = 7, inventory: UUID? = nil, role: String? = nil) {
+        activeDisplayID = active == .desktop ? displayID : nil
+        displayInventoryID = active == .desktop ? (inventory ?? fixtureInventory) : nil
+        displays = activeDisplayID.map { [DisplayInfo(id: $0, name: "fixture", width: 1920, height: 1080, isMain: false, role: role)] } ?? []
         windows = [WindowInfo(id: 42, title: "Test", appName: "Finder", bundleID: "com.apple.finder", width: 100, height: 100)]
         dockApps = [AppInfo(name: "Finder", bundleID: "com.apple.finder")]
         apps = [AppInfo(name: "Closed", bundleID: "org.test.closed")]
         observeApplicationActivationCatalog(WindowList(macName: "Test", windows: windows, active: active,
-            inputGeneration: generation ?? epoch?.generation, videoEpoch: epoch, dockApps: dockApps, appActivation: capability), from: peer)
+            inputGeneration: generation ?? epoch?.generation, videoEpoch: epoch, displaySelection: 1, displays: displays, displayInventoryID: displayInventoryID,
+            activeDisplayID: activeDisplayID, dockApps: dockApps, appActivation: capability,
+            displayScopedAppActivation: scoped), from: peer)
     }
     func finishActivation(_ result: ApplicationActivationResult, from peer: NWConnection) { receiveApplicationActivation(result, from: peer) }
     func expireActivation() { if let pending = pendingApplicationActivation { expireApplicationActivation(pending.request.requestID) } }
@@ -175,10 +209,24 @@ final class StreamClient {
 }
 '''
 activation_fields = '\n'.join(extract(source, marker) for marker in [
-    'private struct ApplicationActivationCatalog:', 'private struct ApplicationActivationTarget:', 'private struct PendingApplicationActivation {'])
+    'private struct ApplicationActivationDisplay:', 'private struct ApplicationActivationCatalog:', 'private struct ApplicationActivationTarget:', 'private struct PendingApplicationActivation {'])
 receiver = source.split('        case .applicationActivationResult:\n', 1)[1].split('        case .macMenu:', 1)[0]
 activation_fields += '\nfunc deliverActivation(_ data: Data, peer: NWConnection) {\n' + receiver + '\n}\n'
+for kind, following, name in [('appList','cursorShape','deliverApps'),('appIcon','appList','deliverIcon')]:
+    body = source.split('        case .' + kind + ':\n', 1)[1].split('        case .' + following + ':', 1)[0]
+    activation_fields += '\nfunc ' + name + '(_ data: Data, peer: NWConnection) {\n' + select_platform(body, vision=False, ios=True) + '\n}\n'
+viewport = (root/'iOSClient/StreamClient+Viewport.swift').read_text()
+activation_fields += '\n' + select_platform(extract(viewport, 'func sendViewport('), vision=False, ios=True)
+
 fixture = fixture.rstrip()[:-1] + '\n'+activation_fields+'\n'+fields+'\n'+permit+'\n'+binding+'\n'+pause+'\n'+held+'\n'+pip_only+'\n'+scene_observer+'\n'+selected+'\n}\n'
+geometry = 'enum HEVCDisplayView {\n' + extract((root/'iOSClient/HEVCDisplayView.swift').read_text(), 'static func videoRect(') + '\n}\n'
+geometry += 'struct GeometryProbe { var bounds: CGRect; var videoSize: CGSize; var zoom = StreamZoom()\n'
+geometry += extract((root/'iOSClient/InputOverlay.swift').read_text(), 'private var videoRect:').replace('private ', '') + '\n'
+geometry += extract((root/'iOSClient/InputOverlay.swift').read_text(), 'private func normalized(').replace('private ', '') + '\n}\n'
+geometry += 'struct SecondaryViewportProducer { let client: StreamClient; var panel: CGSize\n'
+geometry += extract(secondary, 'private func sendViewport()').replace('private ', '') + '\n}\n'
+fixture += geometry
+
 # b5bb9dd5 PeerStreamState.accepts 원문과 같은 predicate. capture/AX는 실행하지 않는다.
 fixture += r'''
 struct Host246Lane {
@@ -397,9 +445,9 @@ func check(_ ok: @autoclosure () -> Bool, _ name: String) {
         activate.finishActivation(.init(requestID: appRequest.requestID, status: .activated), from: NWConnection())
         check(activate.activationPending, "wrong nonce or peer cannot finish activation")
         activate.finishActivation(.init(requestID: appRequest.requestID, status: .activated), from: activatePeer)
-        check(!activate.activationPending && activate.applicationActivationStatus == "Mac에서 앱을 활성화했습니다.", "matching host result alone reports activation")
+        check(!activate.activationPending && activate.applicationActivationStatus == "선택한 모니터에서 앱을 활성화했습니다.", "matching host result alone reports activation")
         activate.finishActivation(.init(requestID: appRequest.requestID, status: .failed), from: activatePeer)
-        check(activate.applicationActivationStatus == "Mac에서 앱을 활성화했습니다.", "duplicate late result cannot overwrite terminal status")
+        check(activate.applicationActivationStatus == "선택한 모니터에서 앱을 활성화했습니다.", "duplicate late result cannot overwrite terminal status")
         activate.activateApplication(bundleID: "com.apple.finder", windowID: 42); await drain(activate)
         let windowRequest = payload(activatePeer.writes.last!, ActivateApplication.self)
         check(windowRequest.windowID == 42 && windowRequest.videoEpoch == e.id, "window tap preserves precise windowID and source epoch")
@@ -492,7 +540,134 @@ func check(_ ok: @autoclosure () -> Bool, _ name: String) {
             let object = try! JSONSerialization.jsonObject(with: wire) as! [String: Any]
             check(object["generation"] as? String == e.generation && object["videoEpoch"] as? String == e.id.uuidString, "Host b5 field names and types preserved")
         }
-        print("PASS \(checks) actual menu source/peer/epoch/token contract checks (pure; no UIKit/AX/device)")
+        // Wire compatibility: old requests remain unscoped, incomplete scopes never decode/encode.
+        let unscoped = ActivateApplication(requestID: UUID(), bundleID: "a", generation: "g", videoEpoch: nil)
+        let oldWire = Wire.encode(unscoped)
+        let oldObject = try! JSONSerialization.jsonObject(with: oldWire) as! [String: Any]
+        check(oldObject["displayID"] == nil && oldObject["displayInventoryID"] == nil, "old request omits both new fields")
+        check(Wire.decode(ActivateApplication.self, from: oldWire) == unscoped, "old request roundtrips")
+        for key in ["displayID", "displayInventoryID"] {
+            var object = oldObject
+            object[key] = key == "displayID" ? 7 : UUID().uuidString
+            check(Wire.decode(ActivateApplication.self, from: try! JSONSerialization.data(withJSONObject: object)) == nil, "partial scope decode rejected")
+            object[key == "displayID" ? "displayInventoryID" : "displayID"] = NSNull()
+            check(Wire.decode(ActivateApplication.self, from: try! JSONSerialization.data(withJSONObject: object)) == nil, "null partial scope rejected")
+            var invalid = unscoped
+            if key == "displayID" { invalid.displayID = 7 } else { invalid.displayInventoryID = UUID() }
+            check((try? JSONEncoder().encode(invalid)) == nil, "partial scope encode rejected")
+        }
+        let oldList = WindowList(macName: "old", windows: [], active: .none)
+        check(Wire.decode(WindowList.self, from: Wire.encode(oldList))?.displayScopedAppActivation == nil, "old catalog remains compatible")
+        check(appRequest.displayID == 7 && appRequest.displayInventoryID == activate.fixtureInventory, "desktop binds physical display pair")
+        check(idleRequest.displayID == nil && idleRequest.displayInventoryID == nil, "primary none retains generic activation")
+        let genericWindow = StreamClient(), genericPeer = NWConnection(), windowEpoch = epoch(.window(42))
+        genericWindow.install(windowEpoch, peer: genericPeer)
+        genericWindow.activationCatalog(windowEpoch, peer: genericPeer, scoped: nil)
+        genericWindow.activateApplication(bundleID: "com.apple.finder"); await drain(genericWindow)
+        let genericRequest = payload(genericPeer.writes.last!, ActivateApplication.self)
+        check(genericRequest.displayID == nil && genericRequest.displayInventoryID == nil && genericRequest.videoEpoch == windowEpoch.id, "primary window retains generic source proof")
+        genericWindow.finishActivation(.init(requestID: genericRequest.requestID, status: .activated), from: genericPeer)
+        check(genericWindow.applicationActivationStatus == "Mac에서 앱을 활성화했습니다.", "generic result preserved")
+        for cap: Int? in [nil, 0, 2] {
+            let client = StreamClient(), peer = NWConnection()
+            client.install(e, peer: peer); client.activationCatalog(e, peer: peer, scoped: cap)
+            client.activateApplication(bundleID: "com.apple.finder"); await drain(client)
+            check(peer.writes.isEmpty && client.applicationActivationMessage?.contains("업데이트") == true, "unsupported scoped capability has no global fallback")
+        }
+        let virtual = StreamClient(), virtualPeer = NWConnection()
+        virtual.install(e, peer: virtualPeer); virtual.activationCatalog(e, peer: virtualPeer, role: "extended")
+        virtual.activateApplication(bundleID: "com.apple.finder"); await drain(virtual)
+        check(virtualPeer.writes.isEmpty && virtual.applicationActivationMessage?.contains("가상") == true, "virtual role explicitly refused")
+        for source in [StreamSource.none, .window(42)] {
+            let client = StreamClient(), peer = NWConnection(), video = source == .none ? nil : epoch(source)
+            client.isSecondaryScene = true; client.install(video, peer: peer); client.active = source
+            client.activationCatalog(video, peer: peer, generation: video?.generation ?? "idle")
+            client.activateApplication(bundleID: "com.apple.finder"); await drain(client)
+            check(peer.writes.isEmpty, "secondary has no generic none/window fallback")
+        }
+        for id: UInt32 in [7,14] {
+            let client = StreamClient(), peer = NWConnection(), video = epoch()
+            client.isSecondaryScene = id == 14
+            client.install(video, peer: peer); client.activationCatalog(video, peer: peer, displayID: id)
+            client.activateApplication(bundleID: "com.apple.finder"); await drain(client)
+            let request = payload(peer.writes.last!, ActivateApplication.self)
+            check(request.displayID == id && request.displayInventoryID == client.fixtureInventory && request.videoEpoch == video.id, "each scene captures its own display and epoch")
+        }
+        for boundary in ["missing", "duplicate", "inventory", "selection", "scene", "admission"] {
+            let client = StreamClient(), peer = NWConnection()
+            client.isSecondaryScene = true; client.install(e, peer: peer); client.activationCatalog(e, peer: peer)
+            switch boundary {
+            case "missing": client.displays = []
+            case "duplicate": client.displays += client.displays
+            case "inventory": client.displayInventoryID = UUID()
+            case "selection": client.displaySelectionReady = false
+            case "scene": client.sceneInFront = false
+            default: client.secondaryPhysicalInputReady = false
+            }
+            client.activateApplication(bundleID: "com.apple.finder"); await drain(client)
+            check(peer.writes.isEmpty, "physical scene admission boundary " + boundary)
+        }
+        for boundary in ["inventory", "display", "capability", "permit"] {
+            let client = StreamClient(), peer = NWConnection()
+            client.isSecondaryScene = true; client.install(e, peer: peer); client.activationCatalog(e, peer: peer)
+            check(client.link.hold(peer), "scope change holds actual SessionLink")
+            client.activateApplication(bundleID: "com.apple.finder"); client.queue.sync {}
+            switch boundary {
+            case "inventory": client.activationCatalog(e, peer: peer, inventory: UUID())
+            case "display": client.activationCatalog(e, peer: peer, displayID: 14)
+            case "capability": client.activationCatalog(e, peer: peer, scoped: nil)
+            default: client.revoke()
+            }
+            _ = client.link.unhold(peer); await drain(client)
+            check(peer.writes.isEmpty && !client.activationPending, "held activation cancelled on " + boundary)
+        }
+        let early = StreamClient(), earlyPeer = NWConnection(), latePeer = NWConnection()
+        early.isSecondaryScene = true; early.connection = earlyPeer; early.connected = false
+        let earlyApps = [AppInfo(name: "Early", bundleID: "org.test.early")]
+        let icon = ImageBlob.encodeIcon(bundleID: "org.test.early", png: Data([1,2,3]))
+        early.deliverApps(Wire.encode(earlyApps), peer: earlyPeer); early.deliverIcon(icon, peer: earlyPeer); await drain(early)
+        check(early.apps.first?.bundleID == "org.test.early" && early.icons["org.test.early"] != nil, "current peer app list/icons can precede connected WindowList")
+        early.activateApplication(bundleID: "org.test.early"); await drain(early)
+        check(earlyPeer.writes.isEmpty, "early metadata cannot authorize kind227")
+        early.deliverApps(Wire.encode([AppInfo(name: "Late", bundleID: "late")]), peer: earlyPeer)
+        early.deliverIcon(ImageBlob.encodeIcon(bundleID: "late", png: Data([4])), peer: earlyPeer)
+        early.connection = latePeer; await drain(early)
+        check(early.apps.first?.bundleID == "org.test.early" && early.icons["late"] == nil, "queued old-peer catalog cannot overwrite replacement")
+        early.secondaryPeerAllowed = false
+        early.deliverApps(Wire.encode([] as [AppInfo]), peer: latePeer)
+        early.deliverIcon(ImageBlob.encodeIcon(bundleID: "denied", png: Data([4])), peer: latePeer); await drain(early)
+        check(early.apps.count == 1 && early.icons["denied"] == nil, "same-peer metadata still requires scene admission")
+        early.secondaryPeerAllowed = true; early.connected = true
+        early.install(e, peer: latePeer); early.activationCatalog(e, peer: latePeer)
+        early.deliverApps(Wire.encode(earlyApps), peer: latePeer); await drain(early)
+        early.activateApplication(bundleID: "org.test.early"); await drain(early)
+        check(latePeer.writes.count == 1 && payload(latePeer.writes.last!, ActivateApplication.self).displayID == 7, "fresh presented catalog authorizes early metadata without a fetch replay")
+        // Post-safeAreaInset panel sizes feed the real producer, viewport clamp and input conversion.
+        // UIKit layout is not simulated here; the single shared ZStack/inset linkage is checked above.
+        for size in [CGSize(width: 1194, height: 834), CGSize(width: 834, height: 1194)] {
+            for dock: CGFloat in [62,94] {
+                let panel = CGSize(width: size.width, height: size.height - 48 - dock)
+                let client = StreamClient(), peer = NWConnection(); client.connection = peer
+                SecondaryViewportProducer(client: client, panel: panel).sendViewport()
+                let sent = payload(peer.writes.last!, Viewport.self)
+                check(sent.width == panel.width && sent.height == panel.height && sent.scale == nil, "viewport reports reduced panel without changing scale")
+                for video in [CGSize(width:1920,height:1080), CGSize(width:1440,height:2560)] {
+                    var geometry = GeometryProbe(bounds: CGRect(origin:.zero,size:panel), videoSize:video)
+                    let rect = geometry.videoRect
+                    check(rect.minX >= 0 && rect.minY >= 0 && rect.maxY <= panel.height + 0.001, "video fits reduced input pane")
+                    let center = CGPoint(x:rect.midX,y:rect.midY)
+                    let normal = geometry.normalized(center, clamped:false)!
+                    check(abs(normal.x - 0.5) < 0.001 && abs(normal.y - 0.5) < 0.001, "actual input center agrees with video rect")
+                    let outside = CGPoint(x:rect.minX - 1,y:rect.midY)
+                    check(geometry.normalized(outside,clamped:false) == nil && geometry.normalized(outside,clamped:true)?.x == 0, "letterbox cannot click but drag clamps")
+                    geometry.zoom.pinch(factor:2,from:center,to:center,in:panel)
+                    let shown = geometry.zoom.zoomedPoint(center,in:panel)
+                    let zoomed = geometry.normalized(shown,clamped:false)!
+                    check(abs(zoomed.x - 0.5) < 0.001 && abs(zoomed.y - 0.5) < 0.001, "zoom retains normalized coordinates after Dock inset")
+                }
+            }
+        }
+        print("PASS \(checks) actual menu/source/display activation and viewport/input checks (pure; no UIKit/AX/device)")
     }
 }
 '''
@@ -500,7 +675,7 @@ link = (root/'iOSClient/SessionLink.swift').read_text().replace('import Network'
 input_source = (root/'visionOSClient/VisionInputDebt.swift').read_text()
 debt = extract(input_source, 'enum VisionInputBinding:') + '\n' + extract(input_source, 'struct CapturedVisionInput {')
 state = (root/'iOSClient/MacMenuState.swift').read_text()
-program = fixture+'\n'+link+'\n'+debt+'\n'+state+'\n'+(root/'iOSClient/PictureInPicturePolicy.swift').read_text()
+program = fixture+'\n'+link+'\n'+debt+'\n'+state+'\n'+(root/'iOSClient/PictureInPicturePolicy.swift').read_text()+'\n'+(root/'iOSClient/StreamZoom.swift').read_text()
 path = out/'scope.swift'; path.write_text(program)
 commands = [(['xcrun','swiftc','-emit-library','-emit-module','-module-name','StreamProtocol',
               *map(str,sorted((root/'Sources/StreamProtocol').glob('*.swift'))),
@@ -508,13 +683,19 @@ commands = [(['xcrun','swiftc','-emit-library','-emit-module','-module-name','St
             (['xcrun','swiftc','-parse-as-library','-I',str(out),'-L',str(out),'-lStreamProtocol',
               '-Xlinker','-rpath','-Xlinker',str(out),str(path),'-o',str(out/'check')], 'scope-build'),
             ([str(out/'check')], 'scope-run')]
+results = []
 for command, name in commands:
     run = subprocess.run(command, env=env, cwd=out, capture_output=True, text=True)
+    results.append({'phase':name,'exitCode':run.returncode})
     (out/(name+'.log')).write_text(run.stdout+run.stderr)
     print(run.stdout, end='')
     if run.returncode:
         print(run.stderr); raise SystemExit(run.returncode)
-(out/'receipt.json').write_text(json.dumps({'exit':0,'streamClientSHA256':hashlib.sha256((root/'iOSClient/StreamClient.swift').read_bytes()).hexdigest(),
-    'macMenuSHA256':hashlib.sha256((root/'Sources/StreamProtocol/MacMenu.swift').read_bytes()).hexdigest(),
-    'scope':'extracted source methods and real SessionLink; Host246 pure predicate; no UIKit/AX/device',
+(out/'receipt.json').write_text(json.dumps({'exit':0,'commands':results,
+    'sourceSHA256':{name:hashlib.sha256((root/name).read_bytes()).hexdigest() for name in [
+        'iOSClient/StreamClient.swift','iOSClient/StreamClient+Viewport.swift','iOSClient/InputOverlay.swift',
+        'iOSClient/HEVCDisplayView.swift','iOSClient/StreamZoom.swift','iOSClient/StreamScreen.swift',
+        'iOSClient/IPadInteractiveScenes.swift','iOSClient/SessionLink.swift','Sources/StreamProtocol/Switcher.swift',
+        'Sources/StreamProtocol/MacMenu.swift','Tests/checks/menu-state/scope.py']},
+    'scope':'extracted source methods and real SessionLink/viewport/coordinate functions; inert image/TLS/UI dependencies; Host246 menu predicate; no UIKit/AX/device',
     'actualAppHostDeviceOperations':0}, indent=2)+'\n')

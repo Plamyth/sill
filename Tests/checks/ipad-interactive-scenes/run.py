@@ -108,7 +108,8 @@ final class Observer {
     result=run('check',[out/'check']).strip()
     # Assert immutable wire numbers are still the real enum's numbers (not renumbered fixtures).
     kinds=dict((n,int(v)) for n,v in re.findall(r'case (\w+) = (\d+)',(root/'Sources/StreamProtocol/StreamMessage.swift').read_text()))
-    assert {kinds[n] for n in ['input','viewport','ping','clientStats','hello','keyframeRequest','selectDisplay','fetchCatalog']} == {8,9,10,12,23,44,211,212}
+    assert {kinds[n] for n in ['input','viewport','ping','clientStats','hello','keyframeRequest','selectDisplay','fetchCatalog','activateApplication']} == {8,9,10,12,23,44,211,212,227}
+    assert {kinds[n] for n in ['appIcon','appList','applicationActivationResult']} == {4,5,228}
     app=(root/'iOSClient/SillApp.swift').read_text()
     gate=block(app,'private var interactiveEntryAllowed:')
     assert 'guard isOfficialApp, IPadInteractiveSceneFeature.enabled' in gate and 'guard case .normal = CanvasRuntime.launch' in gate

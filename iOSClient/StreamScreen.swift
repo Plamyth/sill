@@ -3087,7 +3087,7 @@ struct AppDrawer: View {
                 if client.lockView { viewLine }
                 HStack {
                     searchField
-                    if let mac = client.appDrawerMacID, !client.lockView {
+                    if !client.isSecondaryScene, let mac = client.appDrawerMacID, !client.lockView {
                         Button {
                             searchFocused = false
                             editingMac = mac
@@ -3137,7 +3137,7 @@ struct AppDrawer: View {
         .sheet(isPresented: Binding(get: { editingMac != nil }, set: { if !$0 { editingMac = nil } })) {
             if let mac = editingMac {
                 AppDrawerEditor(layout: layout, apps: allApps, folderID: folderID) { updated in
-                    guard mac == client.appDrawerMacID, client.lockWhy == nil, !client.lockView,
+                    guard !client.isSecondaryScene, mac == client.appDrawerMacID, client.lockWhy == nil, !client.lockView,
                           let data = try? JSONEncoder().encode(updated) else { return }
                     UserDefaults.standard.set(data, forKey: storageKey(mac))
                     layout = updated
