@@ -137,6 +137,22 @@ class EvidenceAndOutputBoundary(unittest.TestCase):
             finally:
                 boundary.close()
 
+    def test_inherited_parent_fd_rejects_replaced_directory_before_creation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder).resolve()
+            parent = base / 'parent'
+            parent.mkdir(mode=0o700)
+            fd = r.os.open(parent, r.os.O_RDONLY | r.os.O_DIRECTORY)
+            try:
+                parent.rename(base / 'preserved-parent')
+                parent.mkdir(mode=0o700)
+                with self.assertRaisesRegex(r.Rejected, '출력 부모가 교체'):
+                    r.OutputBoundary(parent / 'runtime', create=True, parent_fd=fd)
+                self.assertFalse((parent / 'runtime').exists())
+                self.assertFalse((base / 'preserved-parent/runtime').exists())
+            finally:
+                r.os.close(fd)
+
     def test_generation_swap_stops_and_preserves_unknown(self):
         with tempfile.TemporaryDirectory() as folder:
             out = Path(folder).resolve() / 'runtime'

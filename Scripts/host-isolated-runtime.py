@@ -56,7 +56,7 @@ MACH_SERVICES = ('com.apple.securityd', 'com.apple.cfprefsd.agent', 'com.apple.c
 
 
 class OutputBoundary:
-    def __init__(self, out, *, create):
+    def __init__(self, out, *, create, parent_fd=None):
         self.out, self.fds, self.ancestors = out, {}, {}
         files.canonical(out, missing=create)
         for path in [out.parent, *out.parent.parents]:
@@ -66,9 +66,10 @@ class OutputBoundary:
         parent = out.parent.lstat()
         require(parent.st_uid == os.geteuid() and not parent.st_mode & 0o022,
                 '출력 부모 소유권/권한 불일치')
-        fd = os.open(out.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        fd = os.dup(parent_fd) if parent_fd is not None else os.open(out.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             require(self.identity(os.fstat(fd)) == self.ancestors[out.parent], '출력 부모가 교체됐습니다.')
+            self.parent_identity = dict(device=os.fstat(fd).st_dev, inode=os.fstat(fd).st_ino)
             if create:
                 os.mkdir(out.name, mode=0o700, dir_fd=fd)
             self.fds[out] = os.open(out.name, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW, dir_fd=fd)
@@ -441,7 +442,9 @@ def run(out):
     global BOUNDARY
     require(BOUNDARY is None, '중복 runtime 경계를 거부합니다.')
     require(out == OUT, '고정 storage-route runtime-candidate/runtime만 허용합니다.')
-    BOUNDARY = OutputBoundary(out, create=True)
+    inherited = os.environ.get('CCR_SILL_OUTPUT_PARENT_FD', '')
+    require(inherited.isdecimal() and int(inherited) > 2, '공식 adapter의 고정 출력 부모 fd가 필요합니다.')
+    BOUNDARY = OutputBoundary(out, create=True, parent_fd=int(inherited))
     try:
         return run_guarded(out)
     finally:
@@ -468,7 +471,8 @@ def run_guarded(out):
                                     'argv': ['/usr/bin/xcrun', 'swiftc', str(HERE / 'host-runtime-identity.swift'),
                                              '-module-cache-path', str(out / 'module-cache'), '-o', str(helper)]})
     receipt = dict(schema=SCHEMA, scope='encoder-selftest', startedAtUTC=now(),
-                   invocation=dict(id=str(uuid.uuid4()), adapterPID=os.getpid(), argv=sys.argv, toolSHA256=sha(HERE / 'host-isolated-runtime.py'),
+                   invocation=dict(id=str(uuid.uuid4()), adapterPID=os.getpid(), argv=sys.argv,
+                                   outputParentIdentity=BOUNDARY.parent_identity, toolSHA256=sha(HERE / 'host-isolated-runtime.py'),
                                    **identity), inputEvidence=inputs, helperSHA256=sha(helper),
                    prototypeReused=True, processRecoveryVerified=False, generations=[],
                    **{name: False for name in FALSE_FLAGS})
@@ -555,6 +559,7 @@ def check_guarded(path):
     optional = {f'generation-{index}-{build}/host.log' for index, build in enumerate(('246', '247', '246'), 1)}
     require(required <= set(evidence) and set(evidence) == actual and set(evidence) <= required | optional,
             '필수 폐쇄 실행 근거 집합 불일치')
+    require(invocation.get('outputParentIdentity') == BOUNDARY.parent_identity, '고정 부모 fd 출처 불일치')
     helper = path.parent / 'host-runtime-identity'
     build = json.loads(files.file_bytes(path.parent / 'helper-build.json'))
     require(receipt['helperSHA256'] == sha(helper) == build['helperSHA256'] and build['exitCode'] == 0
