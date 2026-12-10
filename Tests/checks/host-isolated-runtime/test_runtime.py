@@ -86,6 +86,100 @@ class EncoderAndPins(unittest.TestCase):
             run.assert_not_called()
 
 
+class EvidenceAndOutputBoundary(unittest.TestCase):
+    def test_handwritten_receipt_outside_official_output_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / 'runtime-receipt.json'
+            path.write_text('{}')
+            with patch.object(r.subprocess, 'run') as run, self.assertRaises(r.Rejected):
+                r.check(path)
+            run.assert_not_called()
+
+    def test_fixed_output_handwritten_receipt_without_required_evidence_rejected(self):
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder).resolve() / 'runtime'
+            out.mkdir(mode=0o700)
+            path = out / 'runtime-receipt.json'
+            source = dict(sourceCommit='a'*40, sourceTree='b'*40,
+                          sourceHashes={key: 'c'*64 for key in r.SOURCE_PATHS}, clean=True)
+            invocation = source | dict(id='12345678-1234-1234-1234-123456789abc', adapterPID=123,
+                                       argv=[str(r.HERE / 'host-isolated-runtime.py'), 'run', '--out', str(out)])
+            receipt = dict(schema=r.SCHEMA, scope='encoder-selftest', error=None,
+                           processRecoveryVerified=True, operatingEnvironmentUnchanged=True,
+                           sourceArtifactsUnchanged=True, inputEvidence={}, invocation=invocation,
+                           evidenceHashes={}, **{key: False for key in r.FALSE_FLAGS})
+            path.write_text(json.dumps(receipt))
+            with patch.object(r, 'OUT', out), patch.object(r, 'validate_receipts', return_value={}), \
+                 patch.object(r, 'source_identity', return_value=source), \
+                 self.assertRaisesRegex(r.Rejected, '필수 폐쇄 실행 근거'):
+                r.check(path)
+            receipt['invocation']['sourceCommit'] = 'not-a-commit'
+            path.write_text(json.dumps(receipt))
+            with patch.object(r, 'OUT', out), patch.object(r, 'validate_receipts', return_value={}), \
+                 patch.object(r, 'source_identity', return_value=source), \
+                 self.assertRaisesRegex(r.Rejected, '지원 commit/tree'):
+                r.check(path)
+
+    def test_parent_swap_stops_before_write(self):
+        with tempfile.TemporaryDirectory() as folder:
+            base = Path(folder).resolve()
+            parent, other = base / 'parent', base / 'other'
+            parent.mkdir(mode=0o700)
+            other.mkdir(mode=0o700)
+            boundary = r.OutputBoundary(parent / 'runtime', create=True)
+            try:
+                parent.rename(base / 'saved')
+                parent.symlink_to(other, target_is_directory=True)
+                with self.assertRaises(r.Rejected):
+                    boundary.open(parent / 'runtime' / 'wrong')
+                self.assertFalse((other / 'runtime').exists())
+                self.assertFalse((base / 'saved/runtime/wrong').exists())
+            finally:
+                boundary.close()
+
+    def test_generation_swap_stops_and_preserves_unknown(self):
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder).resolve() / 'runtime'
+            boundary = r.OutputBoundary(out, create=True)
+            try:
+                child = out / 'generation-1-246'
+                boundary.directory(child, create=True)
+                child.rename(out / 'preserved')
+                child.mkdir(mode=0o700)
+                with self.assertRaises(r.Rejected):
+                    boundary.open(child / 'wrong')
+                self.assertFalse((child / 'wrong').exists())
+            finally:
+                boundary.close()
+
+    def test_secure_file_rejects_symlink_and_existing_data(self):
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder).resolve() / 'runtime'
+            boundary = r.OutputBoundary(out, create=True)
+            try:
+                with boundary.open(out / 'original') as stream:
+                    stream.write(b'preserved')
+                (out / 'link').symlink_to(out / 'original')
+                for name in ['link', 'original']:
+                    with self.assertRaises(OSError):
+                        boundary.open(out / name)
+                self.assertEqual((out / 'original').read_bytes(), b'preserved')
+            finally:
+                boundary.close()
+
+    def test_mach_absent_and_partial_results_are_not_policy_denial(self):
+        row = dict(outsideWriteDenied=True, outsideReadDenied=True, loopbackTCPDenied=True,
+                   otherExecDenied=True, machLookupResults={name: {'status': 1100, 'denied': True}
+                                                          for name in r.MACH_SERVICES})
+        r.validate_negative(row)
+        for name in r.MACH_SERVICES:
+            bad = row | {'machLookupResults': row['machLookupResults'] | {name: {'status': 1102, 'denied': False}}}
+            with self.subTest(service=name), self.assertRaises(r.Rejected):
+                r.validate_negative(bad)
+        with self.assertRaises(r.Rejected):
+            r.validate_negative(row | {'machLookupResults': {}})
+
+
 class Ownership(unittest.TestCase):
     def setUp(self):
         self.process = Mock(pid=2345, returncode=None)

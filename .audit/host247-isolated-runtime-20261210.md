@@ -44,3 +44,14 @@ Root progress.json은 이 worker가 쓰지 않는다. 중간 계약 전달은 na
 소스 SHA 고정 대상은 `Scripts/host-isolated-runtime.py`, `Scripts/host-runtime-identity.swift`, 재사용한 `Scripts/host-isolated-rollout.py` 세 개다. 제품18a와 지원 source commit/tree는 별개다. 최종 검수·push/PR/공식 merge·설치 여부는 Root가 판단한다. 이 문서의 자체 검사는 독립 검수 verdict가 아니다.
 
 2026-12-10 Root가 등록 writer를 통해 확정한 배열은 deploy=`[/usr/bin/python3,program,run,--out,outputRoot/runtime]`, accept=`[/usr/bin/python3,program,check,--receipt,outputRoot/runtime/runtime-receipt.json]`이다. outputRoot는 위 `runtime-candidate`이며 등록 측이 소유한 기존 부모 디렉터리여야 한다. invocation은 등록 핀 전용이고 별도 runtimeManifest는 없다. adapter는 새 `runtime`만 만들며 기존 runtime을 덮어쓰지 않는다. 이전 suffix 없는 output은 파일 접근 전에 거부한다. 이 경로 조정 뒤에도 실제 run·프로세스 실험은 실행하지 않았다.
+
+
+## 독립 검수 후 R1/R2 수정
+
+f6cbfa33 독립 검수는 수기 영수증 수용 P1, 출력 부모 교체 P2, Mach probe 누락 P2를 지적했습니다. 과거 f6 검사 결과를 현재 안전 수용으로 재사용하지 않습니다.
+
+Root가 Python R1/R2를 직접 수정했습니다. check는 고정 실행 출력과 현재 clean commit/tree·명령에 결합하고, helper/빌드 기록/보존 before-after/부정 검사/세대별 로그·프로파일의 필수 폐쇄 집합을 재검증합니다. 단순 파일 검사는 악의적인 전체 위조의 OS 실행 증명이 아니며, 공식 등록 deploy가 직접 관측한 adapter PID와 반환 receipt digest를 봉인해야 합니다. accept는 그 봉인과 같은 digest만 소비합니다.
+
+출력은 부모·신규 디렉터리의 device/inode/uid/mode와 열린 fd에 결합합니다. 파일·디렉터리 생성은 dir_fd/O_NOFOLLOW/O_EXCL을 쓰고, 외부 도구 전후와 세대 실행 전후에 경계를 다시 확인합니다. 경계가 바뀌면 새 경로 쓰기를 거부하고 원본·unknown identity를 보존합니다.
+
+기존 17개 검사와 새 6개 fault 검사가 통과했습니다. 수기 영수증의 필수 근거 누락/잘못된 source, 부모·세대 디렉터리 교체, symlink/기존 파일 덮기, 서비스 부재를 정책 거부로 해석하는 경계를 다뤘습니다. 실제 서명 프로세스 재실행과 운영 변경은 없습니다. R3 Swift는 별도 한 파일 writer 결과를 통합한 뒤 같은 독립 reviewer가 수정된 exact 소스를 재검수합니다.
