@@ -23,7 +23,7 @@ Pstack Feature/architect, Ponytail full을 적용한다. 추가 agent·ARENA·�
 `python3 Scripts/host-isolated-runtime.py check --receipt <out>/runtime-receipt.json`
 
 schema `ccr.host-isolated-runtime.v1`, scope `encoder-selftest`.
-`invocation`: id, argv, sourceCommit, sourceTree, toolSHA256, sourceHashes.
+`invocation`: id, adapterPID, argv, sourceCommit, sourceTree, toolSHA256, sourceHashes, clean.
 `generations`: generationID, build, pid, parentPID, executable, startSeconds, startMicroseconds, signature, readiness, termination, exitCode, pidAbsentAfterWait.
 `processRecoveryVerified`는 246 시작→살아 있는247 실패 주입→새246 정상 종료의 제한된 복구만 뜻한다. `wholeHostRuntimeRollbackVerified`, `actualHostAccepted`, `physicalAccepted`, `testAccepted`, `productionEligible`은 항상 false다.
 
@@ -32,3 +32,13 @@ sandbox는 기존 prototype의 제한을 재사용한다. 네트워크, 사용�
 프로세스 조작은 이번 Popen 객체가 만든 unreaped child만 허용한다. parent/birth/path/signature를 확인하고 지연 generation token은 거부한다. identity가 불명확하면 종료하지 않고 reconciliation을 남긴다. 운영 연결/GUI/오디오/키/권한/등록 변경은 허용하지 않는다.
 
 Root progress.json은 이 worker가 쓰지 않는다. 중간 계약 전달은 native ancestor 메시지 경로가 차단되어 이 파일과 진행 보고에 남겼다.
+
+## 자체 검사와 인계
+
+- `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s Tests/checks/host-isolated-runtime -v`: 17개 단위 검사. 잘못된 receipt/이전247, invalid bundle 정적 거부, encoder 무출력/생성 실패/watchdog, PID·부모·birth·path 불일치, stale token, timeout 재확인과 예외 정리, accept의 전체 Host/운영 수용 확대 거부를 포함한다.
+- `/usr/bin/xcrun swiftc -typecheck Scripts/host-runtime-identity.swift`: 성공. helper API는 기존 ProviderPeerVerifier/RemoteScreenDemandIdentity/HostSentryPlatform에서 재사용하고 Security Context7 문서의 guest/dynamic validation 경로를 대조했다.
+- `git diff --check`: 성공. 실제 `run`과 sandbox 부정 probe는 실행하지 않았다. 새 프로세스 서명·3세대 복구·부정 syscall의 실제 결과는 아직 미검증이다. 이를 단위 검사로 대체하지 않는다.
+- Root의 2026-12-10 명시 지시에 따라 실제 실험은 exact source 동결·독립 검수 뒤 공식 등록 명령 deploy가 한 번 수행한다. 등록 writer는 별도 BT worktree이며 공통 소스 쓰기나 설치 도구 변경을 이 worker가 수행하지 않았다.
+- 재실행은 기존 out을 거부한다. 실패 시 receipt/error/reconciliation을 보존하며 자동으로 다른 run ID/출력 경로를 만들지 않는다. SIGKILL/전원 손실 자동 복구·운영 Host/Core/원격·오디오 복원은 제공하지 않는다.
+
+소스 SHA 고정 대상은 `Scripts/host-isolated-runtime.py`, `Scripts/host-runtime-identity.swift`, 재사용한 `Scripts/host-isolated-rollout.py` 세 개다. 제품18a와 지원 source commit/tree는 별개다. 최종 검수·push/PR/공식 merge·설치 여부는 Root가 판단한다. 이 문서의 자체 검사는 독립 검수 verdict가 아니다.

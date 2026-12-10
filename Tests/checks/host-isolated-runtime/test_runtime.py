@@ -64,6 +64,25 @@ class EncoderAndPins(unittest.TestCase):
         with self.assertRaises(r.Rejected):
             r.run(Path('/Applications/runtime'))
 
+    def test_accept_rejects_broader_claim_without_execution(self):
+        for field in r.FALSE_FLAGS:
+            with self.subTest(field=field), tempfile.TemporaryDirectory() as folder:
+                receipt = Path(folder) / 'runtime-receipt.json'
+                value = dict(schema=r.SCHEMA, scope='encoder-selftest', **{key: False for key in r.FALSE_FLAGS})
+                value[field] = True
+                receipt.write_text(json.dumps(value))
+                with patch.object(r.subprocess, 'run') as run, self.assertRaises(r.Rejected):
+                    r.check(receipt)
+                run.assert_not_called()
+
+    def test_accept_rejects_whole_host_scope_without_execution(self):
+        with tempfile.TemporaryDirectory() as folder:
+            receipt = Path(folder) / 'runtime-receipt.json'
+            receipt.write_text(json.dumps(dict(schema=r.SCHEMA, scope='whole-host')))
+            with patch.object(r.subprocess, 'run') as run, self.assertRaises(r.Rejected):
+                r.check(receipt)
+            run.assert_not_called()
+
 
 class Ownership(unittest.TestCase):
     def setUp(self):
