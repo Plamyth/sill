@@ -17,6 +17,7 @@ final class ApplicationActivationController<Peer: Hashable> {
         }
     }
 
+    private var latest: Record?
     private var records: [Peer: [UUID: Record]] = [:]
     private let capacity: Int
     private let timeout: Duration
@@ -60,8 +61,9 @@ final class ApplicationActivationController<Peer: Hashable> {
             finish(.refused, "앱 활성화 요청이 처리 중입니다."); return
         }
         guard current() else { finish(.refused, "현재 연결에서 앱을 활성화할 수 없습니다."); return }
+        latest = record
         let effectIsCurrent: @MainActor () -> Bool = { [weak self, weak record] in
-            guard let self, let record, self.records[peer]?[request.requestID] === record, record.result == nil,
+            guard let self, let record, self.records[peer]?[request.requestID] === record, self.latest === record, record.result == nil,
                   ContinuousClock.now < record.deadline else { return false }
             return current() && ContinuousClock.now < record.deadline
         }
@@ -75,7 +77,7 @@ final class ApplicationActivationController<Peer: Hashable> {
             guard ContinuousClock.now < record.deadline else {
                 finish(.failed, "앱 활성화 요청 시간이 초과되었습니다."); return
             }
-            guard current() else { finish(.refused, "연결 또는 제어 권한이 변경되었습니다."); return }
+            guard self.latest === record, current() else { finish(.refused, "연결 또는 제어 권한이 변경되었습니다."); return }
             guard let activate else { finish(.failed, "앱을 열지 못했습니다."); return }
             let status = activate(effectIsCurrent)
             if ContinuousClock.now >= record.deadline {

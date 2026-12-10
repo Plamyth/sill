@@ -1,0 +1,99 @@
+import AppKit
+import ApplicationServices
+import ScreenCaptureKit
+import StreamProtocol
+
+@MainActor
+final class NativeDisplayApplicationActivation {
+    private typealias Operation = DisplayScopedApplicationActivation<AXUIElement>
+    private let bundleID: String
+    private let sizer: WindowSizer
+    private var windowsByID: [UInt32: SCWindow] = [:]
+    private var application: NSRunningApplication?
+
+    init(bundleID: String, sizer: WindowSizer) {
+        self.bundleID = bundleID
+        self.sizer = sizer
+    }
+
+    private func runningPIDs() -> [Int32]? {
+        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).filter { !$0.isTerminated }
+        guard apps.allSatisfy({ $0.processIdentifier > 0 && $0.processIdentifier != WindowCatalog.ownPID }) else { return nil }
+        if let application {
+            guard !application.isTerminated, let launched = application.launchDate,
+                  apps.contains(where: { $0.processIdentifier == application.processIdentifier && $0.launchDate == launched }) else { return nil }
+        }
+        return apps.map(\.processIdentifier).sorted()
+    }
+
+    private func snapshot() async -> [Operation.Window]? {
+        guard let content = await WindowCatalog.shareableContent(excludingDesktopWindows: false, onScreenWindowsOnly: true, timeout: 0.6) else { return nil }
+        let windows = content.windows.filter { WindowCatalog.isShareableWindow($0) && $0.isOnScreen && $0.windowLayer == 0 }
+        guard Set(windows.map(\.windowID)).count == windows.count else { return nil }
+        windowsByID = Dictionary(uniqueKeysWithValues: windows.map { ($0.windowID, $0) })
+        return windows.compactMap { window in
+            guard let owner = window.owningApplication,
+                  let frame = WindowSizer.liveBounds(of: window.windowID) else { return nil }
+            return Operation.Window(id: window.windowID, pid: owner.processID, frame: frame)
+        }
+    }
+
+    private func liveFrame(_ window: Operation.Window, _ element: AXUIElement) -> CGRect? {
+        guard runningPIDs() == [window.pid], let sc = windowsByID[window.id],
+              sc.owningApplication?.processID == window.pid,
+              let infos = CGWindowListCopyWindowInfo([.optionIncludingWindow], window.id) as? [[String: Any]],
+              infos.count == 1, let info = infos.first,
+              (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value == window.id,
+              (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == window.pid,
+              (info[kCGWindowIsOnscreen as String] as? Bool) == true,
+              (info[kCGWindowLayer as String] as? Int) == 0,
+              let matched = sizer.element(for: sc, input: true), CFEqual(matched, element),
+              let frame = WindowSizer.frame(of: element) else { return nil }
+        return frame
+    }
+
+    func perform(_ request: ActivateApplication, bounds: CGRect,
+                 current: @escaping @MainActor () -> Bool) async -> ApplicationActivationResult.Status {
+        guard AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(), current() else { return .refused }
+        let apps = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).filter { !$0.isTerminated }
+        if apps.count == 1 { application = apps[0] }
+        let operation = Operation(runningPIDs: { self.runningPIDs() }, windows: { await self.snapshot() }, launch: { [self] in
+            guard current(), self.runningPIDs() == [],
+                  let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: self.bundleID), current() else { return nil }
+            let options = NSWorkspace.OpenConfiguration()
+            options.activates = false
+            options.createsNewApplicationInstance = false
+            return await withCheckedContinuation { continuation in
+                var pending: CheckedContinuation<Int32?, Never>? = continuation
+                let timer = Task { @MainActor in
+                    try? await Task.sleep(for: .seconds(3))
+                    let reply = pending; pending = nil
+                    reply?.resume(returning: nil)
+                }
+                guard current() else {
+                    pending = nil; timer.cancel(); continuation.resume(returning: nil); return
+                }
+                NSWorkspace.shared.openApplication(at: url, configuration: options) { [weak self] app, error in
+                    Task { @MainActor in
+                        guard let reply = pending else { return }
+                        pending = nil; timer.cancel()
+                        guard let self, current(), error == nil, let app, !app.isTerminated,
+                              app.bundleIdentifier == self.bundleID, app.processIdentifier != WindowCatalog.ownPID else {
+                            reply.resume(returning: nil); return
+                        }
+                        self.application = app
+                        reply.resume(returning: app.processIdentifier)
+                    }
+                }
+            }
+        }, resolve: { window in
+            guard let sc = self.windowsByID[window.id], sc.owningApplication?.processID == window.pid else { return nil }
+            return self.sizer.element(for: sc, input: true)
+        }, frame: { self.liveFrame($0, $1) }, move: { WindowSizer.setPosition($0, $1) == .success },
+        raise: { WindowSizer.raise($0) }, makeKey: { WindowSizer.makeKey($0) }, activate: { pid in
+            guard let app = self.application, !app.isTerminated, app.processIdentifier == pid else { return false }
+            return app.activate(options: [])
+        }, focused: { WindowSizer.hasKeyboardFocus($0, pid: $1) }, pause: { try? await Task.sleep(for: .milliseconds(100)) })
+        return await operation.perform(windowID: request.windowID, bounds: bounds, current: current)
+    }
+}

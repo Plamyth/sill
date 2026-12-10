@@ -1,0 +1,143 @@
+import Foundation
+import CoreGraphics
+import StreamProtocol
+
+typealias AXUIElement = Int
+func CFEqual(_ a: Int, _ b: Int) -> Bool { a == b }
+enum AXError { case success, failure }
+@MainActor enum NativeState {
+    static var trusted = true, screenGranted = true, focus = true
+    static var windows: [SCWindow] = [], frames: [UInt32: CGRect] = [:], effects: [String] = []
+    static var onMove: (() -> Void)?
+    static func reset(running: Bool = true) {
+        trusted = true; screenGranted = true; focus = true
+        windows = []; frames = [:]; effects = []; onMove = nil
+        NSRunningApplication.apps = running ? [NSRunningApplication()] : []
+        NSWorkspace.shared.opens = 0; NSWorkspace.shared.pending = []; NSWorkspace.shared.automatic = true
+    }
+    static func window(_ id: UInt32 = 1, pid: Int32 = 42, x: Double = -800) {
+        windows.append(SCWindow(id: id, pid: pid))
+        frames[id] = CGRect(x: x, y: 30, width: 400, height: 300)
+    }
+}
+@MainActor func AXIsProcessTrusted() -> Bool { NativeState.trusted }
+@MainActor func CGPreflightScreenCaptureAccess() -> Bool { NativeState.screenGranted }
+@MainActor func inertCGWindowListCopyWindowInfo(_ options: CGWindowListOption, _ id: UInt32) -> Any? {
+    guard let window = NativeState.windows.first(where: { $0.windowID == id }) else { return nil }
+    return [[kCGWindowNumber as String: NSNumber(value: id),
+             kCGWindowOwnerPID as String: NSNumber(value: window.owningApplication!.processID),
+             kCGWindowIsOnscreen as String: window.isOnScreen, kCGWindowLayer as String: window.windowLayer]]
+}
+@MainActor final class NSRunningApplication {
+    static var apps: [NSRunningApplication] = []
+    var processIdentifier: Int32 = 42
+    var bundleIdentifier: String? = "com.example.app"
+    var launchDate: Date? = Date(timeIntervalSince1970: 100)
+    var isTerminated = false
+    func activate(options: [Int]) -> Bool { NativeState.effects.append("activate"); return true }
+    static func runningApplications(withBundleIdentifier id: String) -> [NSRunningApplication] {
+        apps.filter { $0.bundleIdentifier == id }.map {
+            let copy = NSRunningApplication()
+            copy.processIdentifier = $0.processIdentifier; copy.launchDate = $0.launchDate
+            copy.bundleIdentifier = $0.bundleIdentifier; copy.isTerminated = $0.isTerminated
+            return copy
+        }
+    }
+}
+@MainActor final class NSWorkspace {
+    final class OpenConfiguration { var activates = true; var createsNewApplicationInstance = true }
+    static let shared = NSWorkspace()
+    var opens = 0, automatic = true
+    var pending: [(NSRunningApplication?, Error?) -> Void] = []
+    func urlForApplication(withBundleIdentifier id: String) -> URL? { URL(fileURLWithPath: "/inert/app") }
+    func openApplication(at url: URL, configuration: OpenConfiguration, completionHandler: @escaping (NSRunningApplication?, Error?) -> Void) {
+        precondition(!configuration.activates && !configuration.createsNewApplicationInstance)
+        opens += 1
+        if automatic {
+            let app = NSRunningApplication(); NSRunningApplication.apps = [app]
+            NativeState.window(3, x: 30)
+            completionHandler(app, nil)
+        } else { pending.append(completionHandler) }
+    }
+}
+struct SCOwner { var processID: Int32; var bundleIdentifier = "com.example.app" }
+final class SCWindow {
+    let windowID: UInt32
+    var owningApplication: SCOwner?
+    var isOnScreen = true, windowLayer = 0
+    init(id: UInt32, pid: Int32) { windowID = id; owningApplication = SCOwner(processID: pid) }
+}
+struct SCContent { var windows: [SCWindow] }
+@MainActor enum WindowCatalog {
+    static let ownPID: Int32 = 99
+    static func isShareableWindow(_ window: SCWindow) -> Bool { true }
+    static func shareableContent(excludingDesktopWindows: Bool, onScreenWindowsOnly: Bool, timeout: Double) async -> SCContent? {
+        precondition(!excludingDesktopWindows && onScreenWindowsOnly && timeout == 0.6)
+        return SCContent(windows: NativeState.windows)
+    }
+}
+@MainActor final class WindowSizer {
+    func element(for window: SCWindow, input: Bool) -> Int? { precondition(input); return Int(window.windowID) }
+    static func liveBounds(of id: UInt32) -> CGRect? { NativeState.frames[id] }
+    static func frame(of element: Int) -> CGRect? { NativeState.frames[UInt32(element)] }
+    static func setPosition(_ element: Int, _ point: CGPoint) -> AXError {
+        NativeState.effects.append("move")
+        guard let frame = NativeState.frames[UInt32(element)] else { return .failure }
+        NativeState.frames[UInt32(element)] = CGRect(origin: point, size: frame.size)
+        NativeState.onMove?()
+        return .success
+    }
+    static func raise(_ element: Int) -> Bool { NativeState.effects.append("raise"); return true }
+    static func makeKey(_ element: Int) { NativeState.effects.append("key") }
+    static func hasKeyboardFocus(_ element: Int, pid: Int32) -> Bool { NativeState.focus }
+}
+__PRODUCTION_NATIVE__
+
+@main struct NativeChecks {
+    @MainActor static func main() async {
+        var checks = 0
+        func check(_ b: Bool, _ label: String) { checks += 1; precondition(b, label) }
+        let request = ActivateApplication(requestID: UUID(), bundleID: "com.example.app", generation: "g", videoEpoch: UUID(), displayID: 1, displayInventoryID: UUID())
+        let target = CGRect(x: -1000, y: 0, width: 1000, height: 800)
+        func run(current: @escaping @MainActor () -> Bool = { true }) async -> ApplicationActivationResult.Status {
+            await NativeDisplayApplicationActivation(bundleID: request.bundleID, sizer: WindowSizer()).perform(request, bounds: target, current: current)
+        }
+        NativeState.reset(); NativeState.window()
+        check(await run() == .activated && NativeState.effects == ["raise", "key", "activate"], "separate NSRunningApplication wrappers preserve same PID and launchDate")
+        for granted in [false, true] {
+            NativeState.reset(); NativeState.window()
+            NativeState.trusted = granted; NativeState.screenGranted = !granted
+            check(await run() == .refused && NativeState.effects.isEmpty && NSWorkspace.shared.opens == 0, "permission preflight refusal has zero prompt/effect")
+        }
+        NativeState.reset(running: false)
+        check(await run() == .activated && NSWorkspace.shared.opens == 1 && NativeState.effects == ["move", "raise", "key", "activate"], "background launch then verified new-window placement/focus")
+        check(target.contains(NativeState.frames[3]!), "native frame readback")
+        NativeState.reset(running: false)
+        NativeState.onMove = {
+            let replacement = NSRunningApplication()
+            replacement.launchDate = Date(timeIntervalSince1970: 200)
+            NSRunningApplication.apps = [replacement]
+        }
+        check(await run() != .activated && NativeState.effects == ["move"], "reused PID with different launchDate blocks focus")
+        NativeState.reset(); NativeState.window(); NSRunningApplication.apps[0].processIdentifier = 99
+        check(await run() == .failed && NativeState.effects.isEmpty, "own Host PID never activated by adapter")
+        NativeState.reset(); NativeState.window(); NSRunningApplication.apps[0].launchDate = nil
+        check(await run() == .failed && NSWorkspace.shared.opens == 0 && NativeState.effects.isEmpty, "unknown process birth never becomes not-running launch")
+        NativeState.reset(running: false); NSWorkspace.shared.automatic = false
+        var current = true
+        let pending = Task { @MainActor in await run(current: { current }) }
+        while NSWorkspace.shared.pending.isEmpty { await Task.yield() }
+        current = false
+        let callback = NSWorkspace.shared.pending.removeFirst()
+        let app = NSRunningApplication(); NSRunningApplication.apps = [app]; NativeState.window(3, x: 30)
+        callback(app, nil)
+        check(await pending.value != .activated && NativeState.effects.isEmpty, "late launch callback cannot move/focus revoked request")
+        NativeState.reset(running: false); NSWorkspace.shared.automatic = false
+        check(await run() == .failed && NativeState.effects.isEmpty, "never-returning workspace launch is bounded by timer")
+        let late = NSWorkspace.shared.pending.removeFirst()
+        late(NSRunningApplication(), nil)
+        for _ in 0..<20 { await Task.yield() }
+        check(NativeState.effects.isEmpty, "callback after timeout has no native effect or double continuation")
+        print("PASS \(checks) extracted production native-adapter checks; fake Workspace/SC/CG/AX only; actual permission/OS effects 0")
+    }
+}

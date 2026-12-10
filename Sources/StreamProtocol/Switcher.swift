@@ -158,6 +158,7 @@ public struct WindowList: Codable {
     public var audioForwarding: AudioForwardingCatalog?
     public var providerCalls: Int?
     public var appActivation: Int?
+    public var displayScopedAppActivation: Int?
     public var configuredCraftActions: Int?
     public var audioPrivacy: AudioPrivacyState?
 
@@ -192,7 +193,7 @@ public struct WindowList: Codable {
                 displaySelection: Int? = nil, displays: [DisplayInfo]? = nil, displayInventoryID: UUID? = nil,
                 activeDisplayID: UInt32? = nil, desktopSelectionRequired: Bool? = nil,
                 dockApps: [AppInfo]? = nil, providerCalls: Int? = nil, configuredCraftActions: Int? = nil,
-                sourceSelectionAdmission: SourceSelectionAdmission? = nil, extendedDesktopControl: Int? = nil, appActivation: Int? = nil) {
+                sourceSelectionAdmission: SourceSelectionAdmission? = nil, extendedDesktopControl: Int? = nil, appActivation: Int? = nil, displayScopedAppActivation: Int? = nil) {
         self.macName = macName; self.windows = windows; self.active = active; self.launchID = launchID
         self.hostVersion = hostVersion; self.protocol = `protocol`; self.gestures = gestures
         self.selectionRevision = selectionRevision
@@ -212,6 +213,7 @@ public struct WindowList: Codable {
         self.dockApps = dockApps
         self.providerCalls = providerCalls
         self.appActivation = appActivation
+        self.displayScopedAppActivation = displayScopedAppActivation
         self.configuredCraftActions = configuredCraftActions
         self.sourceSelectionAdmission = sourceSelectionAdmission
     }
