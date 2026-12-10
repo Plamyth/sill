@@ -24,12 +24,12 @@ struct ContentView: View {
             .overlay(alignment: .topTrailing) {
                 if !client.connected, !client.isSecondaryScene {
                     Menu {
-                        Button("iPad 앱 업데이트", systemImage: "arrow.down.app") { client.appUpdatePresented = true }
+                        Button("업데이트", systemImage: "arrow.down.app") { client.appUpdatePresented = true }
                     } label: {
                         Label("앱 메뉴", systemImage: "ellipsis.circle")
                             .padding(12).frame(minWidth: 44, minHeight: 44)
                     }
-                    .accessibilityLabel("앱 메뉴. iPad 앱 업데이트")
+                    .accessibilityLabel("앱 메뉴. 업데이트")
                     .padding()
                 }
             }

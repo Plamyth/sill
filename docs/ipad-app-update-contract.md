@@ -102,3 +102,7 @@ iPad 타깃의 `Prepare iPad source identity` 단계가 `Scripts/ipad-source-ide
 ## 2026-12-09 공식 TestFlight 진입
 
 91번 실제 IPA에 두 피드 구성 키가 없어서 기존 확인 버튼이 비활성화됐다. 92번은 이 상태를 Apple 공식 TestFlight 버튼으로 분리한다. 열기 요청 중에는 중복 탭을 막고, URL 접수와 열기 실패를 구분해 한국어로 표시한다. 자체 승인 피드가 구성된 경우 기존 조회·서명·설치 전달 흐름을 유지한다. 공개 AASA에서 `/v1/*`가 Apple TestFlight 앱에 연결되는 것을 대조했다. AASA·URL 열기 접수·TestFlight 페이지 표시·새 빌드 설치·재접속은 별도 검증 단계다.
+
+## 버전별 업데이트 노트
+
+릴리스에서 iPad `MARKETING_VERSION` 또는 `CURRENT_PROJECT_VERSION`을 바꿀 때 [`IPadReleaseNotes.json`](../iOSClient/IPadReleaseNotes.json) 맨 앞에 그 버전과 빌드의 한국어 변경 내역을 추가한다. 기존 항목은 보존한다. iPad Release 빌드는 최신 항목의 버전·빌드가 설정과 일치하는지, 항목의 정렬·중복·빈 내용이 없는지 검사한다. 노트는 앱에 포함되므로 네트워크 없이 **더 보기 → 업데이트 → 업데이트 노트**에서 볼 수 있다. Mac Host가 필요한 기능은 해당 빌드 노트에 적는다.

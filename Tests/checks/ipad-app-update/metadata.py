@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 import hashlib
 import atexit
+import json
 from pathlib import Path
 import plistlib
 import re
+import runpy
 import subprocess
 import shutil
 import sys
@@ -96,3 +98,37 @@ assert "열기 요청을 전달했습니다" in handoff and "열지 못했습니
 assert "controller." not in handoff
 assert all(name not in view for name in ["URLSession", "UserDefaults", "FileManager"])
 print("PASS View 소스의 피드/Apple 분리, 고정 URL 상수 연결, 열기 중복 차단·접수/실패 피드백 배선. 실제 UI 열기는 미실행.")
+
+release_notes_file = root / "iOSClient/IPadReleaseNotes.json"
+validate_release_notes = runpy.run_path(str(script))["validate_release_notes"]
+assert "CCR_CHECK_IPAD_RELEASE_NOTES=YES" in identity_phase["shellScript"]
+assert "$(SRCROOT)/IPadReleaseNotes.json" in identity_phase["inputPaths"]
+for native in (value for value in objects.values() if value.get("isa") == "PBXNativeTarget"):
+    resources = [objects[ref] for ref in native["buildPhases"] if objects[ref]["isa"] == "PBXResourcesBuildPhase"]
+    paths = [objects[objects[ref]["fileRef"]]["path"] for phase in resources for ref in phase["files"]]
+    assert paths.count(release_notes_file.name) == (1 if native == target else 0)
+for reference in config_list["buildConfigurations"]:
+    config = objects[reference]
+    if config["name"] == "Release":
+        settings = config["buildSettings"]
+        validate_release_notes(release_notes_file, str(settings["MARKETING_VERSION"]), str(settings["CURRENT_PROJECT_VERSION"]))
+notes = json.loads(release_notes_file.read_text(encoding="utf-8"))
+newest = notes[0]
+assert 'NavigationLink {' in view and 'Label("업데이트 노트"' in view
+assert 'controller.installed.version == note.version, controller.installed.build == note.build' in view
+assert 'Bundle.main.url(forResource: "IPadReleaseNotes", withExtension: "json")' in view
+
+def invalid_notes(items, version, build):
+    candidate = output / "invalid-release-notes.json"
+    candidate.write_text(json.dumps(items), encoding="utf-8")
+    try:
+        validate_release_notes(candidate, version, build)
+    except ValueError:
+        return
+    raise AssertionError("잘못된 업데이트 노트를 수용했습니다.")
+
+invalid_notes(notes, newest["version"], str(int(newest["build"]) + 1))
+invalid_notes([newest, *notes], newest["version"], newest["build"])
+invalid_notes(list(reversed(notes)), newest["version"], newest["build"])
+invalid_notes([dict(newest, changes=[" "])], newest["version"], newest["build"])
+print("PASS iPad 전용 노트 리소스, 실제 Release 버전·빌드, 누락·중복·순서·빈 변경 내역 거부, 업데이트 View 연결.")

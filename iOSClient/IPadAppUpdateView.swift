@@ -27,6 +27,27 @@ struct IPadAppUpdateView: View {
                     source("소스 커밋", value: controller.installed.sourceCommit)
                     source("소스 트리", value: controller.installed.sourceTree)
                 }
+                if !Self.releaseNotes.isEmpty {
+                    NavigationLink {
+                        List(Self.releaseNotes) { note in
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("\(note.version) (\(note.build))").font(.headline)
+                                if controller.installed.version == note.version, controller.installed.build == note.build {
+                                    Text("현재 버전").font(.caption).foregroundStyle(.secondary)
+                                }
+                                ForEach(note.changes.indices, id: \.self) { index in
+                                    Text(note.changes[index])
+                                }
+                            }
+                            .padding(.vertical, 6)
+                        }
+                        .navigationTitle("업데이트 노트")
+                        .accessibilityIdentifier("iPadReleaseNotes")
+                    } label: {
+                        Label("업데이트 노트", systemImage: "list.bullet.rectangle")
+                    }
+                    .accessibilityIdentifier("iPadReleaseNotesLink")
+                }
                 Section("공식 업데이트") {
                     if controller.hasApprovalFeed {
                         Text(controller.message)
@@ -67,7 +88,7 @@ struct IPadAppUpdateView: View {
                     }
                 }
             }
-            .navigationTitle("iPad 앱 업데이트")
+            .navigationTitle("업데이트")
             .toolbar { ToolbarItem(placement: .cancellationAction) { Button("닫기") { controller.cancel(); dismiss() } } }
         }
         .preferredColorScheme(.dark)
@@ -80,6 +101,20 @@ struct IPadAppUpdateView: View {
             if let message { AccessibilityNotification.Announcement(message).post() }
         }
     }
+
+    private struct ReleaseNote: Decodable, Identifiable {
+        let version: String
+        let build: String
+        let changes: [String]
+
+        var id: String { "\(version)-\(build)" }
+    }
+
+    private static let releaseNotes: [ReleaseNote] = {
+        guard let url = Bundle.main.url(forResource: "IPadReleaseNotes", withExtension: "json"),
+              let data = try? Data(contentsOf: url) else { return [] }
+        return (try? JSONDecoder().decode([ReleaseNote].self, from: data)) ?? []
+    }()
 
     private func openTestFlight() {
         guard !isOpeningTestFlight else { return }

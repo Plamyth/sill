@@ -2310,7 +2310,7 @@ private struct IPadWorkspaceMenuTrigger: UIViewRepresentable {
         button.backgroundColor = .clear
         button.isAccessibilityElement = true
         button.accessibilityTraits = .button
-        button.accessibilityLabel = "더 보기. 설정, 그림판, iPad 앱 업데이트"
+        button.accessibilityLabel = "더 보기. 설정, 그림판, 업데이트"
         button.accessibilityIdentifier = "workspaceOverflow"
         updateUIView(button, context: context)
         return button
@@ -2323,7 +2323,7 @@ private struct IPadWorkspaceMenuTrigger: UIViewRepresentable {
         var actions: [UIMenuElement] = [
             UIAction(title: title, image: UIImage(systemName: "gearshape"), attributes: attributes) { _ in openSettings() },
             UIAction(title: "그림판", image: UIImage(systemName: "pencil.tip.crop.circle"), attributes: attributes) { _ in openCanvas() },
-            UIAction(title: "iPad 앱 업데이트", image: UIImage(systemName: "arrow.down.app"), attributes: attributes) { _ in openAppUpdate() }
+            UIAction(title: "업데이트", image: UIImage(systemName: "arrow.down.app"), attributes: attributes) { _ in openAppUpdate() }
         ]
         if let workspaceControlWindow {
             actions.append(UIAction(title: "공유 제어 창 열기", image: UIImage(systemName: "rectangle.on.rectangle")) { _ in workspaceControlWindow() })

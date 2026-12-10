@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 import argparse
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -30,6 +31,26 @@ def validate_existing(info, expected, required=False):
             raise ValueError("기존 Info.plist의 소스 커밋·트리가 현재 clean Git과 다릅니다.")
 
 
+def validate_release_notes(path, version, build):
+    notes = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(notes, list) or not notes:
+        raise ValueError("업데이트 노트가 비어 있습니다.")
+    identities = []
+    for note in notes:
+        if (not isinstance(note, dict) or not isinstance(note.get("version"), str)
+                or not isinstance(note.get("build"), str) or not isinstance(note.get("changes"), list)
+                or not note["changes"] or not all(isinstance(line, str) and line.strip() for line in note["changes"])):
+            raise ValueError("업데이트 노트의 버전·빌드·변경 내역을 확인하세요.")
+        if not re.fullmatch(r"[0-9]+(?:\.[0-9]+){0,2}", note["version"]) or not re.fullmatch(r"[1-9][0-9]*", note["build"]):
+            raise ValueError("업데이트 노트의 버전·빌드 형식이 올바르지 않습니다.")
+        version_parts = tuple(map(int, note["version"].split(".")))
+        identities.append((version_parts + (0,) * (3 - len(version_parts)), int(note["build"])))
+    if identities != sorted(set(identities), reverse=True):
+        raise ValueError("업데이트 노트는 최신 순으로 한 빌드에 한 번만 작성하세요.")
+    if (notes[0]["version"], notes[0]["build"]) != (version, build):
+        raise ValueError(f"업데이트 노트 첫 항목에 {version} ({build})의 변경 내역을 추가하세요.")
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--repo", type=Path, required=True)
@@ -50,6 +71,9 @@ def main():
         return
     if not args.base or not args.output:
         parser.error("--base와 --output이 필요합니다.")
+    if os.environ.get("CCR_CHECK_IPAD_RELEASE_NOTES") == "YES" and args.configuration == "Release":
+        validate_release_notes(args.repo / "iOSClient/IPadReleaseNotes.json",
+                               os.environ.get("MARKETING_VERSION"), os.environ.get("CURRENT_PROJECT_VERSION"))
     external = args.selected_info and args.selected_info.resolve() != args.output.resolve()
     source = args.selected_info if external else args.base
     with source.open("rb") as stream:

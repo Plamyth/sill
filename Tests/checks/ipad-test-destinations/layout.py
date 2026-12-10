@@ -31,10 +31,10 @@ assert "onOpenChange: workspaceMenuChanged" in block(screen, "private struct Top
 assert "onOpenChange: workspaceMenuChanged" in block(portrait, "private func windowBar(")
 assert screen.count("workspaceMenuChanged: { workspaceMenuOpen = $0 }") == 2
 assert "MacMenuTriggerButton" in block(screen, "private struct IPadWorkspaceMenuTrigger:")
-assert 'UIAction(title: "iPad 앱 업데이트"' in block(screen, "private struct IPadWorkspaceMenuTrigger:")
+assert 'UIAction(title: "업데이트"' in block(screen, "private struct IPadWorkspaceMenuTrigger:")
 assert "openAppUpdate: openAppUpdate" in block(screen, "struct IPadWorkspaceMenu: View")
 content = (root / "iOSClient/ContentView.swift").read_text()
-assert 'Button("iPad 앱 업데이트"' in content and "if !client.connected {" in content
+assert 'Button("업데이트"' in content and "if !client.connected, !client.isSecondaryScene {" in content
 assert '.environment(\\.openIPadAppUpdate, { client.appUpdatePresented = true })' in content
 # Aa is absent from every rendered bar; the viewport's text-scale contract remains.
 assert "TextScaleControl(" not in screen + portrait
