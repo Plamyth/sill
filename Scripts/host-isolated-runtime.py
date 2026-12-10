@@ -408,6 +408,14 @@ def operating_snapshot():
     return dict(application=str(app), inventorySHA256=files.digest(rows), identities=identities, hostProcesses=matches)
 
 
+def record_preservation(out, receipt, before, after, source_before, source_after):
+    receipt['operatingEnvironmentUnchanged'] = before == after
+    receipt['sourceArtifactsUnchanged'] = source_before == source_after
+    write(out / 'preservation.json', dict(before=before, after=after,
+                                        sourcesBefore=source_before, sourcesAfter=source_after))
+    require(before == after and source_before == source_after, '원본/운영 readback 불일치')
+
+
 def negative_check(out, helper):
     scratch = out / 'negative'
     make_directory(scratch)
@@ -501,10 +509,7 @@ def run_guarded(out):
         try:
             after = operating_snapshot()
             source_after = {build: inspect(app, ARTIFACTS[build]) for build, app in APPS.items()}
-            receipt['operatingEnvironmentUnchanged'] = before == after
-            receipt['sourceArtifactsUnchanged'] = source_before == source_after
-            require(before == after and source_before == source_after, '원본/운영 readback 불일치')
-            write(out / 'preservation.json', dict(before=before, after=after, sourcesBefore=source_before, sourcesAfter=source_after))
+            record_preservation(out, receipt, before, after, source_before, source_after)
         except BaseException as caught:
             error = type(caught).__name__ + ': ' + str(caught)
             receipt['processRecoveryVerified'] = False

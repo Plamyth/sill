@@ -137,6 +137,24 @@ class EvidenceAndOutputBoundary(unittest.TestCase):
             finally:
                 boundary.close()
 
+    def test_failed_preservation_keeps_both_snapshots_and_refuses(self):
+        with tempfile.TemporaryDirectory() as folder:
+            out = Path(folder).resolve() / 'runtime'
+            boundary = r.OutputBoundary(out, create=True)
+            try:
+                receipt = {}
+                before = {'inventory': 'same', 'ctime': 1}
+                after = {'inventory': 'same', 'ctime': 2}
+                with patch.object(r, 'BOUNDARY', boundary), self.assertRaisesRegex(r.Rejected, 'readback 불일치'):
+                    r.record_preservation(out, receipt, {'hostPID': 1}, {'hostPID': 1}, before, after)
+                self.assertTrue(receipt['operatingEnvironmentUnchanged'])
+                self.assertFalse(receipt['sourceArtifactsUnchanged'])
+                evidence = json.loads((out / 'preservation.json').read_text())
+                self.assertEqual(evidence['sourcesBefore'], before)
+                self.assertEqual(evidence['sourcesAfter'], after)
+            finally:
+                boundary.close()
+
     def test_inherited_parent_fd_rejects_replaced_directory_before_creation(self):
         with tempfile.TemporaryDirectory() as folder:
             base = Path(folder).resolve()

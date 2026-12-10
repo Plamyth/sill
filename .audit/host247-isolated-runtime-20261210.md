@@ -55,3 +55,12 @@ Root가 Python R1/R2를 직접 수정했습니다. check는 고정 실행 출력
 출력은 부모·신규 디렉터리의 device/inode/uid/mode와 열린 fd에 결합합니다. 파일·디렉터리 생성은 dir_fd/O_NOFOLLOW/O_EXCL을 쓰고, 외부 도구 전후와 세대 실행 전후에 경계를 다시 확인합니다. 경계가 바뀌면 새 경로 쓰기를 거부하고 원본·unknown identity를 보존합니다.
 
 기존 17개 검사와 새 6개 fault 검사가 통과했습니다. 수기 영수증의 필수 근거 누락/잘못된 source, 부모·세대 디렉터리 교체, symlink/기존 파일 덮기, 서비스 부재를 정책 거부로 해석하는 경계를 다뤘습니다. 실제 서명 프로세스 재실행과 운영 변경은 없습니다. R3 Swift는 별도 한 파일 writer 결과를 통합한 뒤 같은 독립 reviewer가 수정된 exact 소스를 재검수합니다.
+
+
+## 실제 한 번 실행 뒤 보존 실패 근거 누락 수정
+
+공식 등록 CLI와 설치된 adapter로 3세대 실행을 한 번 수행했습니다. 실제 negative9개가 모두 거부됐고 246·247·246의 정확 동적 서명, readiness, 종료·PID부재와 복구246 hardware150/software21 frames를 관측했습니다. 운영 환경 비교는 true였습니다. 그러나 sourceArtifactsUnchanged=false로 공식 deploy가 held 됐으며, 이 원래 receipt를 성공으로 바꾸지 않습니다.
+
+후속 읽기에서 246의 전체 내용 digest와 inode/uid/gid/mode/size/mtime는 같고 720개 ctime만 달라졌습니다. 247은 metadata차이0입니다. 두 대표 파일의 provenance값은 실행 전 원복zip과 같았습니다. OS 원인 귀속은 확정하지 않습니다. 기존 코드는 preservation.json 쓰기 전 require가 실패해 before/after 원본을 잃었습니다. 이 후보는 strict 비교를 그대로 유지하고 실패 때도 두 snapshot을 먼저 기록하도록 순서만 바로잡습니다. 이 수정으로 원래 실제 시험이 수용된 것은 아닙니다.
+
+등록·실행용244 source WT와 기존 failed output은 그대로 유지하며, 이 후보는 별도 소유 WT/branch에 둡니다. 실제 재실행·추가 nonce·registry 변경0. 변경 영향 검사25개 통과 후 독립 검수하며 다음 실제 실행 여부와 범위는 원래 담당 계보에서 같은 실패 의도의 조정으로 다룹니다.
