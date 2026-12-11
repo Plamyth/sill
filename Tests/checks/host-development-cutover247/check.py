@@ -2,6 +2,7 @@
 """무효과 검사. 모든 native 호출은 차단하고 앱/설정은 임시 fixture만 쓴다."""
 from pathlib import Path
 import contextlib
+import hashlib
 import copy
 import datetime as dt
 import importlib.util
@@ -469,6 +470,61 @@ class SlotTests(unittest.TestCase):
         self.assertEqual(error.exception.details['exitCode'], 7)
         self.assertNotIn('mock-sensitive-output', str(error.exception.details))
         self.assertEqual(len(error.exception.details['stderrSHA256']), 64)
+
+
+class StaticReceiptTests(unittest.TestCase):
+    def setUp(self):
+        self.raw = (m.EVIDENCE / 'candidate247.json').read_bytes()
+        self.assertEqual(hashlib.sha256(self.raw).hexdigest(), m.EVIDENCE_PINS['candidate247.json'])
+        self.receipt = json.loads(self.raw)
+        self.new = m.parse((m.EVIDENCE / 'candidate247-inventory.json').read_bytes())
+        self.old = {'fixture-old-inventory': {}}
+        self.slot = dict(candidate=dict(inventorySHA256=m.digest(self.new)))
+
+    def consume(self, receipt):
+        parse, digest = m.parse, m.digest
+        def fixture_parse(raw):
+            return copy.deepcopy(receipt) if raw == self.raw else parse(raw)
+        def fixture_inventory(path):
+            self.assertIn(path, (m.ROLLBACK, m.CANDIDATE))
+            return self.old if path == m.ROLLBACK else self.new
+        with patch.object(m, 'parse', side_effect=fixture_parse), \
+             patch.object(m, 'inventory', side_effect=fixture_inventory), \
+             patch.object(m, 'digest', side_effect=lambda rows: m.OLD_INVENTORY if rows is self.old else digest(rows)):
+            return m.static_artifacts(self.slot)
+
+    def test_actual_nested_signed_receipt_is_consumed(self):
+        self.assertNotIn('mainCDHash', self.receipt)
+        self.assertNotIn('helperCDHash', self.receipt)
+        self.assertEqual(self.consume(self.receipt), (self.new, self.old))
+
+    def test_nested_cdhash_tampering_is_rejected_despite_correct_flat_fields(self):
+        for field in ('signature', 'helperSignature'):
+            receipt = copy.deepcopy(self.receipt)
+            receipt.update(mainCDHash=m.CANDIDATE_PINS['mainCDHash'], helperCDHash=m.CANDIDATE_PINS['helperCDHash'])
+            receipt[field]['CDHash'] = '0' * 40
+            with self.subTest(field=field), self.assertRaisesRegex(m.Held, 'recorded-candidate-mismatch'):
+                self.consume(receipt)
+
+    def test_missing_or_invalid_nested_signature_is_rejected(self):
+        for field in ('signature', 'helperSignature'):
+            for bad in ('missing-cdhash', 'missing-signature', None, []):
+                receipt = copy.deepcopy(self.receipt)
+                if bad == 'missing-cdhash':
+                    receipt[field].pop('CDHash')
+                elif bad == 'missing-signature':
+                    receipt.pop(field)
+                else:
+                    receipt[field] = bad
+                with self.subTest(field=field, bad=bad), self.assertRaisesRegex(m.Held, 'recorded-candidate-mismatch'):
+                    self.consume(receipt)
+
+    def test_top_level_executable_sha_pins_remain_required(self):
+        for field in ('mainSHA256', 'helperSHA256'):
+            receipt = copy.deepcopy(self.receipt)
+            receipt[field] = '0' * 64
+            with self.subTest(field=field), self.assertRaisesRegex(m.Held, 'recorded-candidate-mismatch'):
+                self.consume(receipt)
 
 
 class AppLockTests(unittest.TestCase):

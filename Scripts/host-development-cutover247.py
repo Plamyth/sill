@@ -599,7 +599,12 @@ def static_artifacts(slot):
         need(sha(regular(EVIDENCE / name)) == expected, 'recorded-artifact-proof-changed')
     candidate = parse((EVIDENCE / 'candidate247.json').read_bytes())
     need(candidate['commit'] == PRODUCT_COMMIT and candidate['tree'] == PRODUCT_TREE and
-         all(candidate[k] == v for k, v in CANDIDATE_PINS.items()), 'recorded-candidate-mismatch')
+         all(candidate.get(k) == CANDIDATE_PINS[k] for k in ('mainSHA256', 'helperSHA256')) and
+         isinstance(candidate.get('signature'), dict) and
+         candidate['signature'].get('CDHash') == CANDIDATE_PINS['mainCDHash'] and
+         isinstance(candidate.get('helperSignature'), dict) and
+         candidate['helperSignature'].get('CDHash') == CANDIDATE_PINS['helperCDHash'],
+         'recorded-candidate-mismatch')
     new = parse((EVIDENCE / 'candidate247-inventory.json').read_bytes())
     old = inventory(ROLLBACK)
     need(digest(new) == slot['candidate']['inventorySHA256'] and digest(old) == OLD_INVENTORY,

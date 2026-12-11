@@ -79,3 +79,7 @@ intent를 staging 전·Host SIGTERM 직전·정확 oldHost+soleRelay 부재 후�
 확인한 frozen 후보의 authority persist(next,false)는 outer state.revision을 증가시키지 않고 유지한다(264–266행). outer revision은 intent revision과 별개로 로그에 기록하되, 이 원형에서 입증되지 않은 outer revision 변경까지 새로 허용하지 않는다. 정상 resume fixture도 outer revision을 유지하고 bindingRevision/transportId만 전진시킨다. 이후 다른 변경을 허용하려면 그 변경의 실제 원형 근거가 필요하다.
 
 사용자 intent·소유자 또는 보호한 다른 상태가 바뀌면 관측 raw SHA/digest를 실패 증거로 남긴다. 파일을 덮지 않고 기존 원복을 시도하며, 원복 뒤에도 의미가 다르거나 transport가 역행하면 reconciliation으로 남긴다. 실제 재접속·음성 수용을 이 의미 대조만으로 true로 만들지 않는다. `--resume`는 이 범위와 영향받은 media/legacy 경로만 검사한다. 기존30/21/storage6/media20 근거는 덮지 않는다.
+
+## 고정 candidate 영수증의 서명 필드
+
+candidate247.json(SHA00cfb2a3…)은 mainSHA256/helperSHA256을 top-level에, main/helper CDHash를 각각 signature.CDHash/helperSignature.CDHash에 둔다. static_artifacts는 이 실제 고정 형식의 네 핀을 정확히 대조하며 flat CDHash 필드를 대체값으로 받지 않는다. 기존 파일·EVIDENCE_PINS·slot 형식은 바꾸지 않는다. 원본 영수증 바이트와 SHA를 사용하는 필드 회귀에서는 nested 변조/누락만 메모리 decoder fixture로 주입하고 inventory는 분리 mock한다. 별도 무효과 static_artifacts 실행에서는 실제 고정 영수증과 frozen 후보/원복 전체 inventory를 읽어 확인한다. Native.verify_app의 실제 strict 서명·inventory 단계는 그대로이며 이 읽기 검사를 실제 Host 실행으로 표시하지 않는다.
