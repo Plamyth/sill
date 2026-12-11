@@ -319,7 +319,8 @@ class Native:
                        stderrSHA256=hashlib.sha256(error.stderr or b'').hexdigest())) from None
         if result.returncode != 0:
             raise Held('native-command-failed', dict(program=args[0], exitCode=result.returncode,
-                       stderrSHA256=hashlib.sha256(result.stderr).hexdigest()))
+                       stderrSHA256=hashlib.sha256(result.stderr).hexdigest(),
+                       stdoutSHA256=hashlib.sha256(result.stdout).hexdigest()))
         return result.stdout, result.stderr
 
     def processes(self):
@@ -336,7 +337,18 @@ class Native:
         if not rows:
             return None
         need(len(rows) == 1, 'ambiguous-pid')
-        raw, _ = self.command('/bin/ps', '-p', str(pid), '-o', 'lstart=')
+        try:
+            raw, _ = self.command('/bin/ps', '-p', str(pid), '-o', 'lstart=')
+        except Held as error:
+            details = error.details or {}
+            empty = hashlib.sha256(b'').hexdigest()
+            if (str(error) == 'native-command-failed' and details.get('program') == '/bin/ps' and
+                details.get('exitCode') == 1 and details.get('stderrSHA256') == empty and
+                details.get('stdoutSHA256') == empty):
+                need(not any(r['pid'] == pid for r in self.processes()), 'process-exit-unconfirmed')
+                return None
+            raise
+        need(bool(raw.decode().strip()), 'process-start-identity-missing')
         return dict(rows[0], started=raw.decode().strip())
 
     def hosts(self):
@@ -613,7 +625,81 @@ def static_artifacts(slot):
     return new, old
 
 
-def run_transaction(native, slot, refresh, new, old, journal, stage, backup):
+
+def resume_context(slot, slot_sha, reference):
+    receipt = read_ref(reference)
+    need(isinstance(receipt, dict) and receipt.get('schema') == 'ccr.host247-resume-after-verified-rollback.v1' and
+         receipt.get('slotSHA256') == slot_sha, 'resume-receipt-invalid')
+    fresh(receipt, slot, utcnow())
+    for key in ('ownerThread', 'CoreOwnerThread', 'iPadOwnerThread', 'userDecisionRef'):
+        need(receipt.get(key) == slot[key], 'resume-owner-or-decision-mismatch')
+    path = OUTPUT / slot['slotID'] / 'events.jsonl'
+    ref = receipt.get('journal', {})
+    need(isinstance(ref, dict) and ref.get('path') == str(path), 'resume-journal-path-mismatch')
+    raw = regular(path).read_bytes()
+    need(raw.endswith(b'\n') and hashlib.sha256(raw).hexdigest() == ref.get('sha256') and
+         hashlib.sha256(raw.splitlines(keepends=True)[-1]).hexdigest() == receipt.get('journalTailSHA256'),
+         'resume-journal-changed')
+    rows = [parse(line) for line in raw.splitlines()]
+    need(rows and all(isinstance(r, dict) and isinstance(r.get('event'), str) for r in rows),
+         'resume-journal-invalid')
+    events = [r['event'] for r in rows]
+    need(events.count('intent-created') == events.count('stop-intent') == events.count('cutover-failed') ==
+         events.count('original246-runtime-restored') == events.count('staged-and-verified') == 1 and
+         events[-1] == 'execution-held' and
+         not any(e in events for e in ('candidate-installed', 'launch-intent', 'verified-rollback-resume-bound')),
+         'resume-phase-not-eligible')
+    failure = rows[events.index('cutover-failed')]
+    cause = failure.get('commandFailure')
+    tail = rows[-1]
+    need(failure.get('failureType') == 'native-command-failed' and isinstance(cause, dict) and
+         type(cause.get('exitCode')) is int and cause ==
+         dict(program='/bin/ps', exitCode=1, stderrSHA256=hashlib.sha256(b'').hexdigest()) and
+         events.index('staged-and-verified') < events.index('stop-intent') <
+         events.index('original246-runtime-restored') < events.index('cutover-failed'),
+         'resume-cause-not-eligible')
+    need(all(r.get('installed') is False and r.get('launched') is False for r in rows) and
+         tail.get('runtimeRollbackVerified') is True and tail.get('reconciliationRequired') is False and
+         tail.get('rollbackFailureType') is None, 'resume-rollback-unverified')
+    prior = read_ref(dict(path=tail['slotPath'], sha256=tail['slotSHA256']))
+    for key in ('slotID', 'ownerThread', 'CoreOwnerThread', 'iPadOwnerThread', 'userDecisionRef', 'candidate', 'rollback246'):
+        need(slot.get(key) == prior.get(key), 'resume-prior-scope-mismatch')
+    need(tail.get('slotID') == slot['slotID'] and tail.get('oldInventorySHA256') == OLD_INVENTORY and
+         all(slot['productSource'][k] == prior['productSource'][k] for k in ('repo', 'commit', 'tree')),
+         'resume-prior-source-mismatch')
+    recovery = read_ref(receipt.get('recoveryReadback'))
+    need(isinstance(recovery, dict) and recovery.get('journalSHA256') == ref['sha256'] and recovery.get('runtimeRollbackVerified') is True and
+         recovery.get('installedBuild') == '246' and recovery.get('fixedSettingsPreserved') is True and
+         recovery.get('hostIdentities') == [tail['rollbackIdentity']] and
+         recovery.get('relayIdentities') == [tail['rollbackRelayIdentities']], 'resume-recovery-readback-invalid')
+    return receipt, tail, recovery
+
+
+def verify_resume_current(native, slot, new, old, tail, recovery, stage, backup):
+    need(not backup.exists() and stage.is_dir() and str(stage) == tail['stagePath'] and
+         str(backup) == tail['backupPath'] and tuple(tail['stagedInode']) == inode(stage) and
+         tuple(tail['originalInode']) == inode(APP), 'resume-stage-or-original-changed')
+    native.verify_app(APP, old, '246', OLD_CDHASH)
+    native.verify_app(stage, new, '247', CANDIDATE_PINS['mainCDHash'])
+    current = native.observe(slot['current246']['pid'])
+    same_process(current, slot['current246'])
+    same_process(current, tail['rollbackIdentity'])
+    need(native.hosts() == [current] and native.children(current) == tail['rollbackRelayIdentities'],
+         'resume-current-processes-changed')
+    ready, relay = native.ready(old, '246')
+    same_process(ready, current)
+    need(relay == tail['rollbackRelayIdentities'] and
+         preferences_preserved(tail['preferencesBefore'], native.preferences()), 'resume-preservation-changed')
+    preservation = read_ref(slot['preservationReceipt'])
+    need(preservation.get('mediaDisposition') == MEDIA_SHUTDOWN, 'resume-media-scope-invalid')
+    now = native.intent(preservation['durableIntent'])
+    need(now['intentDigest'] == tail['intentDigest'] and
+         now['intentIdentityDigest'] == tail['intentIdentityDigest'] and now['desired'] == tail['durableDesired'],
+         'resume-user-intent-changed')
+    native.intent(preservation['durableIntent'], baseline=recovery['intent'])
+
+
+def run_transaction(native, slot, refresh, new, old, journal, stage, backup, reuse_stage=False):
     """Fixed native backend in CLI; tests supply only a temporary in-memory backend."""
     old_host = native.observe(slot['current246']['pid'])
     same_process(old_host, slot['current246'])
@@ -662,14 +748,16 @@ def run_transaction(native, slot, refresh, new, old, journal, stage, backup):
                       nonCachePreferencesPreserved=preserved)
         need(preserved, reason)
         return observed
-    need(not stage.exists() and not backup.exists(), 'own-staging-already-exists')
+    need(not backup.exists() and (stage.is_dir() if reuse_stage else not stage.exists()),
+         'own-staging-already-exists')
     native.verify_app(APP, old, '246', OLD_CDHASH)
     native.verify_app(ROLLBACK, old, '246', OLD_CDHASH)
     native.verify_app(CANDIDATE, new, '247', CANDIDATE_PINS['mainCDHash'])
     refresh()
     check_intent('before-staging')
-    stage.parent.mkdir(parents=True, exist_ok=False)
-    native.copy_stage(CANDIDATE, stage)
+    if not reuse_stage:
+        stage.parent.mkdir(parents=True, exist_ok=False)
+        native.copy_stage(CANDIDATE, stage)
     native.verify_app(stage, new, '247', CANDIDATE_PINS['mainCDHash'])
     need(APP.stat().st_dev == stage.stat().st_dev, 'staging-volume-mismatch')
     original_inode, staged_inode = inode(APP), inode(stage)
@@ -797,12 +885,14 @@ def app_lock(path=None):
         os.close(descriptor)
 
 
-def execute(slot_path, slot_sha):
+def execute(slot_path, slot_sha, resume_ref=None):
     with app_lock():
+        if resume_ref is not None:
+            return _execute_locked(slot_path, slot_sha, resume_ref)
         return _execute_locked(slot_path, slot_sha)
 
 
-def _execute_locked(slot_path, slot_sha):
+def _execute_locked(slot_path, slot_sha, resume_ref=None):
     slot = load_slot(slot_path, slot_sha)
     native = Native()
 
@@ -829,8 +919,23 @@ def _execute_locked(slot_path, slot_sha):
     need(output == OUTPUT and output.resolve() == output and
          (not output.exists() or output.is_dir()), 'output-route-mismatch')
     output.mkdir(parents=True, exist_ok=True)
-    journal = Journal(output / slot['slotID'], slot_sha)
     work = UPDATES / slot['slotID']
+    if resume_ref is None:
+        journal = Journal(output / slot['slotID'], slot_sha)
+    else:
+        receipt, tail, recovered = resume_context(slot, slot_sha, resume_ref)
+        stage, backup = work / 'candidate/CCR Sill.app', work / 'original246.app'
+        verify_resume_current(native, slot, new, old, tail, recovered, stage, backup)
+        refresh()
+        need(sha(Path(receipt['journal']['path'])) == receipt['journal']['sha256'], 'resume-journal-changed')
+        journal = Journal.__new__(Journal)
+        journal.path = Path(receipt['journal']['path'])
+        journal.state = {k: v for k, v in tail.items() if k not in ('event', 'atUTC')}
+        journal.event('verified-rollback-resume-bound', priorJournalSHA256=receipt['journal']['sha256'],
+                      priorJournalTailSHA256=receipt['journalTailSHA256'], resumeReceipt=resume_ref,
+                      previousSlotSHA256=tail['slotSHA256'], slotSHA256=slot_sha,
+                      previousRuntimeRollbackVerified=True, runtimeRollbackVerified=False,
+                      failureType=None, commandFailure=None, reason=None, rollbackFailureType=None)
     try:
         journal.event('source-and-slot-bound', slotID=slot['slotID'], slotPath=str(slot_path),
                       ownerThread=slot['ownerThread'], CoreOwnerThread=slot['CoreOwnerThread'],
@@ -839,9 +944,14 @@ def _execute_locked(slot_path, slot_sha):
                       CoreProofSHA256=slot['CoreReadbackReceipt']['sha256'],
                       preservationProofSHA256=slot['preservationReceipt']['sha256'],
                       recoveryProofSHA256=slot['recoveryReceipt']['sha256'])
-        need(UPDATES.is_dir() and UPDATES.resolve() == UPDATES and not work.exists(), 'own-workspace-unavailable')
-        run_transaction(native, slot, refresh, new, old, journal,
-                        work / 'candidate/CCR Sill.app', work / 'original246.app')
+        need(UPDATES.is_dir() and UPDATES.resolve() == UPDATES and
+             (work.is_dir() if resume_ref is not None else not work.exists()), 'own-workspace-unavailable')
+        if resume_ref is None:
+            run_transaction(native, slot, refresh, new, old, journal,
+                            work / 'candidate/CCR Sill.app', work / 'original246.app')
+        else:
+            run_transaction(native, slot, refresh, new, old, journal,
+                            work / 'candidate/CCR Sill.app', work / 'original246.app', reuse_stage=True)
     except BaseException as error:
         reason = str(error) if isinstance(error, Held) else type(error).__name__
         try:
@@ -857,12 +967,21 @@ def main(argv=None):
     parser.add_argument('--slot', type=Path)
     parser.add_argument('--slot-sha256')
     parser.add_argument('--run', action='store_true')
+    parser.add_argument('--resume-after-verified-rollback', type=Path)
+    parser.add_argument('--resume-receipt-sha256')
     args = parser.parse_args(argv)
     try:
         need(bool(args.slot) == bool(args.slot_sha256), 'slot-and-hash-pair-required')
+        need(bool(args.resume_after_verified_rollback) == bool(args.resume_receipt_sha256),
+             'resume-receipt-and-hash-pair-required')
+        need(args.resume_after_verified_rollback is None or args.run, 'explicit-resume-run-required')
         if args.run:
             need(args.slot is not None, 'fresh-slot-required')
-            result = execute(args.slot, args.slot_sha256)
+            if args.resume_after_verified_rollback is None:
+                result = execute(args.slot, args.slot_sha256)
+            else:
+                result = execute(args.slot, args.slot_sha256,
+                                 dict(path=str(args.resume_after_verified_rollback), sha256=args.resume_receipt_sha256))
         elif args.slot:
             slot = load_slot(args.slot, args.slot_sha256)
             static_artifacts(slot)

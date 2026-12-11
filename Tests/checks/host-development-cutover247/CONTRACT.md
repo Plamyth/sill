@@ -83,3 +83,19 @@ intent를 staging 전·Host SIGTERM 직전·정확 oldHost+soleRelay 부재 후�
 ## 고정 candidate 영수증의 서명 필드
 
 candidate247.json(SHA00cfb2a3…)은 mainSHA256/helperSHA256을 top-level에, main/helper CDHash를 각각 signature.CDHash/helperSignature.CDHash에 둔다. static_artifacts는 이 실제 고정 형식의 네 핀을 정확히 대조하며 flat CDHash 필드를 대체값으로 받지 않는다. 기존 파일·EVIDENCE_PINS·slot 형식은 바꾸지 않는다. 원본 영수증 바이트와 SHA를 사용하는 필드 회귀에서는 nested 변조/누락만 메모리 decoder fixture로 주입하고 inventory는 분리 mock한다. 별도 무효과 static_artifacts 실행에서는 실제 고정 영수증과 frozen 후보/원복 전체 inventory를 읽어 확인한다. Native.verify_app의 실제 strict 서명·inventory 단계는 그대로이며 이 읽기 검사를 실제 Host 실행으로 표시하지 않는다.
+
+## ps 종료 경합과 검증된 원복 후 동일 실행 재개
+
+Native.observe는 lstart 조회의 exit1·stdout/stderr 둘 다 empty일 때만 새 전체 process list에서 해당 PID 부재를 재확인하여 None을 반환한다. PID가 남거나 재사용됐거나 두 번째 조회가 실패하면 거부한다. 다른 exit/비어 있지 않은 출력·stderr/빈 성공 start identity도 거부한다. 명령 실패 원문 대신 stdout/stderr SHA만 기록한다.
+
+Root 전용 실제 실행 인자는 `--run --slot CURRENT_SLOT --slot-sha256 SHA --resume-after-verified-rollback RESUME_RECEIPT --resume-receipt-sha256 SHA`이다. 기본 실행/검증에 자동 재개는 없다. 같은 slotID, 정확 product/candidate/rollback, Root/Core/iPad owner와 userDecisionRef를 원 prior slot에서 고정한다. 원 prior 파일·과거 구간·실패 journal은 지우거나 덮지 않는다. 현재 같은 slot의 startsAt/expiresAt는 원담당들이 실제 실행 직전 조율한 새 현재 구간을 사용하며 기존 validate_slot의 최대600초·90초 잔여와 fresh proof 규칙을 그대로 통과해야 한다. 도구가 구간을 발급·연장하거나 nonce를 만들지 않는다.
+
+resume receipt는 `schema="ccr.host247-resume-after-verified-rollback.v1"`, 현재 `slotID,slotSHA256,ownerThread,CoreOwnerThread,iPadOwnerThread,userDecisionRef,startsAt,expiresAt,observedAtKST`, `journal:{path,sha256}`, `journalTailSHA256`, `recoveryReadback:{path,sha256}`이다. tail SHA는 마지막 JSONL 행의 LF를 포함한 바이트 SHA다. 실제 원 journal SHA는7066084acb97895830608b54c4f677534a05a544d6d89df46fc90db387ed470e, tail SHA는c2c4287b205d1bb611f5c698420f4545486e11687ace93375b8e8b5701118c53이며 Root가 현재 파일을 pin한다.
+
+재개는 staged/stop-intent/verified246복구/cutover-failed/마지막 execution-held의 단일 실패 기록에만 허용된다. 실제 실패 원인은 cutover-failed.commandFailure의 정확 `/bin/ps`, int exit1, empty stderr SHA로 판정한다. 마지막 execution-held.commandFailure=null을 원인으로 쓰지 않고, 과거 stdout이 관측됐다고 소급 주장하지 않는다. candidate-installed/launch-intent/기존 재개 marker가 있거나 다른 실패·미검증 원복이면 거부한다. 기존14행의 runtimeRollbackVerified=true, installed/launched=false와 회복 readback의246·identity·settings 증거를 확인한다.
+
+실제 재개 직전에는 fresh 같은 owner의 현재 Core/보존/복구 proof와 support sourceguard를 정상 경로로 검증하고, 현재 정확246 전체 inventory/strict 서명·새 PID/시작 식별·sole relay·readiness·8개 설정·intent를 다시 대조한다. old journal의 rollbackIdentity/relay 및 recoveryReadback.intent와 비교하여 사용자 의도·보호 상태 변경을 숨기지 않는다. 같은 stage의 전체 inventory/strict 서명·원 inode를 재검증하고 backup 부재를 요구한다. 기존 stage를 삭제·새 복사하지 않는다.
+
+검증 후 같은 journal에만 verified-rollback-resume-bound와 새 source/proof 연결을 append한다. 이전 바이트를 보존하고 prior journal/tail SHA·previousSlotSHA256·이전 원복 사실을 연결한다. 새 구간 결과의 runtimeRollbackVerified는 별도로 false에서 시작한다. APP flock은 첫 검증부터 재개·원복·실패 정산 끝까지 유지한다. 같은 journal의 재개 marker 이후 일반 실패를 다시 재개하는 경로는 없다.
+
+새 회귀는 ObserveRaceTests 및 TransactionTests.test_verified_resume_*를 직접 unittest suite로 선택하고, AppLockTests.test_resume_delegation_stays_inside_same_app_lock을 함께 검사한다. 기존 --resume는 정상 transport/media 경계용 선택기이며 이 재개 검사의 대체물이 아니다. 운영 호출 없이 임시 fixture로 검증하고, live 없는 PID 검사는 process-query-only로 별도 표시한다.

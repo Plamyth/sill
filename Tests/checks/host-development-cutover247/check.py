@@ -472,6 +472,61 @@ class SlotTests(unittest.TestCase):
         self.assertEqual(len(error.exception.details['stderrSHA256']), 64)
 
 
+class ObserveRaceTests(unittest.TestCase):
+    def row(self):
+        return dict(pid=42, ppid=1, executable='/mock/owned')
+
+    def failed(self, code=1, stdout=b'', stderr=b''):
+        return m.Held('native-command-failed', dict(program='/bin/ps', exitCode=code,
+                      stdoutSHA256=hashlib.sha256(stdout).hexdigest(),
+                      stderrSHA256=hashlib.sha256(stderr).hexdigest()))
+
+    def test_exit1_empty_rechecks_process_list_before_absence(self):
+        native = m.Native()
+        with patch.object(native, 'processes', side_effect=[[self.row()], []]) as listing, \
+             patch.object(native, 'command', side_effect=self.failed()):
+            self.assertIsNone(native.observe(42))
+        self.assertEqual(listing.call_count, 2)
+
+    def test_pid_present_or_reused_after_exit1_is_rejected(self):
+        for row in (self.row(), dict(self.row(), executable='/mock/reused')):
+            native = m.Native()
+            with patch.object(native, 'processes', side_effect=[[self.row()], [row]]), \
+                 patch.object(native, 'command', side_effect=self.failed()):
+                with self.assertRaisesRegex(m.Held, 'process-exit-unconfirmed'):
+                    native.observe(42)
+
+    def test_other_exit_nonempty_output_or_stderr_is_not_absence(self):
+        for error in (self.failed(2), self.failed(stdout=b'partial'), self.failed(stderr=b'error')):
+            native = m.Native()
+            with patch.object(native, 'processes', return_value=[self.row()]) as listing, \
+                 patch.object(native, 'command', side_effect=error):
+                with self.assertRaisesRegex(m.Held, 'native-command-failed'):
+                    native.observe(42)
+                self.assertEqual(listing.call_count, 1)
+
+    def test_second_process_list_error_is_not_absence(self):
+        native = m.Native()
+        with patch.object(native, 'processes', side_effect=[[self.row()], self.failed(2)]), \
+             patch.object(native, 'command', side_effect=self.failed()):
+            with self.assertRaisesRegex(m.Held, 'native-command-failed'):
+                native.observe(42)
+
+    def test_empty_success_start_identity_is_rejected(self):
+        native = m.Native()
+        with patch.object(native, 'processes', return_value=[self.row()]), \
+             patch.object(native, 'command', return_value=(b'', b'')):
+            with self.assertRaisesRegex(m.Held, 'process-start-identity-missing'):
+                native.observe(42)
+
+    def test_real_command_envelope_keeps_empty_stdout_evidence(self):
+        result = type('Result', (), dict(returncode=1, stdout=b'', stderr=b''))()
+        native = m.Native()
+        with patch.object(native, 'processes', side_effect=[[self.row()], []]), \
+             patch.object(m.subprocess, 'run', return_value=result):
+            self.assertIsNone(native.observe(42))
+
+
 class StaticReceiptTests(unittest.TestCase):
     def setUp(self):
         self.raw = (m.EVIDENCE / 'candidate247.json').read_bytes()
@@ -592,6 +647,17 @@ class AppLockTests(unittest.TestCase):
         self.assertEqual(len(phases), 4)
         with m.app_lock(self.lock):
             self.assertTrue(self.lock.exists())
+
+    def test_resume_delegation_stays_inside_same_app_lock(self):
+        reference = dict(path='mock-only',sha256='mock-only')
+        def action(*args):
+            self.assertEqual(args, ('mock-slot','mock-sha',reference))
+            with self.assertRaisesRegex(m.Held,'app-resource-busy'):
+                with m.app_lock(self.lock):
+                    self.fail('resume released resource lock early')
+            return 'mock-settled'
+        with patch.object(m,'APP_LOCK',self.lock),patch.object(m,'_execute_locked',side_effect=action):
+            self.assertEqual(m.execute('mock-slot','mock-sha',reference),'mock-settled')
 
     def test_symlink_cannot_change_resource_lock(self):
         target = self.root / 'other'
@@ -1173,6 +1239,148 @@ class TransactionTests(unittest.TestCase):
         intent.symlink_to(actual)
         with self.assertRaises(OSError):
             self.native.intent(durable)
+
+    def resume_fixture(self):
+        self.enable_media()
+        now = m.utcnow()
+        start, end = (now - dt.timedelta(seconds=5)).isoformat(), (now + dt.timedelta(seconds=300)).isoformat()
+        old = dict(self.slot, slotID='host247-resume-mock', ownerThread='mock-root', CoreOwnerThread='mock-core',
+                   iPadOwnerThread='mock-ipad', userDecisionRef='mock-only', candidate=dict(m.CANDIDATE_PINS),
+                   rollback246=dict(path=str(m.ROLLBACK)), supportSource=dict(repo='mock-support'),
+                   CoreReadbackReceipt={'sha256':'mock-core-sha'}, recoveryReceipt={'sha256':'mock-recovery-sha'},
+                   productSource=dict(repo='mock-repo', commit=m.PRODUCT_COMMIT, tree=m.PRODUCT_TREE),
+                   startsAt=(now-dt.timedelta(minutes=20)).isoformat(), expiresAt=(now-dt.timedelta(minutes=10)).isoformat())
+        prior = self.root / 'prior-slot.json'
+        prior.write_text(json.dumps(old))
+        self.native.host = self.native.row(300, 'restored246')
+        self.native.child = self.native.childrow(301, self.native.host)
+        slot = dict(old, startsAt=start, expiresAt=end, current246=dict(self.native.host))
+        output, updates = self.root / 'output', self.root / 'updates'
+        self.stage = updates / slot['slotID'] / 'candidate/CCR Sill.app'
+        self.backup = updates / slot['slotID'] / 'original246.app'
+        self.stage.parent.mkdir(parents=True)
+        shutil.copytree(self.candidate, self.stage)
+        for key, path in (('OUTPUT', output), ('UPDATES', updates)):
+            self.patches.append(patch.object(m, key, path)); self.patches[-1].start()
+        journal = m.Journal(output / slot['slotID'], m.sha(prior))
+        observed = self.native.intent(json.loads(Path(slot['preservationReceipt']['path']).read_text())['durableIntent'])
+        journal.event('source-and-slot-bound', slotID=slot['slotID'], slotPath=str(prior),
+                      stagePath=str(self.stage), backupPath=str(self.backup),
+                      oldInventorySHA256=m.OLD_INVENTORY, slotSHA256=m.sha(prior),
+                      rollbackIdentity=dict(self.native.host), rollbackRelayIdentities=[dict(self.native.child)],
+                      preferencesBefore=dict(self.native.prefs), intentDigest=observed['intentDigest'],
+                      intentIdentityDigest=observed['intentIdentityDigest'], durableDesired=observed['desired'])
+        journal.event('staged-and-verified', originalInode=m.inode(self.app), stagedInode=m.inode(self.stage))
+        journal.event('stop-intent')
+        journal.event('original246-runtime-restored', runtimeRollbackVerified=True)
+        journal.event('cutover-failed', failureType='native-command-failed', reconciliationRequired=False,
+                      rollbackFailureType=None, commandFailure=dict(program='/bin/ps',exitCode=1,
+                      stderrSHA256=hashlib.sha256(b'').hexdigest()))
+        journal.event('execution-held', commandFailure=None)
+        recovery = dict(journalSHA256=m.sha(journal.path), runtimeRollbackVerified=True, installedBuild='246',
+                        fixedSettingsPreserved=True, hostIdentities=[dict(self.native.host)],
+                        relayIdentities=[[dict(self.native.child)]], intent=observed)
+        recovery_path = self.root / 'recovery.json'
+        recovery_path.write_text(json.dumps(recovery))
+        receipt = {k:slot[k] for k in ('slotID','startsAt','expiresAt','ownerThread','CoreOwnerThread','iPadOwnerThread','userDecisionRef')}
+        receipt.update(schema='ccr.host247-resume-after-verified-rollback.v1', slotSHA256='fresh-slot-sha',
+                       observedAtKST=now.isoformat(), journal=dict(path=str(journal.path),sha256=m.sha(journal.path)),
+                       journalTailSHA256=hashlib.sha256(journal.path.read_bytes().splitlines(keepends=True)[-1]).hexdigest(),
+                       recoveryReadback=dict(path=str(recovery_path),sha256=m.sha(recovery_path)))
+        receipt_path = self.root / 'resume.json'
+        receipt_path.write_text(json.dumps(receipt))
+        ref = dict(path=str(receipt_path),sha256=m.sha(receipt_path))
+        return slot, receipt, receipt_path, ref, journal
+
+    def test_verified_resume_accepts_fresh_same_slot_and_uses_actual_failure_event(self):
+        slot, receipt, path, ref, journal = self.resume_fixture()
+        r, tail, recovered = m.resume_context(slot, 'fresh-slot-sha', ref)
+        self.assertIsNone(tail['commandFailure'])
+        self.assertTrue(tail['runtimeRollbackVerified'])
+        m.verify_resume_current(self.native,slot,self.new,self.old,tail,recovered,self.stage,self.backup)
+        self.assertTrue(self.stage.exists())
+        self.assertEqual(self.native.stops, [])
+
+    def test_verified_resume_rejects_changed_tail_other_failure_and_forbidden_phase(self):
+        slot, receipt, path, ref, journal = self.resume_fixture()
+        original = journal.path.read_bytes()
+        rows = [json.loads(line) for line in original.splitlines()]
+        for kind in ('tail', 'other-failure', 'launch-intent', 'unverified-rollback'):
+            changed = copy.deepcopy(rows)
+            updated = copy.deepcopy(receipt)
+            if kind == 'tail':
+                journal.path.write_bytes(original + b'\n')
+            else:
+                if kind == 'other-failure':
+                    changed[-2]['commandFailure']['program']='/usr/bin/open'
+                elif kind == 'launch-intent':
+                    changed[2]['event']='launch-intent'
+                else:
+                    changed[-1]['runtimeRollbackVerified']=False
+                journal.path.write_text(''.join(json.dumps(r)+'\n' for r in changed))
+                updated['journal']['sha256']=m.sha(journal.path)
+                updated['journalTailSHA256']=hashlib.sha256(journal.path.read_bytes().splitlines(keepends=True)[-1]).hexdigest()
+            path.write_text(json.dumps(updated))
+            with self.subTest(kind=kind), self.assertRaises(m.Held):
+                m.resume_context(slot,'fresh-slot-sha',dict(path=str(path),sha256=m.sha(path)))
+        journal.path.write_bytes(original)
+
+    def test_verified_resume_keeps_owner_product_candidate_and_time_guards(self):
+        slot, receipt, path, ref, journal = self.resume_fixture()
+        for field in ('ownerThread','candidate','rollback246','userDecisionRef'):
+            bad = copy.deepcopy(slot)
+            bad[field] = 'changed'
+            with self.subTest(field=field), self.assertRaises(m.Held):
+                m.resume_context(bad,'fresh-slot-sha',ref)
+        stale = dict(receipt, observedAtKST=(m.utcnow()-dt.timedelta(minutes=3)).isoformat())
+        path.write_text(json.dumps(stale))
+        with self.assertRaisesRegex(m.Held,'proof-stale'):
+            m.resume_context(slot,'fresh-slot-sha',dict(path=str(path),sha256=m.sha(path)))
+
+    def test_verified_resume_current_pid_stage_or_backup_change_is_rejected(self):
+        slot, receipt, path, ref, journal = self.resume_fixture()
+        _,tail,recovered = m.resume_context(slot,'fresh-slot-sha',ref)
+        changed = dict(tail, rollbackIdentity=dict(tail['rollbackIdentity'],started='reused-pid'))
+        with self.assertRaisesRegex(m.Held,'identity-changed'):
+            m.verify_resume_current(self.native,slot,self.new,self.old,changed,recovered,self.stage,self.backup)
+        self.backup.mkdir()
+        with self.assertRaisesRegex(m.Held,'stage-or-original-changed'):
+            m.verify_resume_current(self.native,slot,self.new,self.old,tail,recovered,self.stage,self.backup)
+
+    def test_verified_resume_execute_appends_existing_journal_and_rebinds_source(self):
+        slot, receipt, path, ref, journal = self.resume_fixture()
+        before = journal.path.read_bytes()
+        self.native.source = unittest.mock.Mock()
+        self.native.core = unittest.mock.Mock()
+        self.native.command = unittest.mock.Mock(return_value=(json.dumps(dict(category='development-output',path=str(m.OUTPUT.parent))).encode(),b''))
+        with patch.object(m,'load_slot',return_value=slot),patch.object(m,'validate_slot',return_value={}), \
+             patch.object(m,'static_artifacts',return_value=(self.new,self.old)),patch.object(m,'Native',return_value=self.native), \
+             patch.object(self.native,'copy_stage',side_effect=AssertionError('resume must not copy')):
+            result=m._execute_locked('mock-slot','fresh-slot-sha',ref)
+        self.assertTrue(journal.path.read_bytes().startswith(before))
+        self.assertTrue(result['previousRuntimeRollbackVerified'])
+        self.assertFalse(result['runtimeRollbackVerified'])
+        self.assertEqual(result['slotSHA256'],'fresh-slot-sha')
+        self.assertTrue(result['installed'])
+        self.assertTrue(result['launched'])
+        rows=[json.loads(line) for line in journal.path.read_text().splitlines()]
+        self.assertEqual(sum(r['event']=='intent-created' for r in rows),1)
+        self.assertEqual(sum(r['event']=='verified-rollback-resume-bound' for r in rows),1)
+
+    def test_verified_resume_reuses_stage_without_copy_or_deleting_history(self):
+        slot, receipt, path, ref, journal = self.resume_fixture()
+        before = journal.path.read_bytes()
+        _,tail,recovered = m.resume_context(slot,'fresh-slot-sha',ref)
+        m.verify_resume_current(self.native,slot,self.new,self.old,tail,recovered,self.stage,self.backup)
+        journal.event('verified-rollback-resume-bound',runtimeRollbackVerified=False)
+        with patch.object(self.native,'copy_stage',side_effect=AssertionError('new stage forbidden')):
+            m.run_transaction(self.native,slot,lambda:None,self.new,self.old,journal,self.stage,self.backup,reuse_stage=True)
+        self.assertTrue(journal.path.read_bytes().startswith(before))
+        self.assertTrue(journal.state['installed'])
+        self.assertTrue(journal.state['launched'])
+        self.assertEqual(m.inventory(self.app),self.new)
+        with self.assertRaises(m.Held):
+            m.resume_context(slot,'fresh-slot-sha',ref)
 
     def test_success_preserves_original_candidate_and_backed_up246(self):
         self.run_tx()
