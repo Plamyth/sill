@@ -161,6 +161,7 @@ public struct WindowList: Codable {
     public var displayScopedAppActivation: Int?
     /// Physical desktop activation candidates for this list's display/inventory/epoch; nil is unconfirmed or legacy.
     public var activationWindowIDs: [UInt32]?
+    /// Verified exact global-window focus from an independent physical desktop; other modes keep their existing behavior.
     public var globalWindowFocus: Int?
     public var configuredCraftActions: Int?
     public var audioPrivacy: AudioPrivacyState?

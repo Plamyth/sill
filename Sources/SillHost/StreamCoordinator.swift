@@ -1650,7 +1650,7 @@ package final class StreamCoordinator {
             guard let self, let connection else { return false }
             return self.applicationActivationIsCurrent(request, connection: connection, participation: participation)
         }, open: { [weak self, weak connection] bundleID, operationIsCurrent, completion in
-            if request.displayID != nil || request.windowID != nil {
+            if request.displayID != nil || self?.usesVerifiedGlobalWindowFocus(request, connection: connection) == true {
                 guard let self, let connection, operationIsCurrent(),
                       self.applicationActivationIsCurrent(request, connection: connection, participation: participation),
                       !WindowCatalog.isPrivateApplication(bundleID), let selection = self.applicationActivationDisplay(request),
@@ -1724,6 +1724,14 @@ package final class StreamCoordinator {
               let frames = catalog.activationDisplayFrames(inventoryID: inventoryID),
               let displayID = WindowDisplayScope.owner(of: frame, displays: frames) else { return nil }
         return DisplaySelection(displayID: displayID, inventoryID: inventoryID)
+    }
+
+    private func usesVerifiedGlobalWindowFocus(_ request: ActivateApplication, connection: NWConnection?) -> Bool {
+        guard request.windowID != nil, request.displayID == nil, independentStreamsEnabled,
+              let connection, let lane = peerStreams[ObjectIdentifier(connection)], lane.source == .desktop else { return false }
+        if let selection = lane.state.display,
+           let info = catalog.displayInventory.infos.first(where: { $0.id == selection.displayID }), info.role != nil { return false }
+        return true
     }
 
     private func performApplicationActivation(_ request: ActivateApplication, app: NSRunningApplication,
@@ -3334,7 +3342,7 @@ package final class StreamCoordinator {
                                                       dockApps: synthetic ? nil : dockApps(), providerCalls: synthetic ? nil : 1,
                                                       configuredCraftActions: synthetic || configuredCraftRuntime == nil ? nil : (injector.configuredCraftReady ? 2 : 1),
                                                       extendedDesktopControl: synthetic ? nil : 1, appActivation: synthetic ? nil : 1,
-                                                      displayScopedAppActivation: synthetic ? nil : 1, globalWindowFocus: synthetic ? nil : 1)
+                                                      displayScopedAppActivation: synthetic ? nil : 1, globalWindowFocus: synthetic || !independentStreamsEnabled ? nil : 1)
         decorateActivationWindows(&list)
         return StreamMessage(kind: .windowList, timestamp: Date().timeIntervalSince1970, isKeyframe: false,
                              payload: Wire.encode(list))

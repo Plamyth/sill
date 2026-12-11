@@ -78,6 +78,7 @@ struct FixtureReceiver {
     var macName = "fixture", launchID = "fixture-launch", hostVersion: String? = nil
     var active: StreamSource = .desktop
     var synthetic = false
+    var independentStreamsEnabled = true
     var audioPrivacy: FixturePrivacy? = nil
     var selectionRevision = "primary-revision", inputGeneration = "primary"
     var videoEpoch: VideoEpoch?
@@ -150,6 +151,9 @@ struct FixtureSentry {
         coordinator.synthetic = true
         check(list(coordinator.listMessage()).globalWindowFocus == nil, "synthetic catalogs cannot advertise exact global focus")
         coordinator.synthetic = false
+        coordinator.independentStreamsEnabled = false
+        check(list(coordinator.listMessage()).globalWindowFocus == nil, "legacy hosts do not advertise independent desktop focus")
+        coordinator.independentStreamsEnabled = true
         check(list(coordinator.peerCatalog(to: connection, lane: peerA)).activationWindowIDs == [7, 9], "peer A own scope")
         check(list(coordinator.peerCatalog(to: connection, lane: peerB)).activationWindowIDs == [8], "peer B replaces primary candidates after decorate")
         let selectedDisplay = peerA.state.display

@@ -210,6 +210,22 @@ final class Server {
                 check(NSWorkspace.shared.opens == 0 && app.activations == 0 && lane.source == .desktop, "global target never reopens or changes capture " + state)
             }
             NativeDisplayApplicationActivation.result = .activated
+            for context in ["legacy", "window", "known virtual"] {
+                let (host, connection, lane, original, app) = setup(legacy: context == "legacy")
+                var request = original; request.windowID = 12
+                WindowSizer.liveFrame = nil
+                if context == "window" {
+                    lane.source = .window(77)
+                    lane.epoch = VideoEpoch(generation: lane.generation, source: lane.source, geometry: .init(x: 0, y: 0, width: 640, height: 480), width: 640, height: 480)
+                    request.videoEpoch = lane.epoch?.id
+                }
+                if context == "known virtual" {
+                    lane.state.display = .init(displayID: 1, inventoryID: host.catalog.displayInventory.revision!)
+                    host.catalog.displayInventory.infos[0].role = "ipadExtendedDesktop"
+                }
+                host.send(request, connection: connection); await settle(app)
+                check(host.server.sent.last?.status == .activated && NativeDisplayApplicationActivation.calls == 0 && app.activations == 1, "existing non-desktop/legacy/virtual focus behavior preserved " + context)
+            }
             print("\(checks - failures) passed, \(failures) failed; exact global routing; inert adapters")
             if failures > 0 { exit(1) }
             return
@@ -309,7 +325,7 @@ final class Server {
             host.send(request, connection: connection)
             precondition(NSWorkspace.shared.opens == 0 && app.activations == 0)
         }
-        for action in ["exact", "foreign", "gone", "duplicate PID", "stale callback"] {
+        for action in ["exact", "foreign", "gone", "duplicate PID", "stale callback", "resolve revoke", "activate revoke", "raise revoke", "activate false", "raise false"] {
             let (host, connection, lane, original, app) = setup()
             lane.source = .window(77)
             lane.epoch = VideoEpoch(generation: lane.generation, source: lane.source, geometry: .init(x: 0, y: 0, width: 640, height: 480), width: 640, height: 480)
@@ -319,17 +335,23 @@ final class Server {
             case "foreign": host.catalog.windows[12]?.owningApplication?.bundleIdentifier = "other"
             case "gone": host.catalog.windows.removeAll()
             case "duplicate PID": NSRunningApplication.apps.append(NSRunningApplication())
+            case "resolve revoke": host.sizer.onResolve = { SessionLock.shared.allowed = false }
+            case "activate revoke": app.onActivate = { SessionLock.shared.allowed = false }
+            case "raise revoke": WindowSizer.onRaise = { SessionLock.shared.allowed = false }
+            case "activate false": app.success = false
+            case "raise false": WindowSizer.raiseSuccess = false
             default: break
             }
             host.send(request, connection: connection)
-            if action == "stale callback" { host.catalog.windows.removeAll() }
-            await settle(app)
-            if action == "exact" {
-                precondition(NativeDisplayApplicationActivation.calls == 1 && host.server.sent.last?.status == .activated)
-            } else {
-                precondition(NativeDisplayApplicationActivation.calls == 0 && host.server.sent.last?.status != .activated, action)
+            if !NSWorkspace.shared.callbacks.isEmpty {
+                if action == "stale callback" { host.catalog.windows.removeAll() }
+                await settle(app)
             }
-            precondition(NSWorkspace.shared.opens == 0 && app.activations == 0 && WindowSizer.raised == 0 && WindowSizer.keyed == 0, "exact focus effects belong exclusively to Native helper")
+            if action == "exact" {
+                precondition(app.activations == 1 && WindowSizer.raised == 1 && WindowSizer.keyed == 1 && host.server.sent.last?.status == .activated)
+            } else {
+                precondition(WindowSizer.keyed == 0 && host.server.sent.last?.status != .activated, action)
+            }
             precondition(lane.source == .window(77) && lane.epoch == host.videoEpoch && lane.selectionRevision == "unchanged")
         }
         do {
