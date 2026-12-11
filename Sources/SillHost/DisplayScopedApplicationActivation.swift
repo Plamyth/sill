@@ -8,10 +8,13 @@ struct DisplayScopedApplicationActivation<Element> {
         let id: UInt32
         let pid: Int32
         let frame: CGRect
+        var isVisible = true
+        var isApplicationWindow = true
     }
 
     var runningPIDs: () -> [Int32]?
     var windows: () async -> [Window]?
+    var axWindowCount: (Int32) -> Int? = { _ in nil }
     var launch: () async -> Int32?
     var resolve: (Window) -> Element?
     var frame: (Window, Element) -> CGRect?
@@ -38,7 +41,15 @@ struct DisplayScopedApplicationActivation<Element> {
         if let existing = pids.first {
             guard runningPIDs() == pids else { return .failed }
             pid = existing
-            launched = false
+            if windowID == nil, !before.contains(where: { $0.pid == existing && $0.isApplicationWindow }) {
+                guard axWindowCount(existing) == 0, current(), runningPIDs() == pids else { return .failed }
+                guard let opened = await launch() else { return .failed }
+                guard current() else { return .refused }
+                guard opened == existing, runningPIDs() == pids else { return .failed }
+                launched = true
+            } else {
+                launched = false
+            }
         } else {
             guard windowID == nil, runningPIDs() == [], current() else { return .failed }
             guard let opened = await launch() else { return .failed }
@@ -52,7 +63,7 @@ struct DisplayScopedApplicationActivation<Element> {
             guard current() else { return .refused }
             guard runningPIDs() == [pid], let snapshot = await windows() else { return .failed }
             guard current() else { return .refused }
-            let owned = snapshot.filter { $0.pid == pid && Self.valid($0.frame) }
+            let owned = snapshot.filter { $0.pid == pid && $0.isVisible && Self.valid($0.frame) }
             let candidates = owned.filter { window in
                 if let windowID { return window.id == windowID && bounds.contains(window.frame) }
                 return launched ? !oldIDs.contains(window.id) : bounds.contains(window.frame)

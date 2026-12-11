@@ -10,16 +10,17 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--output', required=True, type=Path)
 parser.add_argument('--sdk-output', required=True, type=Path)
 parser.add_argument('--protocol-output', type=Path)
+parser.add_argument('--activation-only', action='store_true')
 args = parser.parse_args()
 out = args.output.resolve()
 base = Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/display-scoped-activation-20261210')
-assert base in out.parents
+assert base in out.parents or (args.activation_only and Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/host247-activation-failure-20261211') in out.parents)
 out.mkdir(parents=True, exist_ok=True)
 sdk = args.sdk_output.resolve()
 assert base in sdk.parents
 protocol = args.protocol_output.resolve() if args.protocol_output else sdk
 assert base in protocol.parents
-flags = ['xcrun', 'swiftc', '-parse-as-library', '-module-cache-path', str(sdk / 'module-cache')]
+flags = ['xcrun', 'swiftc', '-parse-as-library', '-module-cache-path', str((out if args.activation_only else sdk) / 'module-cache')]
 link = ['-I', str(protocol), '-L', str(protocol), '-lStreamProtocol', '-Xlinker', '-rpath', '-Xlinker', str(protocol)]
 records = []
 env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', SILL_TEST_LOOPBACK='1')
@@ -41,6 +42,33 @@ fixture = (ROOT / 'Tests/checks/app-activation/NativeDisplayFixture.swift').read
 (out / 'native.swift').write_text(fixture)
 run('native-compile', flags + link + [str(helper), str(out / 'native.swift'), '-o', str(out / 'native')])
 run('native', [str(out / 'native')])
+if args.activation_only:
+    # Compile current production files against the real macOS SDK without running native APIs.
+    support = out / 'sdk-support.swift'
+    support.write_text("""import AppKit
+import ApplicationServices
+import ScreenCaptureKit
+@MainActor enum WindowCatalog {
+    static let ownPID: Int32 = 99
+    static func isShareableWindow(_ window: SCWindow) -> Bool { false }
+    static func shareableContent(excludingDesktopWindows: Bool, onScreenWindowsOnly: Bool, timeout: TimeInterval) async -> SCShareableContent? { nil }
+}
+@MainActor final class WindowSizer {
+    func element(for window: SCWindow, input: Bool) -> AXUIElement? { nil }
+    static func liveBounds(of id: UInt32) -> CGRect? { nil }
+    static func frame(of element: AXUIElement) -> CGRect? { nil }
+    static func setPosition(_ element: AXUIElement, _ point: CGPoint) -> AXError { .failure }
+    static func raise(_ element: AXUIElement) -> Bool { false }
+    static func makeKey(_ element: AXUIElement) {}
+    static func hasKeyboardFocus(_ element: AXUIElement, pid: Int32) -> Bool { false }
+}
+""")
+    production = [str(helper), str(ROOT / 'Sources/SillHost/NativeDisplayApplicationActivation.swift')]
+    run('source-parse', ['xcrun', 'swiftc', '-frontend', '-parse', *production])
+    run('native-sdk-typecheck', flags + ['-typecheck', '-I', str(protocol), *production, str(support)])
+    receipt = {'records': records, 'sourceSHA256': {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in [helper, ROOT / 'Sources/SillHost/NativeDisplayApplicationActivation.swift', ROOT / 'Tests/checks/app-activation/DisplayScopedChecks.swift', ROOT / 'Tests/checks/app-activation/NativeDisplayFixture.swift', Path(__file__)]}, 'actualNativeEffects': 0, 'deviceOrHostInstall': 0, 'physicalAcceptance': False}
+    (out / 'checks.json').write_text(json.dumps(receipt, indent=2) + '\n')
+    raise SystemExit(0)
 modules = next((sdk / 'sdk-contract').glob('*/debug/Modules'))
 binary_dir = modules.parent
 objects = sorted((binary_dir / 'StreamProtocol.build').glob('*.o')) + sorted((binary_dir / 'SillHostCore.build').glob('*.o')) + sorted((binary_dir / 'AudioSilence.build').rglob('*.o'))

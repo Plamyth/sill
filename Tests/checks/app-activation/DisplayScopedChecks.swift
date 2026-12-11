@@ -13,12 +13,13 @@ import StreamProtocol
         var focusOK = true, moveOK = true, raiseOK = true, activateOK = true, resolveOK = true
         var launchPID: Int32? = 51, onLaunch: (() -> Void)?, onRead: (() -> Void)?, onFrame: (() -> Void)?
         var onMove: (() -> Void)?, onRaise: (() -> Void)?, onKey: (() -> Void)?, onActivate: (() -> Void)?, onPause: (() -> Void)?
+        var axCount: Int? = nil
         var ignoreMove = false, replaceElement = false
         let target = CGRect(x: -1000, y: 0, width: 1000, height: 800)
         func operation() -> Operation {
             Operation(runningPIDs: { self.pids }, windows: {
                 self.reads += 1; self.onRead?(); return self.windows
-            }, launch: {
+            }, axWindowCount: { _ in self.axCount }, launch: {
                 self.effects.append("launch"); self.onLaunch?()
                 if let pid = self.launchPID { self.pids = [pid] }
                 return self.launchPID
@@ -106,6 +107,34 @@ import StreamProtocol
             if state == "move ignored" || state == "revoked move" || state == "replaced after move" {
                 check(!d.effects.contains("raise:3"), "no focus before verified placement")
             }
+        }
+        for state in ["closed", "helper only", "helper reused ID", "AX unknown", "AX existing", "exact request", "hidden", "minimized", "other Space", "other monitor", "multiple PID", "wrong PID", "old ID", "no new window", "cancelled", "late window"] {
+            let d = Desktop(); d.windows = [.init(id: 8, pid: 70, frame: .null, isVisible: false)]
+            d.axCount = 0; d.launchPID = 42
+            switch state {
+            case "helper only", "helper reused ID": d.windows.append(.init(id: 9, pid: 42, frame: .null, isVisible: false, isApplicationWindow: false))
+            case "AX unknown": d.axCount = nil
+            case "AX existing": d.axCount = 1
+            case "hidden", "minimized", "other Space": d.windows.append(.init(id: 1, pid: 42, frame: .null, isVisible: false))
+            case "other monitor": d.windows.append(.init(id: 1, pid: 42, frame: CGRect(x: 20, y: 20, width: 400, height: 300)))
+            case "multiple PID": d.pids = [42, 43]
+            case "wrong PID": d.launchPID = 43
+            default: break
+            }
+            d.onLaunch = {
+                if state == "cancelled" { d.allowed = false }
+                if state != "no new window" && state != "late window" {
+                    d.windows.append(.init(id: state == "old ID" ? 8 : (state == "helper reused ID" ? 9 : 3), pid: 42, frame: CGRect(x: 20, y: 30, width: 400, height: 300)))
+                }
+            }
+            if state == "late window" { d.onPause = { if d.pauses == 2 { d.windows.append(.init(id: 3, pid: 42, frame: CGRect(x: 20, y: 30, width: 400, height: 300))) } } }
+            let result = await d.perform(state == "exact request" ? 99 : nil)
+            let success = ["closed", "helper only", "late window"].contains(state)
+            check((result == .activated) == success, "closed-running " + state)
+            let mayOpen = ["closed", "helper only", "helper reused ID", "wrong PID", "old ID", "no new window", "cancelled", "late window"].contains(state)
+            check(d.effects.filter { $0 == "launch" }.count == (mayOpen ? 1 : 0), "closed-running one reopen or no effect " + state)
+            check(!d.effects.contains("move:8") && !d.effects.contains("move:9") && !d.effects.contains("move:1"), "full old identity inventory retained " + state)
+            if !success { check(!d.effects.contains(where: { $0.hasPrefix("move") || $0.hasPrefix("raise") }), "closed-running failure never moves/focuses " + state) }
         }
         do {
             let d = Desktop(); d.pids = []; d.windows = []
