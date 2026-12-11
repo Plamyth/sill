@@ -301,6 +301,10 @@ def preference_hashes(raw):
     return result
 
 
+def preferences_preserved(before, after):
+    return set(before) == set(after) and all(before[k] == after[k] for k in before if k != 'remoteDevicesSeen')
+
+
 def inode(path):
     value = path.stat()
     return value.st_dev, value.st_ino
@@ -361,7 +365,7 @@ class Native:
             time.sleep(0.2)
         raise Held('owned-process-stop-unconfirmed')
 
-    def intent(self, expected):
+    def intent(self, expected, baseline=None):
         need(expected.get('fixedpath') == str(INTENT_FILE) and
              INTENT_FILE.parent.resolve() == INTENT_FILE.parent, 'durable-intent-path-invalid')
         fd = os.open(INTENT_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
@@ -380,15 +384,49 @@ class Native:
                  'durable-intent-read-raced')
         finally:
             os.close(fd)
-        observed = hashlib.sha256(raw).hexdigest()
-        need(observed == expected['sha256'], 'durable-intent-changed')
-        state = parse(raw)
-        intent = state.get('intent') if isinstance(state, dict) else None
-        need(isinstance(intent, dict), 'durable-intent-format-invalid')
-        desired = {key: intent.get(key + 'Desired') for key in ('input', 'output', 'sentry', 'localMuted')}
-        need(all(type(v) is bool for v in desired.values()) and desired == expected['desired'],
-             'durable-intent-desired-mismatch')
-        return dict(sha256=observed, desired=desired)
+        observation = dict(sha256=hashlib.sha256(raw).hexdigest())
+        try:
+            if baseline is None:
+                need(observation['sha256'] == expected['sha256'], 'durable-intent-changed')
+            state = parse(raw)
+            intent = state.get('intent') if isinstance(state, dict) else None
+            need(isinstance(intent, dict), 'durable-intent-format-invalid')
+            identity_keys = ('pairedDeviceId', 'intentId', 'intentRevision', 'intentGeneration')
+            need(all(nonempty_text(intent.get(k)) for k in identity_keys), 'durable-intent-identity-invalid')
+            desired = {key: intent.get(key + 'Desired') for key in ('input', 'output', 'sentry', 'localMuted')}
+            observation.update(intentDigest=digest(intent), intentIdentityDigest=digest({k: intent[k] for k in identity_keys}),
+                               desired=desired)
+            if baseline is not None:
+                need(observation['intentDigest'] == baseline['intentDigest'], 'durable-user-intent-changed')
+            need(all(type(v) is bool for v in desired.values()) and desired == expected['desired'],
+                 'durable-intent-desired-mismatch')
+            devices = state.get('devices')
+            owner = intent['pairedDeviceId']
+            need(isinstance(devices, dict) and isinstance(devices.get(owner), dict), 'durable-devices-invalid')
+            peer = devices[owner]
+            revision = peer.get('bindingRevision')
+            transport = peer.get('transportId')
+            need(isinstance(revision, str) and re.fullmatch(r'0|[1-9][0-9]{0,19}', revision) and
+                 int(revision) <= 2**64 - 1 and (transport is None or isinstance(transport, str) and
+                 re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', transport)),
+                 'durable-transport-metadata-invalid')
+            protected = dict(state)
+            protected['devices'] = dict(devices)
+            protected['devices'][owner] = {k: v for k, v in peer.items() if k not in ('bindingRevision', 'transportId')}
+            observation.update(protectedStateDigest=digest(protected), stateRevision=state.get('revision'),
+                               bindingRevision=revision, transportIdDigest=digest(transport))
+            if baseline is not None:
+                need(observation['protectedStateDigest'] == baseline['protectedStateDigest'],
+                     'durable-forwarding-state-changed')
+                need(int(revision) >= int(baseline['bindingRevision']) and
+                     (int(revision) > int(baseline['bindingRevision']) and transport is not None or
+                      revision == baseline['bindingRevision'] and
+                      observation['transportIdDigest'] == baseline['transportIdDigest']),
+                     'durable-transport-metadata-regressed')
+            return observation
+        except (Held, ValueError, TypeError) as error:
+            reason = str(error) if isinstance(error, Held) else 'durable-intent-format-invalid'
+            raise Held(reason, observation) from None
 
     def preferences(self):
         raw, _ = self.command('/usr/bin/defaults', 'export', BUNDLE, '-')
@@ -579,11 +617,24 @@ def run_transaction(native, slot, refresh, new, old, journal, stage, backup):
     preservation = read_ref(slot['preservationReceipt']) if 'preservationReceipt' in slot else {}
     durable = preservation.get('durableIntent') if preservation.get('mediaDisposition') == MEDIA_SHUTDOWN else None
 
+    intent_baseline = None
+
     def check_intent(phase):
+        nonlocal intent_baseline
         if durable is not None:
-            observed = native.intent(durable)
+            strict = phase in ('before-staging', 'before-host-stop')
+            try:
+                observed = native.intent(durable, baseline=None if strict else intent_baseline)
+            except Held as error:
+                journal.event('durable-intent-comparison-failed', intentPhase=phase,
+                              intentObservation=error.details, intentFailure=str(error))
+                raise
+            intent_baseline = observed
             journal.event('durable-intent-verified', intentPhase=phase, intentSHA256=observed['sha256'],
-                          durableDesired=observed['desired'])
+                          intentDigest=observed['intentDigest'], intentIdentityDigest=observed['intentIdentityDigest'],
+                          forwardingStateRevision=observed['stateRevision'], bindingRevision=observed['bindingRevision'],
+                          transportIdDigest=observed['transportIdDigest'], durableDesired=observed['desired'],
+                          intentRawSHAChanged=observed['sha256'] != durable['sha256'])
 
     if durable is not None:
         journal.event('authorized-owned-host-shutdown-plan', mediaLeaseKnown=False,
@@ -595,7 +646,17 @@ def run_transaction(native, slot, refresh, new, old, journal, stage, backup):
                       cleanupCompletionVerified=False, microphoneRestoreVerified=False,
                       actualReconnectVerified=False, audibleIOVerified=False)
     before = native.preferences()
+    journal.event('preferences-baseline-observed', preferencesBefore=before)
     need(set(before) == set(PREFERENCE_KEYS), 'preference-observation-incomplete')
+
+    def check_preferences(phase, reason):
+        observed = native.preferences()
+        preserved = preferences_preserved(before, observed)
+        journal.event('preferences-observed', preferencesPhase=phase, preferenceHashes=observed,
+                      remoteDevicesSeenChanged=observed.get('remoteDevicesSeen') != before['remoteDevicesSeen'],
+                      nonCachePreferencesPreserved=preserved)
+        need(preserved, reason)
+        return observed
     need(not stage.exists() and not backup.exists(), 'own-staging-already-exists')
     native.verify_app(APP, old, '246', OLD_CDHASH)
     native.verify_app(ROLLBACK, old, '246', OLD_CDHASH)
@@ -614,8 +675,8 @@ def run_transaction(native, slot, refresh, new, old, journal, stage, backup):
     refresh()
     native.verify_app(APP, old, '246', OLD_CDHASH)
     native.verify_app(stage, new, '247', CANDIDATE_PINS['mainCDHash'])
-    need(native.preferences() == before and native.children(old_host) == old_children,
-         'preservation-or-children-changed')
+    check_preferences('before-host-stop', 'preferences-changed')
+    need(native.children(old_host) == old_children, 'preservation-or-children-changed')
     refresh()
     same_process(native.observe(old_host['pid']), old_host)
     attempted = False
@@ -651,8 +712,7 @@ def run_transaction(native, slot, refresh, new, old, journal, stage, backup):
         same_process(ready_host, new_host)
         check_intent('new-ready')
         native.verify_app(APP, new, '247', CANDIDATE_PINS['mainCDHash'])
-        after = native.preferences()
-        need(after == before, 'preferences-changed')
+        after = check_preferences('new-ready', 'preferences-changed')
         refresh()
         check_intent('before-startup-result')
         journal.event('development-startup-verified', launched=True, processIdentity=new_host,
@@ -695,7 +755,7 @@ def run_transaction(native, slot, refresh, new, old, journal, stage, backup):
                 restored, relay = native.ready(old, '246')
                 native.verify_app(APP, old, '246', OLD_CDHASH)
                 check_intent('rollback-ready')
-                need(native.preferences() == before, 'rollback-preferences-reconciliation-required')
+                check_preferences('rollback-ready', 'rollback-preferences-reconciliation-required')
                 journal.event('original246-runtime-restored', installed=False, launched=False,
                               runtimeRollbackVerified=True, rollbackIdentity=restored,
                               rollbackRelayIdentities=relay)

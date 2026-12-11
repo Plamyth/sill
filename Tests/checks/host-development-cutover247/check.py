@@ -778,8 +778,14 @@ class TransactionTests(unittest.TestCase):
 
     def enable_media(self):
         intent = self.root / 'intent.json'
-        state = dict(schemaVersion=1, intent=dict(inputDesired=False, outputDesired=False,
-                                               sentryDesired=False, localMutedDesired=True))
+        owner = 'a' * 64
+        state = dict(schemaVersion=1, revision='7', intent=dict(pairedDeviceId=owner,
+                     intentId='11111111-1111-4111-8111-111111111111', intentRevision='2',
+                     intentGeneration='22222222-2222-4222-8222-222222222222', inputDesired=False,
+                     outputDesired=False, sentryDesired=False, localMutedDesired=True),
+                     devices={owner:dict(pairingGeneration='33333333-3333-4333-8333-333333333333',
+                     intentRevision='2', requestHash='b' * 64, bindingRevision='10',
+                     transportId='44444444-4444-4444-8444-444444444444')})
         intent.write_text(json.dumps(state))
         intent.chmod(0o600)
         self.patches.append(patch.object(m, 'INTENT_FILE', intent))
@@ -793,6 +799,175 @@ class TransactionTests(unittest.TestCase):
         self.slot['preservationReceipt'] = dict(path=str(path), sha256=m.sha(path))
         self.native.intent = m.Native().intent
         return intent, durable
+
+    def resume_metadata(self, intent, revision='11'):
+        state = json.loads(intent.read_text())
+        peer = state['devices'][state['intent']['pairedDeviceId']]
+        peer.update(bindingRevision=revision, transportId='55555555-5555-4555-8555-555555555555')
+        intent.write_text(json.dumps(state, sort_keys=True))
+
+    def test_resume_recent_connection_cache_is_metadata_at_every_phase(self):
+        self.enable_media()
+        original = self.native.preferences
+        count = 0
+        def cache_changed():
+            nonlocal count
+            count += 1
+            self.native.prefs['remoteDevicesSeen'] = 'mock-cache-' + str(count)
+            return original()
+        with patch.object(self.native, 'preferences', cache_changed):
+            self.run_tx()
+        self.assertTrue(self.journal.state['startupReadiness'])
+        self.assertTrue(self.journal.state['remoteDevicesSeenChanged'])
+        self.assertTrue(self.journal.state['nonCachePreferencesPreserved'])
+        rows = [json.loads(line) for line in self.journal.path.read_text().splitlines()]
+        snapshots = [r['preferenceHashes'] for r in rows if r['event'] == 'preferences-observed']
+        self.assertTrue(snapshots)
+        self.assertTrue(all(set(v) == set(m.PREFERENCE_KEYS) for v in snapshots))
+        self.assertNotEqual(self.native.prefs['remoteDevicesSeen'], self.journal.state['preferencesBefore']['remoteDevicesSeen'])
+
+    def test_resume_transport_forward_progress_keeps_canonical_intent(self):
+        intent, durable = self.enable_media()
+        original = self.native.ready
+        def resume(rows, build):
+            result = original(rows, build)
+            if build == '247':
+                self.resume_metadata(intent)
+            return result
+        with patch.object(self.native, 'ready', resume):
+            self.run_tx()
+        self.assertNotEqual(m.sha(intent), durable['sha256'])
+        self.assertTrue(self.journal.state['intentRawSHAChanged'])
+        self.assertTrue(self.journal.state['startupReadiness'])
+        rows = [json.loads(line) for line in self.journal.path.read_text().splitlines()]
+        observations = [r for r in rows if r['event'] == 'durable-intent-verified']
+        self.assertEqual(len({r['intentDigest'] for r in observations}), 1)
+        self.assertEqual(observations[-1]['bindingRevision'], '11')
+        self.assertEqual(observations[-1]['forwardingStateRevision'], '7')
+
+    def test_resume_metadata_during_failed_candidate_allows_verified_rollback(self):
+        intent, durable = self.enable_media()
+        original = self.native.ready
+        def resume(rows, build):
+            if build == '247':
+                self.resume_metadata(intent)
+                raise m.Held('mock-readiness-failed')
+            self.resume_metadata(intent, '12')
+            self.native.prefs['remoteDevicesSeen'] = 'mock-reconnected-cache'
+            return original(rows, build)
+        with patch.object(self.native, 'ready', resume), self.assertRaisesRegex(m.Held, '^cutover-failed$'):
+            self.run_tx()
+        self.assertTrue(self.journal.state['runtimeRollbackVerified'])
+        self.assertTrue(self.journal.state['remoteDevicesSeenChanged'])
+        self.assertNotEqual(m.sha(intent), durable['sha256'])
+        self.assertEqual(self.journal.state['intentPhase'], 'rollback-ready')
+
+    def test_resume_user_intent_identity_revision_generation_and_desired_changes_are_rejected(self):
+        intent, durable = self.enable_media()
+        original = json.loads(intent.read_text())
+        baseline = self.native.intent(durable)
+        changes = [('pairedDeviceId', 'c' * 64), ('intentId', '66666666-6666-4666-8666-666666666666'),
+                   ('intentRevision', '3'), ('intentGeneration', '77777777-7777-4777-8777-777777777777'),
+                   ('inputDesired', True), ('outputDesired', True), ('sentryDesired', True), ('localMutedDesired', False)]
+        for key, value in changes:
+            state = copy.deepcopy(original)
+            state['intent'][key] = value
+            intent.write_text(json.dumps(state))
+            with self.subTest(field=key), self.assertRaisesRegex(m.Held, 'durable-user-intent-changed') as failure:
+                self.native.intent(durable, baseline=baseline)
+            self.assertEqual(failure.exception.details['sha256'], m.sha(intent))
+            self.assertNotEqual(failure.exception.details['intentDigest'], baseline['intentDigest'])
+
+    def test_resume_user_intent_change_after_ready_is_reconciled_without_overwrite(self):
+        intent, durable = self.enable_media()
+        original = self.native.ready
+        def change(rows, build):
+            result = original(rows, build)
+            if build == '247':
+                state = json.loads(intent.read_text())
+                state['intent']['intentRevision'] = '3'
+                intent.write_text(json.dumps(state))
+            return result
+        with patch.object(self.native, 'ready', change), self.assertRaisesRegex(m.Held, 'reconciliation-required'):
+            self.run_tx()
+        self.assertEqual(json.loads(intent.read_text())['intent']['intentRevision'], '3')
+        self.assertFalse(self.journal.state['runtimeRollbackVerified'])
+        self.assertEqual(self.journal.state['rollbackFailureType'], 'durable-user-intent-changed')
+        self.assertIsNotNone(self.journal.state['intentObservation']['sha256'])
+
+    def test_resume_unknown_state_or_pairing_changes_remain_strict(self):
+        intent, durable = self.enable_media()
+        original = json.loads(intent.read_text())
+        baseline = self.native.intent(durable)
+        for change in ('state-revision', 'pairing-generation', 'request-hash', 'new-device', 'provider-actions'):
+            state = copy.deepcopy(original)
+            peer = state['devices'][state['intent']['pairedDeviceId']]
+            if change == 'state-revision':
+                state['revision'] = '8'
+            elif change == 'pairing-generation':
+                peer['pairingGeneration'] = '88888888-8888-4888-8888-888888888888'
+            elif change == 'request-hash':
+                peer['requestHash'] = 'c' * 64
+            elif change == 'new-device':
+                state['devices']['d' * 64] = copy.deepcopy(peer)
+            else:
+                state['providerActions'] = []
+            intent.write_text(json.dumps(state))
+            with self.subTest(change=change), self.assertRaisesRegex(m.Held, 'durable-forwarding-state-changed'):
+                self.native.intent(durable, baseline=baseline)
+
+    def test_resume_transport_regression_or_invalid_metadata_is_rejected(self):
+        intent, durable = self.enable_media()
+        original = json.loads(intent.read_text())
+        baseline = self.native.intent(durable)
+        for revision, transport in [('9','55555555-5555-4555-8555-555555555555'),
+                                    ('10','55555555-5555-4555-8555-555555555555'),
+                                    ('11',None), ('11','invalid'), ('-1',None)]:
+            state = copy.deepcopy(original)
+            state['devices'][state['intent']['pairedDeviceId']].update(bindingRevision=revision, transportId=transport)
+            intent.write_text(json.dumps(state))
+            with self.subTest(revision=revision, transport=transport), self.assertRaises(m.Held):
+                self.native.intent(durable, baseline=baseline)
+
+    def test_resume_reordered_json_keeps_semantics_and_records_new_raw_sha(self):
+        intent, durable = self.enable_media()
+        baseline = self.native.intent(durable)
+        state = json.loads(intent.read_text())
+        intent.write_text(json.dumps(state, sort_keys=True, indent=2))
+        observed = self.native.intent(durable, baseline=baseline)
+        self.assertNotEqual(observed['sha256'], baseline['sha256'])
+        self.assertEqual(observed['intentDigest'], baseline['intentDigest'])
+        self.assertEqual(observed['protectedStateDigest'], baseline['protectedStateDigest'])
+
+    def test_resume_final_observation_cannot_regress_from_latest_transport(self):
+        intent, durable = self.enable_media()
+        original_ready, original_refresh = self.native.ready, self.refresh
+        def resumed(rows, build):
+            result = original_ready(rows, build)
+            if build == '247':
+                self.resume_metadata(intent, '11')
+            return result
+        def regressed():
+            original_refresh()
+            if self.native.host and self.native.host['pid'] == 200:
+                self.resume_metadata(intent, '10')
+        with patch.object(self.native, 'ready', resumed), patch.object(self, 'refresh', regressed):
+            with self.assertRaisesRegex(m.Held, 'reconciliation-required'):
+                self.run_tx()
+        self.assertFalse(self.journal.state['runtimeRollbackVerified'])
+        self.assertEqual(self.journal.state['rollbackFailureType'], 'durable-transport-metadata-regressed')
+
+    def test_resume_raw_metadata_change_before_host_effect_still_stops(self):
+        intent, durable = self.enable_media()
+        original = self.refresh
+        def resume_before_stop():
+            original()
+            if self.refresh_calls == 3:
+                self.resume_metadata(intent)
+        with patch.object(self, 'refresh', resume_before_stop), self.assertRaisesRegex(m.Held, '^cutover-failed$'):
+            self.run_tx()
+        self.assertEqual(self.native.stops, [])
+        self.assertEqual(self.native.launches, [])
 
     def test_media_normal_shutdown_keeps_unknown_and_only_observed_results(self):
         intent, durable = self.enable_media()
@@ -843,7 +1018,7 @@ class TransactionTests(unittest.TestCase):
         self.assertEqual(m.inventory(self.app), self.old)
         self.assertEqual(intent.read_text(), '{}')
         self.assertFalse(self.journal.state['runtimeRollbackVerified'])
-        self.assertEqual(self.journal.state['rollbackFailureType'], 'durable-intent-changed')
+        self.assertEqual(self.journal.state['rollbackFailureType'], 'durable-intent-format-invalid')
 
     def test_media_change_after_new_ready_forces_rollback_reconciliation(self):
         intent, durable = self.enable_media()
@@ -902,7 +1077,8 @@ class TransactionTests(unittest.TestCase):
 
     def test_media_desired_true_is_an_observation_and_not_lease_knowledge(self):
         intent, durable = self.enable_media()
-        state = dict(intent=dict(inputDesired=True, outputDesired=True, sentryDesired=True, localMutedDesired=True))
+        state = json.loads(intent.read_text())
+        state['intent'].update(inputDesired=True, outputDesired=True, sentryDesired=True, localMutedDesired=True)
         intent.write_text(json.dumps(state))
         durable['sha256'] = m.sha(intent)
         durable['desired'] = dict(input=True, output=True, sentry=True, localMuted=True)
@@ -1064,8 +1240,9 @@ if __name__ == '__main__':
                 print(str(error), flush=True)
                 raise SystemExit(2)
         raise SystemExit(0)
-    if len(sys.argv) not in (2, 3) or len(sys.argv) == 3 and sys.argv[2] not in ('--findings', '--storage', '--media'):
-        raise SystemExit('usage: check.py STORAGE_ROUTED_OUTPUT_DIRECTORY [--findings|--storage|--media]')
+    if len(sys.argv) not in (2, 3) or len(sys.argv) == 3 and sys.argv[2] not in ('--findings', '--storage', '--media', '--resume'):
+        raise SystemExit('usage: check.py STORAGE_ROUTED_OUTPUT_DIRECTORY [--findings|--storage|--media|--resume]')
+    resume = len(sys.argv) == 3 and sys.argv[2] == '--resume'
     media = len(sys.argv) == 3 and sys.argv[2] == '--media'
     storage = len(sys.argv) == 3 and sys.argv[2] == '--storage'
     findings = len(sys.argv) == 3 and sys.argv[2] == '--findings'
@@ -1075,6 +1252,16 @@ if __name__ == '__main__':
         raise SystemExit('storage-route output directory required')
     with patch.object(m.subprocess, 'run', side_effect=AssertionError('real native subprocess forbidden')), \
          patch.object(os, 'kill', side_effect=AssertionError('real signal forbidden')):
+        if resume:
+            suite = unittest.TestSuite(TransactionTests(n) for n in dir(TransactionTests)
+                    if n.startswith(('test_resume_', 'test_media_')))
+            for name in ('test_success_preserves_original_candidate_and_backed_up246',
+                         'test_readiness_failure_restores_exact246_and_records_failure',
+                         'test_rollback_failure_remains_reconciliation_required',
+                         'test_settings_mismatch_never_overwrites_settings'):
+                suite.addTest(TransactionTests(name))
+            result = unittest.TextTestRunner(verbosity=2).run(suite)
+            raise SystemExit(0 if result.wasSuccessful() else 1)
         if media:
             suite = unittest.TestSuite()
             for case in (SlotTests, TransactionTests):

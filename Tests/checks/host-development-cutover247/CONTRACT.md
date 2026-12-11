@@ -60,10 +60,22 @@ mediaDisposition이 없거나 `known-legacy`이면 기존 관측 flag 전부 tru
 - `durableIntent={fixedpath,sha256,desired:{input,output,sentry,localMuted}}`. fixedpath는 `/Users/ambrion/Library/Application Support/CodexControlRoom/audio-forwarding/intent.json` 한 곳이며 네 desired 값은 엄격한 bool 관측값이다. SHA는 Root가 실제 파일을 읽어 확정한다. 읽은 결과에서 inactive를 도출하지 않는다.
 - `baselineCaptured={core:{path,sha256},root:{path,sha256}}`는 기존 실제 관측 영수증의 바이트 pin이다. 각 JSON은 `slotID,startsAt,expiresAt,observedAtKST,ownerThread,stateDigest,baselineCaptured:true,baselineKind`를 가진다. core의 owner는 기존 CoreOwnerThread이고 kind는 `draft-voice-focus`: 실제 운영 초안·음성·포커스 읽기 및 보호할 상태의 캡처 완료를 뜻한다. root의 owner는 기존 ownerThread이고 kind는 `settings-and-intent`: 실제 설정·intent 관측이다. root.stateDigest는 preservation.stateDigest, root.intentSHA256은 durableIntent.sha256과 일치한다. 공통 fresh 규칙을 적용한다. 캡처 완료는 미래 보존 성공이 아니며 Root가 실제 원담당의 관측 근거를 사전 대조한다. 새 승인·nonce·인증 계층을 발행하지 않는다. 초안·키·credential·개인정보 원문을 이 proof나 결과에 복제하지 않는다.
 
-Native.intent는 위 고정 파일만 O_RDONLY/O_NOFOLLOW로 열고 private regular/UID/크기 및 읽기 전후 FD·named inode 정체성을 확인한다. frozen 후보의 audio-forwarding-journal/authority 원형에 따라 JSON의 `intent.inputDesired/outputDesired/sentryDesired/localMutedDesired`를 네 관측값에 대응시킨다. 다른 파일·credential-key·키체인은 읽지 않는다. 원문 대신 SHA와 네 bool만 기록한다. worker는 상수를 임시 fixture 경로로 바꾼 검사만 수행한다.
+Native.intent는 위 고정 파일만 O_RDONLY/O_NOFOLLOW로 열고 private regular/UID/크기 및 읽기 전후 FD·named inode 정체성을 확인한다. frozen 후보의 audio-forwarding-journal/authority 원형에 따라 JSON의 `intent.inputDesired/outputDesired/sentryDesired/localMutedDesired`를 네 관측값에 대응시킨다. 다른 파일·credential-key·키체인은 읽지 않는다. 원문 대신 raw SHA·canonical digest·revision/transport digest와 네 bool만 기록한다. worker는 상수를 임시 fixture 경로로 바꾼 검사만 수행한다.
 
-intent를 staging 전·Host SIGTERM 직전·정확 oldHost+soleRelay 부재 후·새 ready 후·최종 성공 기록 직전·원복 ready 후 대조한다. 변경/읽기 불명확은 덮거나 성공으로 처리하지 않는다. Host 종료 전이면 Host 효과 없이 정지하고, 효과 후면 기존 정확246 원복을 시도한다. 원복 후에도 intent/설정 대조가 실패하면 runtimeRollbackVerified를 true로 기록하지 않고 reconciliation-required로 남긴다.
+intent를 staging 전·Host SIGTERM 직전·정확 oldHost+soleRelay 부재 후·새 ready 후·최종 성공 기록 직전·원복 ready 후 대조한다. 첫 효과 전 raw SHA 불일치와 사후 사용자 intent/보호 상태 변경 또는 읽기 불명확은 덮거나 성공으로 처리하지 않는다. 정상 resume 메타데이터 변화의 사후 경계는 아래 절을 적용한다. Host 종료 전이면 Host 효과 없이 정지하고, 효과 후면 기존 정확246 원복을 시도한다. 원복 후에도 intent/설정 대조가 실패하면 runtimeRollbackVerified를 true로 기록하지 않고 reconciliation-required로 남긴다.
 
 정상 종료 요청은 실제 exact_stop의 SIGTERM dispatch 반환으로, 구세대 종료는 기존 exact PID/relay 부재 대조로만 기록한다. cleanupCompletionVerified/microphoneRestoreVerified/actualReconnectVerified/audibleIOVerified와 네 보존 결과는 false(미검증)로 유지한다. watchdog 종료 가능성과 개별 microphone restore 결과 부재를 프로세스 종료만으로 성공 처리하지 않는다. readiness와 intent 보존은 실제 재접속·가청 입출력 수용을 뜻하지 않는다.
 
 `--media`는 새 분기의 정상·부정·late intent 변경·원복 불명확과 영향받은 legacy 네 경로만 검사한다. 실제 intent/APP lock/Core/Host/API/OS signal/오디오/권한/서명 정책은 worker가 조회·변경하지 않는다. 실제 실행과 독립 검수는 Root 계보로 반환한다.
+
+## 정상 재접속에서 바뀌는 관측 메타데이터
+
+`HostSettings.rememberRemoteDevice`의 remoteDevicesSeen은 UI 최근 시각·route 캐시이며 페어링 신뢰의 권위가 아니다. 모든 시점에 원래9개 설정/저널 해시는 관측 로그로 보존한다. 첫 효과 전·새 ready·원복 ready의 불변 판정에서는 이 캐시 하나만 제외하고 나머지8개를 엄격히 비교한다. cache 변화는 remoteDevicesSeenChanged로 기록하며 원본 복원·새 페어링 판정·롤백 사유로 쓰지 않는다. 다른8개 차이를 무시하지 않는다.
+
+고정 intent 파일은 최초 baseline와 첫 Host 효과 직전까지 raw SHA와 desired를 엄격히 확인한다. 이후에는 raw SHA를 계속 기록하고, JSON state.intent 전체의 canonical digest와 owner/intentId/intentRevision/intentGeneration의 별도 digest를 비교한다. 이 digest는 키 순서·공백만 정규화하며 실제 필드·값을 지우거나 보정하지 않는다. SHA 변화만으로 사용자 의도 변경이라 판정하지 않는다.
+
+동일한 intent owner의 devices 항목에서 정상 resume이 갱신하는 bindingRevision/transportId만 사후 변화로 허용한다. bindingRevision은 직전 관측 이상이며, 같으면 transportId도 같아야 한다. 전진 시 transportId는 UUID여야 한다. 다른 devices 항목·pairingGeneration/intentRevision/requestHash·providerActions·알 수 없는 필드는 protectedStateDigest에 남겨 엄격히 비교한다. canonical intent 비교는 사용자 의도·소유자·revision/generation·desired 변경을 거부한다. 관측 identity/transport UUID 원문이나 credential은 결과에 복제하지 않는다.
+
+확인한 frozen 후보의 authority persist(next,false)는 outer state.revision을 증가시키지 않고 유지한다(264–266행). outer revision은 intent revision과 별개로 로그에 기록하되, 이 원형에서 입증되지 않은 outer revision 변경까지 새로 허용하지 않는다. 정상 resume fixture도 outer revision을 유지하고 bindingRevision/transportId만 전진시킨다. 이후 다른 변경을 허용하려면 그 변경의 실제 원형 근거가 필요하다.
+
+사용자 intent·소유자 또는 보호한 다른 상태가 바뀌면 관측 raw SHA/digest를 실패 증거로 남긴다. 파일을 덮지 않고 기존 원복을 시도하며, 원복 뒤에도 의미가 다르거나 transport가 역행하면 reconciliation으로 남긴다. 실제 재접속·음성 수용을 이 의미 대조만으로 true로 만들지 않는다. `--resume`는 이 범위와 영향받은 media/legacy 경로만 검사한다. 기존30/21/storage6/media20 근거는 덮지 않는다.
