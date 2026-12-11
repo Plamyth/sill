@@ -148,6 +148,11 @@ struct FixtureSentry {
         check(list(coordinator.listMessage()).activationWindowIDs == [7, 9], "primary candidates include unchanged four-point edge")
         check(list(coordinator.peerCatalog(to: connection, lane: peerA)).activationWindowIDs == [7, 9], "peer A own scope")
         check(list(coordinator.peerCatalog(to: connection, lane: peerB)).activationWindowIDs == [8], "peer B replaces primary candidates after decorate")
+        let selectedDisplay = peerA.state.display
+        peerA.state.display = .init(displayID: 1, inventoryID: UUID())
+        check(list(coordinator.peerCatalog(to: connection, lane: peerA)).activationWindowIDs == nil, "stale peer selection inventory cannot advertise current snapshot candidates")
+        peerA.state.display = selectedDisplay
+        check(list(coordinator.peerCatalog(to: connection, lane: peerA)).activationWindowIDs == [7, 9], "matching peer selection inventory restores candidates")
         check(list(coordinator.microphoneCatalog(to: connection)).activationWindowIDs == [7, 9], "microphone early return preserves candidates")
         let epochA = peerA.state.epoch, epochB = peerB.state.epoch
         Graphics.windows[7] = CGRect(x: 1700, y: 104, width: 573, height: 707)

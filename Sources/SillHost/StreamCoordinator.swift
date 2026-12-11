@@ -3962,6 +3962,7 @@ extension StreamCoordinator {
         guard var list = Wire.decode(WindowList.self, from: message.payload) else { return message }
         lane.decorate(&list)
         decorateActivationWindows(&list)
+        if lane.state.display?.inventoryID != list.displayInventoryID { list.activationWindowIDs = nil }
         message.payload = Wire.encode(list)
         return message
     }
