@@ -68,20 +68,22 @@ struct ActivationDisplay { var frame = CGRect(x: 0, y: 0, width: 640, height: 48
 func CGDisplayBounds(_ id: UInt32) -> CGRect { CGRect(x: 0, y: 0, width: 640, height: 480) }
 @MainActor final class NativeDisplayApplicationActivation {
     static var calls = 0
+    static var result: ApplicationActivationResult.Status = .activated
     init(bundleID: String, sizer: WindowSizer, displayMembership: ((CGRect, CGRect) -> Bool)? = nil) {}
     func perform(_ request: ActivateApplication, bounds: CGRect, current: @escaping @MainActor () -> Bool) async -> ApplicationActivationResult.Status {
         guard current() else { return .refused }
         Self.calls += 1
-        return .activated
+        return Self.result
     }
 }
 final class WindowCatalog {
     var displayInventory = ActivationInventory()
     var nativeDisplay: ActivationDisplay? = ActivationDisplay()
+    var physicalFrames: [UInt32: CGRect]? = [1: CGRect(x: 0, y: 0, width: 640, height: 480)]
     func display(id: UInt32) -> ActivationDisplay? { nativeDisplay }
     func activationDisplayFrames(inventoryID: UUID?) -> [UInt32: CGRect]? {
         guard inventoryID == displayInventory.revision, let nativeDisplay else { return nil }
-        return [1: nativeDisplay.frame]
+        return physicalFrames
     }
     static let ownPID: pid_t = 99
     var windows: [UInt32: Window] = [12: Window()]
@@ -162,8 +164,25 @@ final class Server {
             return (host, connection, lane, ActivateApplication(requestID: UUID(), bundleID: "com.example.app", generation: lane.generation, videoEpoch: lane.epoch?.id), app)
         }
         func settle(_ app: NSRunningApplication?) async {
-            NSWorkspace.shared.callbacks.removeFirst()(app, nil)
+            if !NSWorkspace.shared.callbacks.isEmpty { NSWorkspace.shared.callbacks.removeFirst()(app, nil) }
             for _ in 0..<20 { await Task.yield() }
+        }
+        if CommandLine.arguments.contains("--global-window-focus") {
+            var checks = 0, failures = 0
+            func check(_ value: Bool, _ label: String) { checks += 1; if !value { failures += 1; print("FAIL " + label) } }
+            for status in [ApplicationActivationResult.Status.activated, .failed, .refused] {
+                let (host, connection, lane, original, app) = setup()
+                var request = original; request.windowID = 12
+                let epoch = lane.epoch, source = lane.source
+                NativeDisplayApplicationActivation.calls = 0; NativeDisplayApplicationActivation.result = status
+                host.send(request, connection: connection); await settle(app)
+                check(NativeDisplayApplicationActivation.calls == 1 && host.server.sent.last?.status == status, "exact global result comes from verified Native focus " + status.rawValue)
+                check(NSWorkspace.shared.opens == 0 && lane.epoch == epoch && lane.source == source && lane.displayID == 1, "exact global focus preserves capture and never reopens application")
+            }
+            NativeDisplayApplicationActivation.result = .activated
+            print("\(checks - failures) passed, \(failures) failed; exact global routing; inert adapters")
+            if failures > 0 { exit(1) }
+            return
         }
         for legacy in [false, true] {
             for idle in [false, true] {
