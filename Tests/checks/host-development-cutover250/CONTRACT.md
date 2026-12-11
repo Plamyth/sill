@@ -13,7 +13,9 @@ Pstack Feature/architect의 관련 절차와 Ponytail 기존 구조 재사용을
 
 ## 현재 기본 동작과 미확정 입력
 
-`PRODUCT_REPO`, `PRODUCT_COMMIT`, `PRODUCT_TREE`, `EVIDENCE`, `CANDIDATE`, `CANDIDATE_INVENTORY`, `OLD_CORE_VERIFIER`, `CANDIDATE_PINS.mainSHA256/mainCDHash`, 아래 네 `EVIDENCE_PINS`는 None이다.
+EVIDENCE는 `/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/host250-global-window-focus-20261211/final250`, CANDIDATE는 그 아래 candidate250.app으로 Root가 확정했다. 경로 확정은 해당 파일의 생성·서명·검수 완료를 의미하지 않는다.
+
+`PRODUCT_REPO`, `PRODUCT_COMMIT`, `PRODUCT_TREE`, `CANDIDATE_INVENTORY`, `OLD_CORE_VERIFIER`, `CANDIDATE_PINS.mainSHA256/mainCDHash`, 아래 네 `EVIDENCE_PINS`는 None이다. 총13개 구성 입력 중 경로2개만 확정됐고 미확정은11개다. Root가 전달한 개발 후보 e82279c1/tree7c35d9f2는 독립 검수·공식 통합·서명 전이므로 이 지원 상수에 채우지 않는다. OLD_CORE_VERIFIER도 Core 원담당의 실제 loaded 지원 자료를 받아 최종 확정한다.
 
 - candidate250.json
 - candidate250-inventory.json
@@ -64,4 +66,4 @@ productSource와 supportSource의 HEAD/tree/clean/live sourceguard를 각각 요
 
 `python3 -B Tests/checks/host-development-cutover250/check.py STORAGE_ROUTED_OUTPUT`만 임시fixture 검사로 사용한다. output은 storage-route development-output CCR-Vision의 검증된 base 아래 host250-development-cutover-20261211이다. runner는 native subprocess.run/Popen, Native.command, os.kill을 차단한다. 임시flock도 같은Python내 별도fd만 사용하며 자식프로세스를 만들지 않는다. 실제운영 APP lock/intent/설정/프로세스/서명/GUI/Keychain/오디오/공유원장 쓰기는0이다. 새검사 통과는 전체독립검수 또는 실제환경 수용이 아니다.
 
-Root에 exact diff/3파일 SHA/미확정13입력/fixture실패와수정후로그를 반환한다. push/공식통합/실행은0으로 두며 최종exactpin입력뒤 Root가 검수·소스·서명상태를 확정한다.
+Root에 exact diff/3파일 SHA/미확정11입력/fixture실패와수정후로그를 반환한다. push/공식통합/실행은0으로 두며 최종exactpin입력뒤 Root가 검수·소스·서명상태를 확정한다.
