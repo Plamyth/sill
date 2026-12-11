@@ -281,6 +281,17 @@ class SlotTests(unittest.TestCase):
         with self.assertRaisesRegex(m.Held, 'host247-verifier-not-loaded'):
             self.read_loaded(live)
 
+    def test_loaded_diagnostic_old246_precheck_needs_no_invented247_proof(self):
+        self.slot['CoreMainSHA256'] = self.slot['CoreVerifierSHA256'] = m.OLD_CORE_VERIFIER
+        self.proof['verifierSHA256'] = m.OLD_CORE_VERIFIER
+        live = self.loaded_live()
+        self.proof.pop('rollbackVerifierPins')
+        verifier = live['provider']['verifier']
+        verifier.pop('acceptedHostCodeDirectoryHashes')
+        verifier['hostCodeDirectoryHash'] = m.OLD_CDHASH
+        with self.assertRaisesRegex(m.Held, 'host247-verifier-not-loaded'):
+            self.read_loaded(live)
+
     def test_loaded_diagnostic_missing_provider_or_verifier_is_held(self):
         for provider, reason in ((None, 'loaded-provider-changed'),
                                 (dict(runtimeSourceFingerprint=self.proof['runtimeSourceFingerprint']),

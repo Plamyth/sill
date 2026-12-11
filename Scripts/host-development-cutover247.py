@@ -370,15 +370,16 @@ class Native:
         need(isinstance(verifier, dict), 'loaded-verifier-diagnostic-missing')
         need(verifier.get('moduleSHA256') == proof['verifierSHA256'] == slot['CoreVerifierSHA256'],
              'loaded-verifier-module-mismatch')
+        accepted = verifier.get('acceptedHostCodeDirectoryHashes')
+        required = {CANDIDATE_PINS['mainCDHash'], OLD_CDHASH}
+        need(isinstance(accepted, list) and all(hash_text(pin, 40) for pin in accepted) and
+             required.issubset(accepted), 'host247-verifier-not-loaded')
         need(verifier.get('helperSHA256') == proof['activeVerifierPins']['helperSHA256'] ==
              proof['rollbackVerifierPins']['helperSHA256'] == CANDIDATE_PINS['helperSHA256'] and
              verifier.get('helperCodeDirectoryHash') == proof['activeVerifierPins']['helperCDHash'] ==
              proof['rollbackVerifierPins']['helperCDHash'] == CANDIDATE_PINS['helperCDHash'],
              'loaded-verifier-helper-mismatch')
-        accepted = verifier.get('acceptedHostCodeDirectoryHashes')
-        required = {CANDIDATE_PINS['mainCDHash'], OLD_CDHASH}
-        need(isinstance(accepted, list) and all(hash_text(pin, 40) for pin in accepted) and
-             required.issubset(accepted) and proof['activeVerifierPins']['mainCDHash'] in accepted and
+        need(proof['activeVerifierPins']['mainCDHash'] in accepted and
              proof['rollbackVerifierPins']['mainCDHash'] in accepted, 'host247-verifier-not-loaded')
         rows = {r['pid']: r for r in self.processes()}
         cursor = proof['rendererProcess']['pid']
