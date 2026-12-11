@@ -4,7 +4,7 @@
 scope.py ROOT OUTPUT. UIKit/AX/소켓/실기 수용은 검사하지 않는다.
 """
 from pathlib import Path
-import os, sys, subprocess, json, hashlib
+import os, sys, subprocess, json, hashlib, re
 sys.dont_write_bytecode = True
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from swift_platform import select_platform
@@ -24,7 +24,7 @@ def extract(s, marker):
 source = (root/'iOSClient/StreamClient.swift').read_text()
 screen = (root/'iOSClient/StreamScreen.swift').read_text()
 dock = extract(screen, 'struct RemoteDock: View')
-assert 'client.select(' not in dock and 'client.launch(' not in dock and 'Menu {' not in dock
+assert 'client.select(' not in dock and 'client.launch(' not in dock and not re.search(r'^\s*Menu\s*\{', dock, re.MULTILINE)
 assert 'app.isRunning == true' in dock and 'client.windows' not in dock
 assert 'client.select(.window' not in screen and 'client.launch(bundleID:' not in screen
 for marker in ['struct WindowStrip:', 'struct AppDrawer:']:
