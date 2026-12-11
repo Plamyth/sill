@@ -26,6 +26,7 @@ struct DisplayScopedApplicationActivation<Element> {
     var pause: () async -> Void
     var reportFailure: (String) -> Void = { _ in }
     var preDispatchWindowIDs: () -> Set<UInt32> = { [] }
+    var restore: (Window) async -> Bool = { _ in false }
 
     static func valid(_ frame: CGRect) -> Bool {
         frame.origin.x.isFinite && frame.origin.y.isFinite && frame.width.isFinite && frame.height.isFinite &&
@@ -72,6 +73,7 @@ struct DisplayScopedApplicationActivation<Element> {
         }
         var oldIDs = Set(before.map(\.id))
         if launched { oldIDs.formUnion(preDispatchWindowIDs()) }
+        var restoringID: UInt32?
         for attempt in 0..<16 {
             guard current() else { return .refused }
             guard runningPIDs() == [pid] else { return failed("pid") }
@@ -79,6 +81,7 @@ struct DisplayScopedApplicationActivation<Element> {
             guard current() else { return .refused }
             let owned = snapshot.filter { $0.pid == pid && $0.isVisible && Self.valid($0.frame) }
             let candidates = owned.filter { window in
+                if let restoringID { return window.id == restoringID && bounds.contains(window.frame) }
                 if let windowID { return window.id == windowID && bounds.contains(window.frame) }
                 return launched ? !oldIDs.contains(window.id) : bounds.contains(window.frame)
             }.sorted { a, b in
@@ -128,9 +131,21 @@ struct DisplayScopedApplicationActivation<Element> {
                 }
                 return current() ? failed("focus-timeout") : .refused
             }
-            if !launched { return failed("no-target-window") }
+            if !launched, restoringID == nil {
+                let minimized = snapshot.filter { window in
+                    window.pid == pid && window.isApplicationWindow && !window.isVisible && Self.valid(window.frame) &&
+                        bounds.contains(window.frame) && (windowID == nil || window.id == windowID)
+                }.sorted { $0.id < $1.id }
+                guard let window = minimized.first else { return failed("no-target-window") }
+                guard current(), runningPIDs() == [pid] else { return .refused }
+                restoringID = window.id
+                let restored = await restore(window)
+                guard current() else { return .refused }
+                guard runningPIDs() == [pid] else { return failed("pid") }
+                guard restored else { return .refused }
+            }
             if attempt < 15 { await pause() }
         }
-        return failed("no-target-window")
+        return failed(restoringID == nil ? "no-target-window" : "restore-unconfirmed")
     }
 }

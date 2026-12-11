@@ -8,6 +8,10 @@ enum AXError { case success, failure }
 @MainActor enum NativeState {
     static var trusted = true, screenGranted = true, focus = true, resolveOK = true, frameOK = true
     static var windows: [SCWindow] = [], frames: [UInt32: CGRect] = [:], effects: [String] = []
+    static var minimized: [UInt32: Bool] = [:], restoredIDs: [UInt32] = []
+    static var restoreVisible = true, restoreOK = true
+    static var minimizedToken: Int?
+    static var onRestore: (() -> Void)?
     static var axCount: Int? = 0
     static var onSnapshot: (() -> Void)?, snapshotReads = 0
     static var onOpen: (() -> Void)?
@@ -15,6 +19,7 @@ enum AXError { case success, failure }
     static func reset(running: Bool = true) {
         trusted = true; screenGranted = true; focus = true; resolveOK = true; frameOK = true
         windows = []; frames = [:]; effects = []; onMove = nil; onOpen = nil; axCount = 0; onSnapshot = nil; snapshotReads = 0
+        minimized = [:]; restoredIDs = []; restoreVisible = true; restoreOK = true; minimizedToken = nil; onRestore = nil
         NSRunningApplication.apps = running ? [NSRunningApplication()] : []
         NSWorkspace.shared.opens = 0; NSWorkspace.shared.pending = []; NSWorkspace.shared.automatic = true; NSWorkspace.shared.createsWindow = true; NSWorkspace.shared.callbackPID = 42
     }
@@ -45,13 +50,13 @@ func AXUIElementSetMessagingTimeout(_ app: Int, _ seconds: Float) {}
     var processIdentifier: Int32 = 42
     var bundleIdentifier: String? = "com.example.app"
     var launchDate: Date? = Date(timeIntervalSince1970: 100)
-    var isTerminated = false
+    var isTerminated = false, isHidden = false
     func activate(options: [Int]) -> Bool { NativeState.effects.append("activate"); return true }
     static func runningApplications(withBundleIdentifier id: String) -> [NSRunningApplication] {
         apps.filter { $0.bundleIdentifier == id }.map {
             let copy = NSRunningApplication()
             copy.processIdentifier = $0.processIdentifier; copy.launchDate = $0.launchDate
-            copy.bundleIdentifier = $0.bundleIdentifier; copy.isTerminated = $0.isTerminated
+            copy.bundleIdentifier = $0.bundleIdentifier; copy.isTerminated = $0.isTerminated; copy.isHidden = $0.isHidden
             return copy
         }
     }
@@ -75,9 +80,10 @@ func AXUIElementSetMessagingTimeout(_ app: Int, _ seconds: Float) {}
     }
 }
 struct SCOwner { var processID: Int32; var bundleIdentifier = "com.example.app" }
-final class SCWindow {
+@MainActor final class SCWindow {
     let windowID: UInt32
     var owningApplication: SCOwner?
+    var frame: CGRect { NativeState.frames[windowID] ?? .null }
     var isOnScreen = true, windowLayer = 0, shareable = true
     init(id: UInt32, pid: Int32) { windowID = id; owningApplication = SCOwner(processID: pid) }
 }
@@ -93,7 +99,23 @@ struct SCContent { var windows: [SCWindow] }
 }
 @MainActor final class WindowSizer {
     func element(for window: SCWindow, input: Bool) -> Int? { precondition(input); return NativeState.resolveOK ? Int(window.windowID) : nil }
-    static func liveBounds(of id: UInt32) -> CGRect? { NativeState.frames[id] }
+    func minimizedElement(for window: SCWindow) -> Int? {
+        guard NativeState.resolveOK, NativeState.minimized[window.windowID] == true else { return nil }
+        return NativeState.minimizedToken ?? Int(window.windowID)
+    }
+    static func restoreMinimized(_ element: Int) -> Bool {
+        let id = UInt32(element)
+        guard NativeState.minimized[id] == true else { return false }
+        NativeState.restoredIDs.append(id); NativeState.effects.append("restore")
+        NativeState.onRestore?()
+        guard NativeState.restoreOK else { return false }
+        NativeState.minimized[id] = false
+        if NativeState.restoreVisible { NativeState.windows.first(where: { $0.windowID == id })?.isOnScreen = true }
+        return true
+    }
+    static func liveBounds(of id: UInt32) -> CGRect? {
+        NativeState.windows.contains(where: { $0.windowID == id && $0.isOnScreen }) ? NativeState.frames[id] : nil
+    }
     static func frame(of element: Int) -> CGRect? { NativeState.frameOK ? NativeState.frames[UInt32(element)] : nil }
     static func setPosition(_ element: Int, _ point: CGPoint) -> AXError {
         NativeState.effects.append("move")
@@ -116,6 +138,42 @@ __PRODUCTION_NATIVE__
         let target = CGRect(x: -1000, y: 0, width: 1000, height: 800)
         func run(current: @escaping @MainActor () -> Bool = { true }) async -> ApplicationActivationResult.Status {
             await NativeDisplayApplicationActivation(bundleID: request.bundleID, sizer: WindowSizer()).perform(request, bounds: target, current: current)
+        }
+        if CommandLine.arguments.contains("--minimized-only") {
+            for state in ["restore exact", "restore app", "visible wins", "other monitor", "other Space", "hidden app", "AX unknown", "ID closed", "PID replaced", "element replaced", "setter failed", "strict visible resolve", "cancel visible read", "cancel first read", "cancel final read", "cancel after restore", "not visible", "no replacement"] {
+                NativeState.reset(); NativeState.window(); NativeState.windows[0].isOnScreen = false; NativeState.minimized[1] = true
+                var allowed = true
+                switch state {
+                case "visible wins": NativeState.window(2)
+                case "other monitor": NativeState.frames[1] = CGRect(x: 30, y: 30, width: 400, height: 300)
+                case "other Space": NativeState.minimized[1] = false
+                case "hidden app": NSRunningApplication.apps[0].isHidden = true
+                case "AX unknown": NativeState.minimized[1] = nil
+                case "ID closed": NativeState.onSnapshot = { if NativeState.snapshotReads == 4 { NativeState.windows.removeAll() } }
+                case "PID replaced": NativeState.onSnapshot = { if NativeState.snapshotReads == 4 { NativeState.windows[0].owningApplication?.processID = 43 } }
+                case "setter failed": NativeState.restoreOK = false
+                case "strict visible resolve": NativeState.onSnapshot = { if NativeState.snapshotReads == 5 { NativeState.resolveOK = false } }
+                case "cancel visible read": NativeState.onSnapshot = { if NativeState.snapshotReads == 5 { allowed = false } }
+                case "element replaced": NativeState.onSnapshot = { if NativeState.snapshotReads == 4 { NativeState.minimizedToken = 100 } }
+                case "cancel first read": NativeState.onSnapshot = { if NativeState.snapshotReads == 3 { allowed = false } }
+                case "cancel final read": NativeState.onSnapshot = { if NativeState.snapshotReads == 4 { allowed = false } }
+                case "cancel after restore": NativeState.onRestore = { allowed = false }
+                case "not visible": NativeState.restoreVisible = false
+                case "no replacement": NativeState.onSnapshot = { if NativeState.snapshotReads == 5 { NativeState.windows.removeAll(); NativeState.window(2) } }
+                default: break
+                }
+                let r = ActivateApplication(requestID: request.requestID, bundleID: request.bundleID, generation: "g", videoEpoch: request.videoEpoch, windowID: ["restore app", "visible wins"].contains(state) ? nil : 1, displayID: 1, displayInventoryID: request.displayInventoryID)
+                let result = await NativeDisplayApplicationActivation(bundleID: r.bundleID, sizer: WindowSizer()).perform(r, bounds: target, current: { allowed })
+                let success = ["restore exact", "restore app", "visible wins"].contains(state)
+                check((result == .activated) == success, "minimized native " + state)
+                let restored = ["restore exact", "restore app", "setter failed", "strict visible resolve", "cancel visible read", "cancel after restore", "not visible", "no replacement"].contains(state)
+                check(NativeState.restoredIDs == (restored ? [1] : []), "restore is one exact write or zero " + state)
+                check(NSWorkspace.shared.opens == 0 && !NativeState.effects.contains("move"), "restoration never opens/moves " + state)
+                if !success { check(!NativeState.effects.contains("raise") && !NativeState.effects.contains("key") && !NativeState.effects.contains("activate"), "no focus before strict visible readback " + state) }
+                if ["AX unknown", "other Space", "hidden app", "ID closed", "PID replaced", "element replaced"].contains(state) { check(result == .refused, "unknown/admission ambiguity refuses " + state) }
+            }
+            print("PASS \(checks) extracted native minimized restoration checks; actual OS effects 0")
+            return
         }
         let snapshotOnly = CommandLine.arguments.contains("--snapshot-id-only")
         if snapshotOnly || CommandLine.arguments.contains("--diagnostics-only") {
@@ -151,7 +209,7 @@ __PRODUCTION_NATIVE__
             NativeState.reset()
             check(await run() == .activated && NSWorkspace.shared.opens == 1 && NativeState.effects == ["move", "raise", "key", "activate"], "closed running reopen unchanged with diagnostics")
             NativeState.reset(); NativeState.window(); NativeState.windows[0].isOnScreen = false
-            check(await run() == .failed && NSWorkspace.shared.opens == 0 && NativeState.effects.isEmpty, "hidden window protection unchanged")
+            check(await run() == .refused && NSWorkspace.shared.opens == 0 && NativeState.effects.isEmpty, "hidden/non-minimized window protection refuses without effects")
             NativeState.reset()
             let exactDiagnostic = ActivateApplication(requestID: request.requestID, bundleID: request.bundleID, generation: "g", videoEpoch: request.videoEpoch, windowID: 1)
             check(await NativeDisplayApplicationActivation(bundleID: request.bundleID, sizer: WindowSizer()).perform(exactDiagnostic, bounds: target, current: { true }) == .failed && NSWorkspace.shared.opens == 0, "window scope and unscoped diagnostic preserve exact missing-window failure")
@@ -184,7 +242,7 @@ __PRODUCTION_NATIVE__
             case "no new window": NSWorkspace.shared.createsWindow = false
             default: break
             }
-            check(await run() == .failed && NativeState.effects.isEmpty, "native closed-running refusal " + state)
+            check(await run() == (["hidden", "minimized", "other Space"].contains(state) ? .refused : .failed) && NativeState.effects.isEmpty, "native closed-running refusal " + state)
             check(NSWorkspace.shared.opens == (["callback PID changed", "no new window"].contains(state) ? 1 : 0), "native bounded reopen admission " + state)
         }
         NativeState.reset(); NativeState.axCount = 0

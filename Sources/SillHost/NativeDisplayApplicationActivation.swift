@@ -35,7 +35,7 @@ final class NativeDisplayApplicationActivation {
             let appWindow = WindowCatalog.isShareableWindow(window)
             let visible = appWindow && window.isOnScreen && window.windowLayer == 0
             return Operation.Window(id: window.windowID, pid: window.owningApplication?.processID ?? 0,
-                                    frame: visible ? (WindowSizer.liveBounds(of: window.windowID) ?? .null) : .null,
+                                    frame: visible ? (WindowSizer.liveBounds(of: window.windowID) ?? .null) : (appWindow ? window.frame : .null),
                                     isVisible: visible, isApplicationWindow: appWindow)
         }
     }
@@ -47,6 +47,24 @@ final class NativeDisplayApplicationActivation {
         guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
               let windows = value as? [AXUIElement] else { return nil }
         return windows.count
+    }
+
+    private func restore(_ window: Operation.Window, bounds: CGRect,
+                         current: @escaping @MainActor () -> Bool) async -> Bool {
+        guard current(), AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(), runningPIDs() == [window.pid],
+              application?.isHidden == false, let first = await snapshot() else { return false }
+        guard current(), runningPIDs() == [window.pid],
+              let candidate = first.first(where: { $0.id == window.id && $0.pid == window.pid }),
+              candidate.isApplicationWindow, !candidate.isVisible, Operation.valid(candidate.frame), bounds.contains(candidate.frame),
+              let sc = windowsByID[window.id], let element = sizer.minimizedElement(for: sc), current(),
+              let second = await snapshot() else { return false }
+        guard current(), AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(), runningPIDs() == [window.pid],
+              application?.isHidden == false,
+              let fresh = second.first(where: { $0.id == window.id && $0.pid == window.pid }),
+              fresh.isApplicationWindow, !fresh.isVisible, Operation.valid(fresh.frame), bounds.contains(fresh.frame),
+              let latest = windowsByID[window.id], let matched = sizer.minimizedElement(for: latest), CFEqual(element, matched),
+              let frame = WindowSizer.frame(of: element), Operation.valid(frame), bounds.contains(frame), current() else { return false }
+        return WindowSizer.restoreMinimized(element)
     }
 
     private func liveFrame(_ window: Operation.Window, _ element: AXUIElement) -> CGRect? {
@@ -116,7 +134,9 @@ final class NativeDisplayApplicationActivation {
             return app.activate(options: [])
         }, focused: { WindowSizer.hasKeyboardFocus($0, pid: $1) }, pause: { try? await Task.sleep(for: .milliseconds(100)) }, reportFailure: { reason in
             print("[AppActivation] requestID=\(request.requestID.uuidString) reason=\(reason) scope=\(request.windowID == nil ? "app" : "window") displayScoped=\(request.displayID != nil && request.displayInventoryID != nil)")
-        }, preDispatchWindowIDs: { observedPreDispatchIDs })
+        }, preDispatchWindowIDs: { observedPreDispatchIDs }, restore: { window in
+            await self.restore(window, bounds: bounds, current: current)
+        })
         return await operation.perform(windowID: request.windowID, bounds: bounds, current: current)
     }
 }

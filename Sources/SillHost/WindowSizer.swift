@@ -183,6 +183,39 @@ final class WindowSizer {
         return Self.axWindow(matching: window, in: app, input: input)
     }
 
+    /// A minimized window has no CG IncludingWindow entry. Use its SC frame only on this path,
+    /// requiring a unique title/frame match and an affirmative minimized attribute.
+    func minimizedElement(for window: SCWindow) -> AXUIElement? {
+        guard AXIsProcessTrusted(), !window.isOnScreen, let pid = window.owningApplication?.processID else { return nil }
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.05)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
+              let candidates = value as? [AXUIElement] else { return nil }
+        for c in candidates { AXUIElementSetMessagingTimeout(c, 0.05) }
+        let title = window.title ?? ""
+        let bounds = window.frame
+        let matches = candidates.filter { candidate in
+            guard title.isEmpty || Self.string(of: candidate, kAXTitleAttribute) == title,
+                  let f = Self.frame(of: candidate) else { return false }
+            return abs(f.minX - bounds.minX) <= Self.frameTolerance && abs(f.minY - bounds.minY) <= Self.frameTolerance
+                && abs(f.width - bounds.width) <= Self.frameTolerance && abs(f.height - bounds.height) <= Self.frameTolerance
+        }
+        guard matches.count == 1, Self.isMinimized(matches[0]) == true else { return nil }
+        return matches[0]
+    }
+
+    static func isMinimized(_ element: AXUIElement) -> Bool? {
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element, kAXMinimizedAttribute as CFString, &value) == .success else { return nil }
+        return value as? Bool
+    }
+
+    static func restoreMinimized(_ element: AXUIElement) -> Bool {
+        guard isMinimized(element) == true else { return false }
+        return AXUIElementSetAttributeValue(element, kAXMinimizedAttribute as CFString, kCFBooleanFalse) == .success
+    }
+
     /// Resolves `window` to its AX element and records its current frame, without moving it.
     /// Nil if Accessibility is off or the window cannot be matched (see `axWindow`).
     func placement(for window: SCWindow) -> Placement? {

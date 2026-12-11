@@ -12,8 +12,10 @@ parser.add_argument('--sdk-output', required=True, type=Path)
 parser.add_argument('--protocol-output', type=Path)
 parser.add_argument('--activation-only', action='store_true')
 parser.add_argument('--diagnostics-only', action='store_true')
+parser.add_argument('--minimized-checks', action='store_true')
 args = parser.parse_args()
 assert not args.diagnostics_only or args.activation_only
+assert not args.minimized_checks or args.activation_only
 out = args.output.resolve()
 base = Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/display-scoped-activation-20261210')
 assert base in out.parents or (args.activation_only and Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/host247-activation-failure-20261211') in out.parents)
@@ -44,9 +46,18 @@ fixture = (ROOT / 'Tests/checks/app-activation/NativeDisplayFixture.swift').read
 (out / 'native.swift').write_text(fixture)
 run('native-compile', flags + link + [str(helper), str(out / 'native.swift'), '-o', str(out / 'native')])
 run('native', [str(out / 'native')] + (['--diagnostics-only'] if args.diagnostics_only else []))
+if args.minimized_checks:
+    run('native-minimized', [str(out / 'native'), '--minimized-only'])
+    sizer = (ROOT / 'Sources/SillHost/WindowSizer.swift').read_text()
+    start = sizer.index('    func minimizedElement(')
+    end = sizer.index('    /// Resolves `window`', start)
+    fixture = (ROOT / 'Tests/checks/app-activation/MinimizedMatcherFixture.swift').read_text().replace('__PRODUCTION_MINIMIZED_MATCHER__', sizer[start:end])
+    (out / 'minimized-matcher.swift').write_text(fixture)
+    run('minimized-matcher-compile', flags + [str(out / 'minimized-matcher.swift'), '-o', str(out / 'minimized-matcher')])
+    run('minimized-matcher', [str(out / 'minimized-matcher')])
 if args.diagnostics_only:
     lines = [line for line in (out / 'native.log').read_text().splitlines() if line.startswith('[AppActivation]')]
-    expected = ['no-target-window', 'no-target-window', 'resolve', 'frame', 'no-target-window']
+    expected = ['no-target-window', 'no-target-window', 'resolve', 'frame']
     assert lines == ['[AppActivation] requestID=00000000-0000-0000-0000-000000000247 reason=' + code + ' scope=app displayScoped=true' for code in expected] + ['[AppActivation] requestID=00000000-0000-0000-0000-000000000247 reason=no-target-window scope=window displayScoped=false']
     print('native-fixed-log-contract 0', flush=True)
 if args.activation_only:
@@ -60,20 +71,11 @@ import ScreenCaptureKit
     static func isShareableWindow(_ window: SCWindow) -> Bool { false }
     static func shareableContent(excludingDesktopWindows: Bool, onScreenWindowsOnly: Bool, timeout: TimeInterval) async -> SCShareableContent? { nil }
 }
-@MainActor final class WindowSizer {
-    func element(for window: SCWindow, input: Bool) -> AXUIElement? { nil }
-    static func liveBounds(of id: UInt32) -> CGRect? { nil }
-    static func frame(of element: AXUIElement) -> CGRect? { nil }
-    static func setPosition(_ element: AXUIElement, _ point: CGPoint) -> AXError { .failure }
-    static func raise(_ element: AXUIElement) -> Bool { false }
-    static func makeKey(_ element: AXUIElement) {}
-    static func hasKeyboardFocus(_ element: AXUIElement, pid: Int32) -> Bool { false }
-}
 """)
-    production = [str(helper), str(ROOT / 'Sources/SillHost/NativeDisplayApplicationActivation.swift')]
+    production = [str(helper), str(ROOT / 'Sources/SillHost/NativeDisplayApplicationActivation.swift'), str(ROOT / 'Sources/SillHost/WindowSizer.swift')]
     run('source-parse', ['xcrun', 'swiftc', '-frontend', '-parse', *production])
     run('native-sdk-typecheck', flags + ['-typecheck', '-I', str(protocol), *production, str(support)])
-    receipt = {'records': records, 'sourceSHA256': {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in [helper, ROOT / 'Sources/SillHost/NativeDisplayApplicationActivation.swift', ROOT / 'Tests/checks/app-activation/DisplayScopedChecks.swift', ROOT / 'Tests/checks/app-activation/NativeDisplayFixture.swift', Path(__file__)]}, 'actualNativeEffects': 0, 'deviceOrHostInstall': 0, 'physicalAcceptance': False}
+    receipt = {'records': records, 'sourceSHA256': {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in [helper, ROOT / 'Sources/SillHost/NativeDisplayApplicationActivation.swift', ROOT / 'Tests/checks/app-activation/DisplayScopedChecks.swift', ROOT / 'Tests/checks/app-activation/NativeDisplayFixture.swift', ROOT / 'Sources/SillHost/WindowSizer.swift', ROOT / 'Tests/checks/app-activation/MinimizedMatcherFixture.swift', Path(__file__)]}, 'actualNativeEffects': 0, 'deviceOrHostInstall': 0, 'physicalAcceptance': False}
     (out / 'checks.json').write_text(json.dumps(receipt, indent=2) + '\n')
     raise SystemExit(0)
 modules = next((sdk / 'sdk-contract').glob('*/debug/Modules'))
