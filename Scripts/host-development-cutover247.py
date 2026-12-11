@@ -662,10 +662,18 @@ def _execute_locked(slot_path, slot_sha):
     refresh()
     new, old = static_artifacts(slot)
     routed, _ = native.command('/Users/ambrion/.local/bin/storage-route', 'path', 'development-output',
-                               '--project', 'CCR-Vision', '--filename', 'host247-development-cutover-20261211')
-    need(parse(routed)['path'] == str(OUTPUT) and OUTPUT.resolve() == OUTPUT, 'output-route-mismatch')
-    OUTPUT.mkdir(parents=True, exist_ok=True)
-    journal = Journal(OUTPUT / slot['slotID'], slot_sha)
+                               '--project', 'CCR-Vision')
+    route = parse(routed)
+    need(isinstance(route, dict) and 'error' not in route and
+         route.get('category') == 'development-output' and nonempty_text(route.get('path')),
+         'output-route-invalid')
+    base = Path(route['path'])
+    need(base == OUTPUT.parent and base.resolve() == base and base.is_dir(), 'output-route-mismatch')
+    output = base / OUTPUT.name
+    need(output == OUTPUT and output.resolve() == output and
+         (not output.exists() or output.is_dir()), 'output-route-mismatch')
+    output.mkdir(parents=True, exist_ok=True)
+    journal = Journal(output / slot['slotID'], slot_sha)
     work = UPDATES / slot['slotID']
     try:
         journal.event('source-and-slot-bound', slotID=slot['slotID'], slotPath=str(slot_path),

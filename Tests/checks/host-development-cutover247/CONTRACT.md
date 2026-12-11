@@ -45,3 +45,7 @@ readiness는 fixed host+정확 relay와 loopback17648 listener의 시작 준비 
 ## 무효과 검사와 인계 상태
 
 `PYTHONDONTWRITEBYTECODE=1 python3 Tests/checks/host-development-cutover247/check.py <storage-route 반환 출력 경로>`로 검사한다. native subprocess와 실제 signal은 전역 mock으로 차단하며 임시 앱 트리만 쓴다. `--findings`를 출력 경로 뒤에 붙이면 이번 finding의 영향검사와 필수 회귀만 실행한다. 배타잠금 검사는 같은 임시 lock 파일만 사용하는 별도 Python 프로세스를 띄워 실제 OS 잠금 경합·정상 종료 후 반환을 검사하고, 신호로 종료하지 않는다. 운영 APP 잠금이나 Host/Core는 열지 않는다. 기존 e01의30개 검사 로그/결과는 덮지 않고 재사용한다. stderr 원문은 저장하지 않고 프로그램 경로·종료 코드·해시 또는 timeout/효과 불명확을 기록한다. 현재 live sourceguard/새 slot/운영 loaded Core proof는 Root가 제공해야 하며 본 worker는 native 명령·GUI·실제 앱 전환을 실행하지 않는다. 최종 개발 후보 분류·독립 검수·게시·실행은 Root 및 BT 원담당의 범위다.
+
+## 기존 출력 폴더의 storage-route 소비
+
+실제 명령은 `storage-route path development-output --project CCR-Vision`으로 filename을 생략한다. 반환된 base가 정확한 `/Volumes/BT-Workspace/Development-Outputs/CCR-Vision`의 실제 디렉터리이고 error 없는 development-output 응답일 때만 고정 `host247-development-cutover-20261211`을 결합한다. base·OUTPUT의 canonical path와 디렉터리 여부를 확인하고, 기존 OUTPUT과 증거는 유지한다. 종료0이어도 error/UUID 불일치 응답·path 누락/잘못된 타입·다른 base·symlink 경로는 intent/앱 효과 전에 거부한다. slot별 Journal의 exist_ok=False와 동일 실패 intent 재실행 거절은 변경하지 않는다. `--storage`는 이 소비 경로의 새 mock 회귀만 실행한다. 기존30/21 및 독립 검수 결과를 덮거나 전체 검사를 반복하지 않는다.

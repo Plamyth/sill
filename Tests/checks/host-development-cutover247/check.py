@@ -475,6 +475,122 @@ class AppLockTests(unittest.TestCase):
         self.assertEqual(target.read_text(), 'fixture-only')
 
 
+class StorageRouteTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(dir=OUTPUT)
+        self.root = Path(self.tmp.name).resolve()
+        self.base = self.root / 'CCR-Vision'
+        self.output = self.base / 'host247-development-cutover-20261211'
+        self.output.mkdir(parents=True)
+        self.target = self.output
+        self.evidence = self.output / 'existing-evidence.json'
+        self.evidence.write_text('mock-existing-evidence')
+        self.updates = self.root / 'updates'
+        self.updates.mkdir()
+        self.slot = dict(slotID='host247-storage-mock', ownerThread='mock-root',
+                         CoreOwnerThread='mock-core', iPadOwnerThread='mock-ipad',
+                         productSource={}, supportSource={}, candidate={},
+                         CoreReadbackReceipt={'sha256': '0' * 64},
+                         preservationReceipt={'sha256': '0' * 64}, recoveryReceipt={'sha256': '0' * 64})
+        self.native = unittest.mock.Mock()
+        self.dispatch = unittest.mock.Mock(side_effect=m.Held('mock-stop-before-host-effects'))
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def response(self, payload, command_error=None):
+        def command(*args, **kwargs):
+            if command_error:
+                raise command_error
+            return (payload if isinstance(payload, bytes) else json.dumps(payload).encode()), b''
+        self.native.command.side_effect = command
+        with patch.object(m, 'OUTPUT', self.target), patch.object(m, 'UPDATES', self.updates), \
+             patch.object(m, 'load_slot', return_value=self.slot), \
+             patch.object(m, 'validate_slot', return_value={}), \
+             patch.object(m, 'static_artifacts', return_value=({}, {})), \
+             patch.object(m, 'Native', return_value=self.native), \
+             patch.object(m, 'run_transaction', self.dispatch):
+            return m._execute_locked(self.root / 'mock-slot.json', 'mock-slot-sha')
+
+    def good(self):
+        return dict(category='development-output', path=str(self.target.parent), source_retained=True)
+
+    def assert_before_intent_and_effects(self):
+        self.dispatch.assert_not_called()
+        self.assertFalse((self.output / self.slot['slotID']).exists())
+        self.assertEqual(self.evidence.read_text(), 'mock-existing-evidence')
+
+    def test_existing_output_uses_base_route_and_preserves_evidence(self):
+        with self.assertRaisesRegex(m.Held, 'mock-stop-before-host-effects'):
+            self.response(self.good())
+        self.native.command.assert_called_once_with('/Users/ambrion/.local/bin/storage-route',
+                    'path', 'development-output', '--project', 'CCR-Vision')
+        self.dispatch.assert_called_once()
+        self.assertEqual(self.evidence.read_text(), 'mock-existing-evidence')
+        self.assertTrue((self.output / self.slot['slotID'] / 'events.jsonl').is_file())
+
+    def test_exit0_destination_exists_error_is_held_without_keyerror(self):
+        with self.assertRaisesRegex(m.Held, 'output-route-'):
+            self.response(dict(error='DESTINATION_EXISTS', originals_preserved=True))
+        self.assert_before_intent_and_effects()
+
+    def test_errors_uuid_missing_path_wrong_base_or_types_are_rejected(self):
+        cases = [dict(error='UUID_MISMATCH', originals_preserved=True),
+                 dict(self.good(), error='UUID_MISMATCH'),
+                 dict(category='development-output'), dict(self.good(), path=None),
+                 dict(self.good(), path=True), dict(self.good(), path=13),
+                 dict(self.good(), path='relative'), dict(self.good(), path=str(self.root)),
+                 dict(self.good(), category='asset'), [], None]
+        for payload in cases:
+            with self.subTest(payload=payload), self.assertRaisesRegex(m.Held, 'output-route-'):
+                self.response(payload)
+            self.assert_before_intent_and_effects()
+
+    def test_malformed_json_and_command_failure_are_rejected(self):
+        with self.assertRaises(ValueError):
+            self.response(b'not-json')
+        self.assert_before_intent_and_effects()
+        with self.assertRaisesRegex(m.Held, 'native-command-failed'):
+            self.response(self.good(), command_error=m.Held('native-command-failed'))
+        self.assert_before_intent_and_effects()
+
+    def test_missing_base_and_symlink_output_are_rejected(self):
+        self.target = self.root / 'missing-base' / self.output.name
+        with self.assertRaisesRegex(m.Held, 'output-route-'):
+            self.response(self.good())
+        self.assertFalse(self.target.parent.exists())
+        self.assert_before_intent_and_effects()
+        self.target = self.base / 'output-alias'
+        self.target.symlink_to(self.output, target_is_directory=True)
+        with self.assertRaisesRegex(m.Held, 'output-route-'):
+            self.response(self.good())
+        self.assert_before_intent_and_effects()
+        alias = self.root / 'base-alias'
+        alias.symlink_to(self.base, target_is_directory=True)
+        self.target = alias / self.output.name
+        with self.assertRaisesRegex(m.Held, 'output-route-'):
+            self.response(self.good())
+        self.assert_before_intent_and_effects()
+        self.target = self.base / 'output-file'
+        self.target.write_text('mock-original-file')
+        with self.assertRaisesRegex(m.Held, 'output-route-'):
+            self.response(self.good())
+        self.assertEqual(self.target.read_text(), 'mock-original-file')
+        self.assert_before_intent_and_effects()
+
+    def test_same_failed_slot_intent_is_preserved_and_cannot_repeat(self):
+        with self.assertRaisesRegex(m.Held, 'mock-stop-before-host-effects'):
+            self.response(self.good())
+        journal = self.output / self.slot['slotID'] / 'events.jsonl'
+        before = journal.read_bytes()
+        self.dispatch.reset_mock()
+        with self.assertRaises(FileExistsError):
+            self.response(self.good())
+        self.dispatch.assert_not_called()
+        self.assertEqual(journal.read_bytes(), before)
+        self.assertEqual(self.evidence.read_text(), 'mock-existing-evidence')
+
+
 class FakeNative:
     def __init__(self, app, candidate, rollback, old, new):
         self.app, self.candidate, self.rollback = app, candidate, rollback
@@ -723,15 +839,20 @@ if __name__ == '__main__':
                 print(str(error), flush=True)
                 raise SystemExit(2)
         raise SystemExit(0)
-    if len(sys.argv) not in (2, 3) or len(sys.argv) == 3 and sys.argv[2] != '--findings':
-        raise SystemExit('usage: check.py STORAGE_ROUTED_OUTPUT_DIRECTORY [--findings]')
-    findings = len(sys.argv) == 3
+    if len(sys.argv) not in (2, 3) or len(sys.argv) == 3 and sys.argv[2] not in ('--findings', '--storage'):
+        raise SystemExit('usage: check.py STORAGE_ROUTED_OUTPUT_DIRECTORY [--findings|--storage]')
+    storage = len(sys.argv) == 3 and sys.argv[2] == '--storage'
+    findings = len(sys.argv) == 3 and sys.argv[2] == '--findings'
     OUTPUT = Path(sys.argv[1]).resolve()
     sys.argv[1:] = []
     if OUTPUT != m.OUTPUT or not OUTPUT.is_dir():
         raise SystemExit('storage-route output directory required')
     with patch.object(m.subprocess, 'run', side_effect=AssertionError('real native subprocess forbidden')), \
          patch.object(os, 'kill', side_effect=AssertionError('real signal forbidden')):
+        if storage:
+            suite = unittest.defaultTestLoader.loadTestsFromTestCase(StorageRouteTests)
+            result = unittest.TextTestRunner(verbosity=2).run(suite)
+            raise SystemExit(0 if result.wasSuccessful() else 1)
         if findings:
             names = [name for name in dir(SlotTests) if name.startswith(('test_loaded_', 'test_confirmation_'))]
             names += ['test_native_core_checks_same_operating_instance_and_live_fingerprint',
