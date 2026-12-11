@@ -26,6 +26,8 @@ screen = (root/'iOSClient/StreamScreen.swift').read_text()
 dock = extract(screen, 'struct RemoteDock: View')
 assert 'client.select(' not in dock and 'client.launch(' not in dock and not re.search(r'^\s*Menu\s*\{', dock, re.MULTILINE)
 assert 'app.isRunning == true' in dock and 'client.windows' not in dock
+assert 'otherMacWindows(for: app.bundleID)' in dock
+assert 'globalFocusToken: menu.token' in dock
 assert 'client.select(.window' not in screen and 'client.launch(bundleID:' not in screen
 strip = extract(screen, 'struct WindowStrip:')
 assert 'let windows = client.activationWindows' in strip
@@ -56,7 +58,7 @@ methods = ['func subscribeToMenus()', 'func fetchTopMenu(', 'func fetchMenu(_ ro
            'private var applicationActivationUnavailableReason:', 'private func observeApplicationActivationCatalog(', 'private func captureApplicationActivationTarget()',
            'func activateApplication(', 'private func receiveApplicationActivation(', 'private func cancelApplicationActivation(',
            'private func expireApplicationActivation(', 'var orderedWindows:', 'var activationWindows:',
-           'func moveWindow(', 'private func invalidatePresentedInput()']
+           'func moveWindow(', 'func otherMacWindows(', 'private func showGlobalWindowFocusFeedback(', 'private func invalidatePresentedInput()']
 selected = select_platform('\n'.join(extract(source, m) for m in methods), vision=False, ios=True)
 fields = extract(source, 'private struct MenuTarget:') + '''
     private var menuTarget: MenuTarget?
@@ -140,6 +142,9 @@ final class StreamClient {
     var windows: [WindowInfo] = []
     var windowOrder: [UInt32] = []
     private var applicationActivationWindowIDs: Set<UInt32>?
+    private var globalWindowFocusToken: UUID?
+    var globalWindowFocusFeedback: String?
+    private var globalWindowFocusFeedbackExpiry: DispatchWorkItem?
     var dockApps: [AppInfo] = []
     var apps: [AppInfo] = []
     var sourceIntents = 101, choicesSent = 202
@@ -147,7 +152,7 @@ final class StreamClient {
     func noteAction() { actions += 1 }
     func activationCatalog(_ epoch: VideoEpoch?, peer: NWConnection, capability: Int? = 1, generation: String? = nil,
                            scoped: Int? = 1, displayID: UInt32? = 7, inventory: UUID? = nil, role: String? = nil,
-                           activationIDs: [UInt32]? = nil, additionalWindows: [WindowInfo] = []) {
+                           activationIDs: [UInt32]? = nil, additionalWindows: [WindowInfo] = [], globalFocus: Int? = nil) {
         activeDisplayID = active == .desktop ? displayID : nil
         displayInventoryID = active == .desktop ? (inventory ?? fixtureInventory) : nil
         displays = activeDisplayID.map { [DisplayInfo(id: $0, name: "fixture", width: 1920, height: 1080, isMain: false, role: role)] } ?? []
@@ -159,6 +164,7 @@ final class StreamClient {
             activeDisplayID: activeDisplayID, dockApps: dockApps, appActivation: capability,
             displayScopedAppActivation: scoped)
         catalog.activationWindowIDs = activationIDs
+        catalog.globalWindowFocus = globalFocus
         observeApplicationActivationCatalog(catalog, from: peer)
     }
     func finishActivation(_ result: ApplicationActivationResult, from peer: NWConnection) { receiveApplicationActivation(result, from: peer) }
@@ -587,6 +593,66 @@ func check(_ ok: @autoclosure () -> Bool, _ name: String) {
         scopedWindows.install(otherEpoch, peer: scopedWindowsPeer)
         scopedWindows.activationCatalog(otherEpoch, peer: scopedWindowsPeer, activationIDs: [], additionalWindows: extra)
         check(scopedWindows.activationWindows.map(\.id) == [44, 43, 42], "individual-window source ignores desktop candidates")
+        let focus = StreamClient(), focusPeer = NWConnection()
+        focus.install(e, peer: focusPeer)
+        focus.activationCatalog(e, peer: focusPeer, activationIDs: [42], additionalWindows: extra)
+        check(focus.otherMacWindows(for: "com.apple.finder") == nil, "old host does not advertise exact global focus")
+        focus.activateApplication(bundleID: "com.apple.finder", windowID: 43, globalFocusToken: UUID())
+        await drain(focus)
+        check(focusPeer.writes.isEmpty, "old host never receives explicit cross-display focus")
+        focus.activationCatalog(e, peer: focusPeer, activationIDs: nil, additionalWindows: extra, globalFocus: 1)
+        check(focus.otherMacWindows(for: "com.apple.finder") == nil, "global focus needs authoritative desktop candidates")
+        focus.activationCatalog(e, peer: focusPeer, activationIDs: [42], additionalWindows: extra, globalFocus: 1)
+        check(focus.otherMacWindows(for: "com.apple.finder")?.windows.map(\.id) == [43, 44], "exact menu excludes same display windows")
+        let token = focus.otherMacWindows(for: "com.apple.finder")!.token
+        focus.activateApplication(bundleID: "com.apple.finder", windowID: 42, globalFocusToken: token)
+        focus.activateApplication(bundleID: "com.apple.finder", globalFocusToken: token)
+        focus.activateApplication(bundleID: "org.test.closed", windowID: 43, globalFocusToken: token)
+        await drain(focus)
+        check(focusPeer.writes.isEmpty, "no global focus for local window, absent id, or wrong app")
+        check(focus.link.hold(focusPeer), "test holds actual SessionLink")
+        focus.activateApplication(bundleID: "com.apple.finder", windowID: 43, globalFocusToken: token)
+        focus.queue.sync {}
+        focus.activationCatalog(e, peer: focusPeer, activationIDs: [42, 43], additionalWindows: extra, globalFocus: 1)
+        _ = focus.link.unhold(focusPeer)
+        await drain(focus)
+        check(focusPeer.writes.isEmpty && !focus.activationPending, "window moving to current screen cancels held remote focus")
+        focus.activateApplication(bundleID: "com.apple.finder", windowID: 44, globalFocusToken: token)
+        await drain(focus)
+        let globalRequest = payload(focusPeer.writes.last!, ActivateApplication.self)
+        check(globalRequest.windowID == 44 && globalRequest.displayID == nil && globalRequest.displayInventoryID == nil &&
+              globalRequest.videoEpoch == e.id && globalRequest.generation == e.generation &&
+              focus.active == .desktop && focus.sourceIntents == 101, "exact global focus preserves current capture and its input scope")
+        focus.finishActivation(.init(requestID: globalRequest.requestID, status: .activated), from: focusPeer)
+        check(!focus.activationPending && focus.globalWindowFocusFeedback == "Mac에서 창을 앞으로 가져왔습니다.", "same peer confirms global result with transient feedback")
+        check(focus.link.hold(focusPeer), "capability withdrawal test holds actual SessionLink")
+        focus.activateApplication(bundleID: "com.apple.finder", windowID: 44, globalFocusToken: token)
+        focus.queue.sync {}
+        focus.activationCatalog(e, peer: focusPeer, activationIDs: [42], additionalWindows: extra, globalFocus: nil)
+        _ = focus.link.unhold(focusPeer)
+        await drain(focus)
+        check(focusPeer.writes.count == 1 && !focus.activationPending, "withdrawn capability cancels queued global focus")
+        let refreshed = epoch()
+        focus.install(refreshed, peer: focusPeer)
+        focus.activationCatalog(refreshed, peer: focusPeer, activationIDs: [42], additionalWindows: extra, globalFocus: 1)
+        check(focus.otherMacWindows(for: "com.apple.finder")?.token != token, "new epoch rotates menu token")
+        focus.activateApplication(bundleID: "com.apple.finder", windowID: 44, globalFocusToken: token)
+        await drain(focus)
+        check(focusPeer.writes.count == 1, "old menu cannot send against the new epoch")
+        let oldPermitMenu = focus.otherMacWindows(for: "com.apple.finder")!
+        focus.showActivationEpoch(refreshed)
+        check(focus.otherMacWindows(for: "com.apple.finder")?.token != oldPermitMenu.token,
+              "renewed presentation permit invalidates a menu even for the same epoch")
+        focus.activateApplication(bundleID: "com.apple.finder", windowID: 44, globalFocusToken: oldPermitMenu.token)
+        await drain(focus)
+        check(focusPeer.writes.count == 1, "menu from prior presentation permit cannot send")
+        let currentMenu = focus.otherMacWindows(for: "com.apple.finder")!
+        focus.activateApplication(bundleID: "com.apple.finder", windowID: 44, globalFocusToken: currentMenu.token)
+        await drain(focus)
+        let latestFocus = payload(focusPeer.writes.last!, ActivateApplication.self)
+        focus.finishActivation(.init(requestID: latestFocus.requestID, status: .failed), from: focusPeer)
+        check(focusPeer.writes.count == 2 && focus.globalWindowFocusFeedback == "Mac에서 창을 앞으로 가져오지 못했습니다.",
+              "fresh menu sends and failed global action receives transient feedback")
         var newList = WindowList(macName: "Mac", windows: extra, active: .desktop)
         newList.activationWindowIDs = []
         check(Wire.decode(WindowList.self, from: Wire.encode(newList))?.activationWindowIDs == [], "wire distinguishes empty candidates from missing")

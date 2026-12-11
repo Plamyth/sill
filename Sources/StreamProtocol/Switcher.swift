@@ -239,6 +239,8 @@ public struct WindowList: Codable {
     public var displayScopedAppActivation: Int?
     /// Exact-window candidates for this desktop catalog. Nil keeps the legacy window list.
     public var activationWindowIDs: [UInt32]?
+    /// Version 1 verifies focus for an exact Mac window without changing the current capture.
+    public var globalWindowFocus: Int?
 
     public init(macName: String, windows: [WindowInfo], active: StreamSource, launchID: String? = nil,
                 hostVersion: String? = nil, protocol: Int? = nil, gestures: Int? = nil,
