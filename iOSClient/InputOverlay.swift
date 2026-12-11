@@ -913,7 +913,13 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         if touch.type == .pencil { recordPencilBoundary("pencil-ended", touch: touch) }
         #endif
         guard let input = pointerInputs.removeValue(forKey: ObjectIdentifier(touch)) else { return }
-        if let at = sendPointer(input.secondary ? .rightUp : .leftUp, at: touch.location(in: self), clamped: true, using: input.send) { ownPointer(at, for: touch) }
+        let point = touch.location(in: self)
+        let position = normalized(point, clamped: true).map { CGPoint(x: $0.x, y: $0.y) } ?? input.at
+        if touch.type == .indirectPointer, position != input.at {
+            input.send(.pointer(.move, x: Double(position.x), y: Double(position.y)))
+        }
+        input.send(.pointer(input.secondary ? .rightUp : .leftUp, x: Double(position.x), y: Double(position.y)))
+        ownPointer(position, for: touch)
     }
 
     override func touchesCancelled(_ touches: Set<UITouch>, with event: UIEvent?) {

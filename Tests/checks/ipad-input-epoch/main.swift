@@ -300,6 +300,26 @@ ownerView.touchesBegan([secondaryOwner], with: secondaryClick); ownerClient.flus
 check(inputs(ownerPeer).last?.event == .pointer(.rightDown, x: 0.2, y: 0.3), "cancel 뒤 새 포인터의 secondary 버튼도 허용")
 ownerView.touchesCancelled([secondaryOwner], with: nil); ownerClient.flush()
 check(inputs(ownerPeer).last?.event == .pointer(.rightUp, x: 0.2, y: 0.3), "secondary owner cancel은 대응 rightUp으로 종료")
+let trackpadClient = StreamClient(), trackpadPeer = NWConnection()
+trackpadClient.connection = trackpadPeer
+present(trackpadClient, trackpadPeer, makeEpoch("trackpad-drag-end"))
+let trackpadView = overlay(trackpadClient), firstClick = UITouch(), lastClick = UITouch()
+firstClick.type = .indirectPointer
+lastClick.type = .indirectPointer
+trackpadView.touchesBegan([firstClick], with: nil)
+trackpadView.touchesEnded([firstClick], with: nil)
+trackpadClient.flush()
+check(Array(inputs(trackpadPeer).suffix(2)).map(\.event) == [
+    .pointer(.leftDown, x: 0.2, y: 0.3), .pointer(.leftUp, x: 0.2, y: 0.3)
+], "트랙패드 정지 클릭은 같은 위치의 down/up")
+trackpadView.touchesBegan([lastClick], with: nil)
+lastClick.point = CGPoint(x: 64, y: 72)
+trackpadView.touchesEnded([lastClick], with: nil)
+trackpadClient.flush()
+check(Array(inputs(trackpadPeer).suffix(3)).map(\.event) == [
+    .pointer(.leftDown, x: 0.2, y: 0.3), .pointer(.move, x: 0.64, y: 0.72), .pointer(.leftUp, x: 0.64, y: 0.72)
+], "트랙패드 두 번째 누름의 종료 위치는 release 전에 drag로 전송")
+
 let auxiliary = StreamClient(), auxiliaryPeer = NWConnection()
 auxiliary.isSecondaryScene = true
 auxiliary.connection = auxiliaryPeer
