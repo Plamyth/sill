@@ -1650,23 +1650,24 @@ package final class StreamCoordinator {
             guard let self, let connection else { return false }
             return self.applicationActivationIsCurrent(request, connection: connection, participation: participation)
         }, open: { [weak self, weak connection] bundleID, operationIsCurrent, completion in
-            if request.displayID != nil {
+            if request.displayID != nil || request.windowID != nil {
                 guard let self, let connection, operationIsCurrent(),
                       self.applicationActivationIsCurrent(request, connection: connection, participation: participation),
-                      !WindowCatalog.isPrivateApplication(bundleID), let bounds = self.scopedApplicationBounds(request) else { completion(nil); return }
+                      !WindowCatalog.isPrivateApplication(bundleID), let selection = self.applicationActivationDisplay(request),
+                      let bounds = self.catalog.activationDisplayFrames(inventoryID: selection.inventoryID)?[selection.displayID] else { completion(nil); return }
                 Task { @MainActor [weak self, weak connection] in
                     guard let self, let connection else { completion(nil); return }
                     let adapter = NativeDisplayApplicationActivation(bundleID: bundleID, sizer: self.sizer,
                         displayMembership: { [weak self] frame, targetBounds in
-                            guard let self, let displayID = request.displayID,
-                                  let frames = self.catalog.activationDisplayFrames(inventoryID: request.displayInventoryID),
-                                  frames[displayID] == targetBounds else { return false }
-                            return WindowDisplayScope.owner(of: frame, displays: frames) == displayID
+                            guard let self, let frames = self.catalog.activationDisplayFrames(inventoryID: selection.inventoryID),
+                                  frames[selection.displayID] == targetBounds else { return false }
+                            return WindowDisplayScope.owner(of: frame, displays: frames) == selection.displayID
                         })
                     let status = await adapter.perform(request, bounds: bounds, current: { [weak self, weak connection] in
                         guard let self, let connection else { return false }
                         return operationIsCurrent() && self.applicationActivationIsCurrent(request, connection: connection, participation: participation) &&
-                            self.scopedApplicationBounds(request) == bounds
+                            self.applicationActivationDisplay(request) == selection &&
+                            self.catalog.activationDisplayFrames(inventoryID: selection.inventoryID)?[selection.displayID] == bounds
                     })
                     completion({ _ in status })
                 }
@@ -1709,6 +1710,19 @@ package final class StreamCoordinator {
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: request.bundleID).filter { !$0.isTerminated }
         return apps.count == 1 && apps[0].processIdentifier == owner.processID &&
             (pid == nil || pid == owner.processID)
+    }
+
+    private func applicationActivationDisplay(_ request: ActivateApplication) -> DisplaySelection? {
+        if let displayID = request.displayID, let inventoryID = request.displayInventoryID {
+            guard scopedApplicationBounds(request) != nil else { return nil }
+            return DisplaySelection(displayID: displayID, inventoryID: inventoryID)
+        }
+        guard let windowID = request.windowID, applicationActivationWindowIsCurrent(request),
+              let inventoryID = catalog.displayInventory.revision,
+              let frame = WindowSizer.liveBounds(of: windowID),
+              let frames = catalog.activationDisplayFrames(inventoryID: inventoryID),
+              let displayID = WindowDisplayScope.owner(of: frame, displays: frames) else { return nil }
+        return DisplaySelection(displayID: displayID, inventoryID: inventoryID)
     }
 
     private func performApplicationActivation(_ request: ActivateApplication, app: NSRunningApplication,
@@ -3319,7 +3333,7 @@ package final class StreamCoordinator {
                                                       dockApps: synthetic ? nil : dockApps(), providerCalls: synthetic ? nil : 1,
                                                       configuredCraftActions: synthetic || configuredCraftRuntime == nil ? nil : (injector.configuredCraftReady ? 2 : 1),
                                                       extendedDesktopControl: synthetic ? nil : 1, appActivation: synthetic ? nil : 1,
-                                                      displayScopedAppActivation: synthetic ? nil : 1)
+                                                      displayScopedAppActivation: synthetic ? nil : 1, globalWindowFocus: synthetic ? nil : 1)
         decorateActivationWindows(&list)
         return StreamMessage(kind: .windowList, timestamp: Date().timeIntervalSince1970, isKeyframe: false,
                              payload: Wire.encode(list))

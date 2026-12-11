@@ -146,6 +146,10 @@ struct FixtureSentry {
         let peerB = PeerStreamSession(.init(source: .desktop, generation: "B", epoch: epoch("B"), display: .init(displayID: 2, inventoryID: revision)), snapshot: snapshot)
         let connection = NWConnection()
         check(list(coordinator.listMessage()).activationWindowIDs == [7, 9], "primary candidates include unchanged four-point edge")
+        check(list(coordinator.listMessage()).globalWindowFocus == 1, "production catalogs advertise verified exact global focus")
+        coordinator.synthetic = true
+        check(list(coordinator.listMessage()).globalWindowFocus == nil, "synthetic catalogs cannot advertise exact global focus")
+        coordinator.synthetic = false
         check(list(coordinator.peerCatalog(to: connection, lane: peerA)).activationWindowIDs == [7, 9], "peer A own scope")
         check(list(coordinator.peerCatalog(to: connection, lane: peerB)).activationWindowIDs == [8], "peer B replaces primary candidates after decorate")
         let selectedDisplay = peerA.state.display

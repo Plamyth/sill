@@ -161,6 +161,7 @@ public struct WindowList: Codable {
     public var displayScopedAppActivation: Int?
     /// Physical desktop activation candidates for this list's display/inventory/epoch; nil is unconfirmed or legacy.
     public var activationWindowIDs: [UInt32]?
+    public var globalWindowFocus: Int?
     public var configuredCraftActions: Int?
     public var audioPrivacy: AudioPrivacyState?
 
@@ -195,7 +196,7 @@ public struct WindowList: Codable {
                 displaySelection: Int? = nil, displays: [DisplayInfo]? = nil, displayInventoryID: UUID? = nil,
                 activeDisplayID: UInt32? = nil, desktopSelectionRequired: Bool? = nil,
                 dockApps: [AppInfo]? = nil, providerCalls: Int? = nil, configuredCraftActions: Int? = nil,
-                sourceSelectionAdmission: SourceSelectionAdmission? = nil, extendedDesktopControl: Int? = nil, appActivation: Int? = nil, displayScopedAppActivation: Int? = nil, activationWindowIDs: [UInt32]? = nil) {
+                sourceSelectionAdmission: SourceSelectionAdmission? = nil, extendedDesktopControl: Int? = nil, appActivation: Int? = nil, displayScopedAppActivation: Int? = nil, activationWindowIDs: [UInt32]? = nil, globalWindowFocus: Int? = nil) {
         self.macName = macName; self.windows = windows; self.active = active; self.launchID = launchID
         self.hostVersion = hostVersion; self.protocol = `protocol`; self.gestures = gestures
         self.selectionRevision = selectionRevision
@@ -217,6 +218,7 @@ public struct WindowList: Codable {
         self.appActivation = appActivation
         self.displayScopedAppActivation = displayScopedAppActivation
         self.activationWindowIDs = activationWindowIDs
+        self.globalWindowFocus = globalWindowFocus
         self.configuredCraftActions = configuredCraftActions
         self.sourceSelectionAdmission = sourceSelectionAdmission
     }

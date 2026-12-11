@@ -47,6 +47,9 @@ struct Owner { var bundleIdentifier = "com.example.app"; var processID: pid_t = 
 final class Window { var owningApplication: Owner? = Owner() }
 final class AXUIElement {}
 @MainActor final class WindowSizer {
+    static var liveFrame: CGRect? = CGRect(x: 20, y: 20, width: 400, height: 300)
+    static var onLiveRead: (() -> Void)?
+    static func liveBounds(of id: UInt32) -> CGRect? { onLiveRead?(); return liveFrame }
     static var raised = 0, keyed = 0
     static var raiseSuccess = true
     static var onRaise: (() -> Void)?
@@ -69,10 +72,12 @@ func CGDisplayBounds(_ id: UInt32) -> CGRect { CGRect(x: 0, y: 0, width: 640, he
 @MainActor final class NativeDisplayApplicationActivation {
     static var calls = 0
     static var result: ApplicationActivationResult.Status = .activated
+    static var lastBounds: CGRect?
     init(bundleID: String, sizer: WindowSizer, displayMembership: ((CGRect, CGRect) -> Bool)? = nil) {}
     func perform(_ request: ActivateApplication, bounds: CGRect, current: @escaping @MainActor () -> Bool) async -> ApplicationActivationResult.Status {
         guard current() else { return .refused }
         Self.calls += 1
+        Self.lastBounds = bounds
         return Self.result
     }
 }
@@ -161,6 +166,8 @@ final class Server {
             NSWorkspace.shared.callbacks = []; NSWorkspace.shared.opens = 0; NSWorkspace.shared.installed = true; NSWorkspace.shared.onLookup = nil
             NSRunningApplication.apps = [app]
             WindowSizer.raised = 0; WindowSizer.keyed = 0; WindowSizer.raiseSuccess = true; WindowSizer.onRaise = nil
+            WindowSizer.liveFrame = CGRect(x: 20, y: 20, width: 400, height: 300); WindowSizer.onLiveRead = nil
+            NativeDisplayApplicationActivation.calls = 0; NativeDisplayApplicationActivation.result = .activated
             return (host, connection, lane, ActivateApplication(requestID: UUID(), bundleID: "com.example.app", generation: lane.generation, videoEpoch: lane.epoch?.id), app)
         }
         func settle(_ app: NSRunningApplication?) async {
@@ -178,6 +185,24 @@ final class Server {
                 host.send(request, connection: connection); await settle(app)
                 check(NativeDisplayApplicationActivation.calls == 1 && host.server.sent.last?.status == status, "exact global result comes from verified Native focus " + status.rawValue)
                 check(NSWorkspace.shared.opens == 0 && lane.epoch == epoch && lane.source == source && lane.displayID == 1, "exact global focus preserves capture and never reopens application")
+            }
+            for state in ["other physical display", "unknown frame", "off all displays", "tied displays", "inventory changed", "window moved display"] {
+                let (host, connection, lane, original, app) = setup()
+                var request = original; request.windowID = 12
+                let a = CGRect(x: 0, y: 0, width: 640, height: 480), b = CGRect(x: 640, y: 0, width: 640, height: 480)
+                host.catalog.physicalFrames = [1: a, 2: b]
+                WindowSizer.liveFrame = CGRect(x: 700, y: 20, width: 400, height: 300)
+                if state == "unknown frame" { WindowSizer.liveFrame = nil }
+                if state == "off all displays" { WindowSizer.liveFrame = CGRect(x: 2000, y: 20, width: 100, height: 100) }
+                if state == "tied displays" { WindowSizer.liveFrame = CGRect(x: 590, y: 20, width: 100, height: 100) }
+                host.send(request, connection: connection)
+                if state == "inventory changed" { host.catalog.displayInventory.revision = UUID() }
+                if state == "window moved display" { WindowSizer.liveFrame = CGRect(x: 20, y: 20, width: 400, height: 300) }
+                await settle(app)
+                let success = state == "other physical display"
+                check((host.server.sent.last?.status == .activated) == success && NativeDisplayApplicationActivation.calls == (success ? 1 : 0), "global physical target admission " + state)
+                if success { check(NativeDisplayApplicationActivation.lastBounds == b && lane.displayID == 1, "actual focus display differs from unchanged capture display") }
+                check(NSWorkspace.shared.opens == 0 && app.activations == 0 && lane.source == .desktop, "global target never reopens or changes capture " + state)
             }
             NativeDisplayApplicationActivation.result = .activated
             print("\(checks - failures) passed, \(failures) failed; exact global routing; inert adapters")
@@ -234,7 +259,7 @@ final class Server {
         do {
             let (host, connection, _, original, app) = setup()
             host.applicationActivation = ApplicationActivationController<ObjectIdentifier>(timeout: .milliseconds(20))
-            host.sizer.onResolve = { Thread.sleep(forTimeInterval: 0.04) }
+            WindowSizer.onLiveRead = { Thread.sleep(forTimeInterval: 0.04) }
             var request = original; request.windowID = 12
             host.send(request, connection: connection); await settle(app)
             precondition(app.activations == 0 && WindowSizer.raised == 0 && WindowSizer.keyed == 0)
@@ -279,7 +304,7 @@ final class Server {
             host.send(request, connection: connection)
             precondition(NSWorkspace.shared.opens == 0 && app.activations == 0)
         }
-        for action in ["exact", "foreign", "gone", "duplicate PID", "stale callback", "resolve revoke", "activate revoke", "raise revoke", "activate false", "raise false"] {
+        for action in ["exact", "foreign", "gone", "duplicate PID", "stale callback"] {
             let (host, connection, lane, original, app) = setup()
             lane.source = .window(77)
             lane.epoch = VideoEpoch(generation: lane.generation, source: lane.source, geometry: .init(x: 0, y: 0, width: 640, height: 480), width: 640, height: 480)
@@ -289,23 +314,17 @@ final class Server {
             case "foreign": host.catalog.windows[12]?.owningApplication?.bundleIdentifier = "other"
             case "gone": host.catalog.windows.removeAll()
             case "duplicate PID": NSRunningApplication.apps.append(NSRunningApplication())
-            case "resolve revoke": host.sizer.onResolve = { SessionLock.shared.allowed = false }
-            case "activate revoke": app.onActivate = { SessionLock.shared.allowed = false }
-            case "raise revoke": WindowSizer.onRaise = { SessionLock.shared.allowed = false }
-            case "activate false": app.success = false
-            case "raise false": WindowSizer.raiseSuccess = false
             default: break
             }
             host.send(request, connection: connection)
-            if !NSWorkspace.shared.callbacks.isEmpty {
-                if action == "stale callback" { host.catalog.windows.removeAll() }
-                await settle(app)
-            }
+            if action == "stale callback" { host.catalog.windows.removeAll() }
+            await settle(app)
             if action == "exact" {
-                precondition(app.activations == 1 && WindowSizer.raised == 1 && WindowSizer.keyed == 1 && host.server.sent.last?.status == .activated)
+                precondition(NativeDisplayApplicationActivation.calls == 1 && host.server.sent.last?.status == .activated)
             } else {
-                precondition(WindowSizer.keyed == 0 && host.server.sent.last?.status != .activated, action)
+                precondition(NativeDisplayApplicationActivation.calls == 0 && host.server.sent.last?.status != .activated, action)
             }
+            precondition(NSWorkspace.shared.opens == 0 && app.activations == 0 && WindowSizer.raised == 0 && WindowSizer.keyed == 0, "exact focus effects belong exclusively to Native helper")
             precondition(lane.source == .window(77) && lane.epoch == host.videoEpoch && lane.selectionRevision == "unchanged")
         }
         do {
