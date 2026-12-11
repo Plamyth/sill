@@ -137,17 +137,39 @@ struct DisplayScopedApplicationActivation<Element> {
                     if attempt < 15 { await pause(); continue }
                     return failed("restore-unconfirmed")
                 }
+                var confirmationPauses = 6
+                func targetAfterEffectIsCurrent() async -> Bool {
+                    while !targetIsCurrent() {
+                        guard targetFailure == "frame" else { return false }
+                        guard current() else { targetFailure = "current-state"; return false }
+                        guard runningPIDs() == [pid] else { targetFailure = "pid"; return false }
+                        guard confirmationPauses > 0 else { return false }
+                        confirmationPauses -= 1
+                        await pause()
+                    }
+                    return true
+                }
                 guard raise(element) else { return failed("raise") }
-                guard targetIsCurrent() else { return current() ? failed(targetFailure) : .refused }
+                guard await targetAfterEffectIsCurrent() else { return current() ? failed(targetFailure) : .refused }
                 makeKey(element)
-                guard targetIsCurrent() else { return current() ? failed(targetFailure) : .refused }
+                guard await targetAfterEffectIsCurrent() else { return current() ? failed(targetFailure) : .refused }
                 guard activate(pid) else { return failed("activate") }
+                var focusFailure = "focus-timeout"
                 for _ in 0..<6 {
-                    guard targetIsCurrent() else { return current() ? failed(targetFailure) : .refused }
-                    if focused(element, pid), targetIsCurrent() { return .activated }
+                    guard await targetAfterEffectIsCurrent() else { return current() ? failed(targetFailure) : .refused }
+                    focusFailure = "focus-timeout"
+                    if focused(element, pid) {
+                        if targetIsCurrent() { return .activated }
+                        guard targetFailure == "frame" else { return current() ? failed(targetFailure) : .refused }
+                        guard current() else { return .refused }
+                        guard runningPIDs() == [pid] else { return failed("pid") }
+                        focusFailure = "frame"
+                    }
+                    guard confirmationPauses > 0 else { break }
+                    confirmationPauses -= 1
                     await pause()
                 }
-                return current() ? failed("focus-timeout") : .refused
+                return current() ? failed(focusFailure) : .refused
             }
             if !launched, restoringID == nil {
                 let minimized = snapshot.filter { window in

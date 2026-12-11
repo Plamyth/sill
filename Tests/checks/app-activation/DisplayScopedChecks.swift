@@ -12,6 +12,7 @@ import StreamProtocol
         var effects: [String] = [], pauses = 0, reads = 0
         var focusOK = true, moveOK = true, raiseOK = true, activateOK = true, resolveOK = true
         var launchPID: Int32? = 51, onLaunch: (() -> Void)?, onRead: (() -> Void)?, onFrame: (() -> Void)?
+        var onFocused: (() -> Void)?
         var onMove: (() -> Void)?, onRaise: (() -> Void)?, onKey: (() -> Void)?, onActivate: (() -> Void)?, onPause: (() -> Void)?
         var snapshotOK = true, frameOK = true
         var failures: [String] = []
@@ -38,7 +39,7 @@ import StreamProtocol
             }, raise: { token in self.effects.append("raise:\(token)"); self.onRaise?(); return self.raiseOK },
             makeKey: { token in self.effects.append("key:\(token)"); self.onKey?() },
             activate: { pid in self.effects.append("activate:\(pid)"); self.onActivate?(); return self.activateOK },
-            focused: { _, _ in self.focusOK }, pause: { self.pauses += 1; self.onPause?(); await Task.yield() }, reportFailure: { self.failures.append($0) })
+            focused: { _, _ in self.onFocused?(); return self.focusOK }, pause: { self.pauses += 1; self.onPause?(); await Task.yield() }, reportFailure: { self.failures.append($0) })
         }
         func perform(_ id: UInt32? = nil) async -> ApplicationActivationResult.Status {
             await operation().perform(windowID: id, bounds: target, current: { self.allowed })
@@ -47,6 +48,45 @@ import StreamProtocol
     @MainActor static func main() async {
         var checks = 0
         func check(_ value: Bool, _ label: String) { checks += 1; precondition(value, label) }
+        if CommandLine.arguments.contains("--post-effect-only") {
+            let all = ["raise:1", "key:1", "activate:42"]
+            for state in ["raise transient", "key transient", "activate transient", "final transient", "raise permanent", "key permanent", "activate permanent", "final permanent", "cancel after raise", "PID after key", "outside after raise", "ordinary before effects", "shared transient", "shared exhausted", "focus budget", "final focus lost"] {
+                let d = Desktop()
+                let obscure = { d.frameOK = false }
+                if state.hasPrefix("raise ") || state == "cancel after raise" { d.onRaise = obscure }
+                if state.hasPrefix("key ") || state == "PID after key" { d.onKey = obscure }
+                if state.hasPrefix("activate ") || state == "focus budget" { d.onActivate = obscure }
+                if state.hasPrefix("final ") { d.onFocused = { d.frameOK = false; d.onFocused = nil } }
+                if state == "ordinary before effects" { d.frameOK = false }
+                if state == "outside after raise" { d.onRaise = { d.live[1] = CGRect(x: 30, y: 30, width: 400, height: 300) } }
+                if state == "shared transient" || state == "shared exhausted" {
+                    d.onRaise = obscure; d.onKey = obscure; d.onActivate = obscure
+                }
+                if state == "focus budget" { d.focusOK = false }
+                d.onPause = {
+                    if state.contains("transient") || state == "focus budget" || state == "final focus lost" { d.frameOK = true }
+                    if state == "cancel after raise" { d.allowed = false }
+                    if state == "PID after key" { d.pids = [43] }
+                    if state == "shared exhausted" && [4, 7].contains(d.pauses) { d.frameOK = true }
+                    if state == "final focus lost" { d.focusOK = false }
+                }
+                let result = await d.perform(1)
+                let success = state.contains("transient")
+                check((result == .activated) == success, "post-effect confirmation " + state)
+                check(d.pauses <= 6, "one existing confirmation pause budget " + state)
+                check(d.effects == Array(all.prefix(d.effects.count)) && d.effects.count <= 3, "effects once in order, no move/launch/restore/replay " + state)
+                if success || state.hasPrefix("final ") || state == "focus budget" { check(d.effects == all, "all effects issued once " + state) }
+                if state == "cancel after raise" { check(result == .refused && d.effects == ["raise:1"], "cancel stops all later effects") }
+                if state == "PID after key" { check(d.failures == ["pid"] && d.effects == ["raise:1", "key:1"], "PID change stops activation") }
+                if state == "outside after raise" { check(d.pauses == 0 && d.failures == ["placement"] && d.effects == ["raise:1"], "known other-display frame is immediate terminal failure") }
+                if state == "ordinary before effects" { check(d.pauses == 0 && d.effects.isEmpty && d.failures == ["frame"], "ordinary visible pre-effect failure remains immediate") }
+                if state == "shared exhausted" { check(d.pauses == 6 && d.effects == ["raise:1", "key:1"], "budget never resets between effects") }
+                if state == "focus budget" || state == "final focus lost" { check(d.pauses == 6 && d.failures == ["focus-timeout"], "focus must be reobserved after any pause") }
+                if state.contains("permanent") { check(d.pauses == 6 && d.failures == ["frame"], "permanent unknown stays failed") }
+            }
+            print("PASS \(checks) post-effect read-only confirmation checks; inert adapter; actual OS effects 0")
+            return
+        }
         let diagnosticsOnly = CommandLine.arguments.contains("--diagnostics-only")
         if diagnosticsOnly {
             for reason in ["sc-snapshot", "pid", "no-target-window", "resolve", "frame", "placement", "raise", "activate", "focus-timeout"] {

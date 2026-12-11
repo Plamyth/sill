@@ -14,10 +14,12 @@ parser.add_argument('--activation-only', action='store_true')
 parser.add_argument('--diagnostics-only', action='store_true')
 parser.add_argument('--minimized-checks', action='store_true')
 parser.add_argument('--restore-settle-checks', action='store_true')
+parser.add_argument('--post-effect-checks', action='store_true')
 args = parser.parse_args()
 assert not args.diagnostics_only or args.activation_only
 assert not args.minimized_checks or args.activation_only
 assert not args.restore_settle_checks or args.activation_only
+assert not args.post_effect_checks or args.activation_only
 out = args.output.resolve()
 base = Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/display-scoped-activation-20261210')
 assert base in out.parents or (args.activation_only and Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/host247-activation-failure-20261211') in out.parents)
@@ -42,6 +44,8 @@ def run(name, command):
 helper = ROOT / 'Sources/SillHost/DisplayScopedApplicationActivation.swift'
 run('helper-compile', flags + link + [str(helper), str(ROOT / 'Tests/checks/app-activation/DisplayScopedChecks.swift'), '-o', str(out / 'helper')])
 run('helper', [str(out / 'helper')] + (['--diagnostics-only'] if args.diagnostics_only else []))
+if args.post_effect_checks:
+    run('helper-post-effect', [str(out / 'helper'), '--post-effect-only'])
 native = (ROOT / 'Sources/SillHost/NativeDisplayApplicationActivation.swift').read_text()
 native = '\n'.join(line for line in native.splitlines() if not line.startswith('import ')).replace('CGWindowListCopyWindowInfo(', 'inertCGWindowListCopyWindowInfo(')
 fixture = (ROOT / 'Tests/checks/app-activation/NativeDisplayFixture.swift').read_text().replace('__PRODUCTION_NATIVE__', native)
