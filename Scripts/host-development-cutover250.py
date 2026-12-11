@@ -43,18 +43,18 @@ PRODUCT_TREE = '2f814e72e974d4a551a2734ca1af007fe53c7cb9'
 TEAM = 'ZPTXHJ866D'
 BUNDLE = 'com.ambrion.sillcanvas.mac'
 CANDIDATE_PINS = {
-    'mainSHA256': None,
-    'mainCDHash': None,
+    'mainSHA256': '89c24244a6b8dd690d8fd30c1f90d08333a365a7102cd0d2927e3cc9258826a0',
+    'mainCDHash': '13fc26e7efea7b74453142362d1e0f84ea8bc85a',
     'helperSHA256': '1438149a8959b375ee28b3599e88f5ec619a3bbf2131588b2d75835d8fdc7e38',
     'helperCDHash': '267031d70be5079a06fd2aa59d7a805f6530e909',
 }
 OLD_CDHASH = 'a9d69f5271648b3a65bc28c8b479da52277bf904'
 OLD_CORE_VERIFIER = 'af7e72bd53cb50ac333521f9eb52430775c41d8e958f5b2c7372f9beac3c2405'
 OLD_INVENTORY = '387b6790cd7d5ac1d456e14145d887a86b12eb7a4281497c2d0e2bf2f9151438'
-CANDIDATE_INVENTORY = None
+CANDIDATE_INVENTORY = 'ec0b88e79a5b292d81c1e5985ec9512d2da86e454f4d171a07dfa45af61bfd4d'
 EVIDENCE_PINS = {
-    'candidate250.json': None,
-    'candidate250-inventory.json': None,
+    'candidate250.json': 'd3979063368d13f41c89424229ac158e41dae8f2bafa0fe7610d081f1f6771c9',
+    'candidate250-inventory.json': 'ab8534934ed10e24eb4e390bbc43db09a3023d183964ab8de2e821f9630cd234',
     'rollback249-readback.json': 'c7a3058089ab84e935396b28964e900ac587bbc4ac7c49a9ae19f4ebe9757042',
     'rollback249-inventory.json': 'eef0242328925011d77530910f29dbf84d438e57152b618643d1be84c73e168c',
 }

@@ -44,24 +44,24 @@ def fixture_configuration(root):
 
 
 class UnconfiguredTests(unittest.TestCase):
-    def test_confirmed_evidence_paths_do_not_finalize_product_or_signature_pins(self):
+    def test_frozen_configuration_does_not_supply_slot_or_loaded_proof(self):
         self.assertEqual(m.EVIDENCE, Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/host250-global-window-focus-20261211/final250'))
         self.assertEqual(m.CANDIDATE, m.EVIDENCE / 'candidate250.app')
-        with self.assertRaisesRegex(m.Held, 'configuration-incomplete') as held:
-            m.require_exact_configuration()
-        missing = held.exception.details['missingPins']
-        self.assertEqual(len(missing), 5)
-        self.assertNotIn('EVIDENCE', missing)
-        self.assertNotIn('CANDIDATE', missing)
-        self.assertNotIn('PRODUCT_COMMIT', missing)
-        self.assertNotIn('PRODUCT_TREE', missing)
-        self.assertNotIn('PRODUCT_REPO', missing)
-        self.assertNotIn('OLD_CORE_VERIFIER', missing)
-        for name in ('candidate250.json', 'candidate250-inventory.json'):
-            self.assertIsNone(m.EVIDENCE_PINS[name])
-        for name in ('rollback249-readback.json', 'rollback249-inventory.json'):
-            self.assertNotIn('EVIDENCE_PINS.' + name, missing)
+        m.require_exact_configuration()
+        with patch.object(m, 'app_lock') as lock, patch.object(m, 'read_ref') as read, \
+             patch.object(m.Native, 'command') as native:
+            out = io.StringIO()
+            with contextlib.redirect_stdout(out):
+                code = m.main([])
+            value = json.loads(out.getvalue())
+            self.assertEqual(code, 0)
+            self.assertEqual(value['status'], 'held')
+            self.assertEqual(value['reason'], 'fresh-jointSlot250-and-operating-loaded-core-proof-required')
+            self.assertFalse(value['runEligible'])
+            self.assertEqual(value['effects'], 0)
+            lock.assert_not_called(); read.assert_not_called(); native.assert_not_called()
 
+    @patch.dict(m.CANDIDATE_PINS, {'mainCDHash': None})
     def test_default_slot_run_and_resume_are_held_before_effects(self):
         argv_cases = ([], ['--slot', '/fixture/missing', '--slot-sha256', '0' * 64],
                       ['--run', '--slot', '/fixture/missing', '--slot-sha256', '0' * 64],
@@ -83,6 +83,7 @@ class UnconfiguredTests(unittest.TestCase):
                 self.assertEqual(out.getvalue(), '')
                 lock.assert_not_called(); read.assert_not_called(); native.assert_not_called()
 
+    @patch.dict(m.CANDIDATE_PINS, {'mainCDHash': None})
     def test_direct_entries_are_held_before_lock_slot_or_artifact_reads(self):
         with patch.object(m, 'app_lock') as lock, patch.object(m, 'read_ref') as read, \
              patch.object(m, 'inventory') as inventory:
