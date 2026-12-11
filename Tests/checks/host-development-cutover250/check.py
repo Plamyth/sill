@@ -50,11 +50,11 @@ class UnconfiguredTests(unittest.TestCase):
         with self.assertRaisesRegex(m.Held, 'configuration-incomplete') as held:
             m.require_exact_configuration()
         missing = held.exception.details['missingPins']
-        self.assertEqual(len(missing), 7)
+        self.assertEqual(len(missing), 5)
         self.assertNotIn('EVIDENCE', missing)
         self.assertNotIn('CANDIDATE', missing)
-        self.assertIsNone(m.PRODUCT_COMMIT)
-        self.assertIsNone(m.PRODUCT_TREE)
+        self.assertNotIn('PRODUCT_COMMIT', missing)
+        self.assertNotIn('PRODUCT_TREE', missing)
         self.assertNotIn('PRODUCT_REPO', missing)
         self.assertNotIn('OLD_CORE_VERIFIER', missing)
         for name in ('candidate250.json', 'candidate250-inventory.json'):
