@@ -27,15 +27,44 @@ final class NativeDisplayApplicationActivation {
     }
 
     private func snapshot() async -> [Operation.Window]? {
-        guard let content = await WindowCatalog.shareableContent(excludingDesktopWindows: false, onScreenWindowsOnly: true, timeout: 0.6) else { return nil }
-        let windows = content.windows.filter { WindowCatalog.isShareableWindow($0) && $0.isOnScreen && $0.windowLayer == 0 }
+        guard let content = await WindowCatalog.shareableContent(excludingDesktopWindows: false, onScreenWindowsOnly: false, timeout: 0.6) else { return nil }
+        let windows = content.windows
         guard Set(windows.map(\.windowID)).count == windows.count else { return nil }
         windowsByID = Dictionary(uniqueKeysWithValues: windows.map { ($0.windowID, $0) })
-        return windows.compactMap { window in
-            guard let owner = window.owningApplication,
-                  let frame = WindowSizer.liveBounds(of: window.windowID) else { return nil }
-            return Operation.Window(id: window.windowID, pid: owner.processID, frame: frame)
+        return windows.map { window in
+            let appWindow = WindowCatalog.isShareableWindow(window)
+            let visible = appWindow && window.isOnScreen && window.windowLayer == 0
+            return Operation.Window(id: window.windowID, pid: window.owningApplication?.processID ?? 0,
+                                    frame: visible ? (WindowSizer.liveBounds(of: window.windowID) ?? .null) : (appWindow ? window.frame : .null),
+                                    isVisible: visible, isApplicationWindow: appWindow)
         }
+    }
+
+    private func axWindowCount(_ pid: Int32) -> Int? {
+        let app = AXUIElementCreateApplication(pid)
+        AXUIElementSetMessagingTimeout(app, 0.05)
+        var value: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
+              let windows = value as? [AXUIElement] else { return nil }
+        return windows.count
+    }
+
+    private func restore(_ window: Operation.Window, bounds: CGRect,
+                         current: @escaping @MainActor () -> Bool) async -> Bool {
+        guard current(), AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(), runningPIDs() == [window.pid],
+              application?.isHidden == false, let first = await snapshot() else { return false }
+        guard current(), runningPIDs() == [window.pid],
+              let candidate = first.first(where: { $0.id == window.id && $0.pid == window.pid }),
+              candidate.isApplicationWindow, !candidate.isVisible, Operation.valid(candidate.frame), bounds.contains(candidate.frame),
+              let sc = windowsByID[window.id], let element = sizer.minimizedElement(for: sc), current(),
+              let second = await snapshot() else { return false }
+        guard current(), AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(), runningPIDs() == [window.pid],
+              application?.isHidden == false,
+              let fresh = second.first(where: { $0.id == window.id && $0.pid == window.pid }),
+              fresh.isApplicationWindow, !fresh.isVisible, Operation.valid(fresh.frame), bounds.contains(fresh.frame),
+              let latest = windowsByID[window.id], let matched = sizer.minimizedElement(for: latest), CFEqual(element, matched),
+              let frame = WindowSizer.frame(of: element), Operation.valid(frame), bounds.contains(frame), current() else { return false }
+        return WindowSizer.restoreMinimized(element)
     }
 
     private func liveFrame(_ window: Operation.Window, _ element: AXUIElement) -> CGRect? {
@@ -57,8 +86,16 @@ final class NativeDisplayApplicationActivation {
         guard AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(), current() else { return .refused }
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).filter { !$0.isTerminated }
         if apps.count == 1 { application = apps[0] }
-        let operation = Operation(runningPIDs: { self.runningPIDs() }, windows: { await self.snapshot() }, launch: { [self] in
-            guard current(), self.runningPIDs() == [],
+        var observedPreDispatchIDs: Set<UInt32> = []
+        let operation = Operation(runningPIDs: { self.runningPIDs() }, windows: { await self.snapshot() },
+        axWindowCount: { self.axWindowCount($0) }, launch: { [self] in
+            guard current(), let expected = self.runningPIDs(), expected.count <= 1 else { return nil }
+            if let pid = expected.first {
+                guard request.windowID == nil, let beforeOpen = await self.snapshot() else { return nil }
+                observedPreDispatchIDs.formUnion(beforeOpen.map(\.id))
+                guard !beforeOpen.contains(where: { $0.pid == pid && $0.isApplicationWindow }), self.axWindowCount(pid) == 0 else { return nil }
+            }
+            guard current(), self.runningPIDs() == expected,
                   let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: self.bundleID), current() else { return nil }
             let options = NSWorkspace.OpenConfiguration()
             options.activates = false
@@ -78,7 +115,9 @@ final class NativeDisplayApplicationActivation {
                         guard let reply = pending else { return }
                         pending = nil; timer.cancel()
                         guard let self, current(), error == nil, let app, !app.isTerminated,
-                              app.bundleIdentifier == self.bundleID, app.processIdentifier != WindowCatalog.ownPID else {
+                              app.bundleIdentifier == self.bundleID, app.processIdentifier != WindowCatalog.ownPID,
+                              expected.isEmpty || (self.runningPIDs() == expected && app.processIdentifier == expected.first &&
+                                                   app.launchDate == self.application?.launchDate) else {
                             reply.resume(returning: nil); return
                         }
                         self.application = app
@@ -93,7 +132,11 @@ final class NativeDisplayApplicationActivation {
         raise: { WindowSizer.raise($0) }, makeKey: { WindowSizer.makeKey($0) }, activate: { pid in
             guard let app = self.application, !app.isTerminated, app.processIdentifier == pid else { return false }
             return app.activate(options: [])
-        }, focused: { WindowSizer.hasKeyboardFocus($0, pid: $1) }, pause: { try? await Task.sleep(for: .milliseconds(100)) })
+        }, focused: { WindowSizer.hasKeyboardFocus($0, pid: $1) }, pause: { try? await Task.sleep(for: .milliseconds(100)) }, reportFailure: { reason in
+            print("[AppActivation] requestID=\(request.requestID.uuidString) reason=\(reason) scope=\(request.windowID == nil ? "app" : "window") displayScoped=\(request.displayID != nil && request.displayInventoryID != nil)")
+        }, preDispatchWindowIDs: { observedPreDispatchIDs }, restore: { window in
+            await self.restore(window, bounds: bounds, current: current)
+        })
         return await operation.perform(windowID: request.windowID, bounds: bounds, current: current)
     }
 }

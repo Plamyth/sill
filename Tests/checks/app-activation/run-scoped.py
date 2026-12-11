@@ -10,16 +10,25 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--output', required=True, type=Path)
 parser.add_argument('--sdk-output', required=True, type=Path)
 parser.add_argument('--protocol-output', type=Path)
+parser.add_argument('--activation-only', action='store_true')
+parser.add_argument('--diagnostics-only', action='store_true')
+parser.add_argument('--minimized-checks', action='store_true')
+parser.add_argument('--restore-settle-checks', action='store_true')
+parser.add_argument('--post-effect-checks', action='store_true')
 args = parser.parse_args()
+assert not args.diagnostics_only or args.activation_only
+assert not args.minimized_checks or args.activation_only
+assert not args.restore_settle_checks or args.activation_only
+assert not args.post_effect_checks or args.activation_only
 out = args.output.resolve()
 base = Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/display-scoped-activation-20261210')
-assert base in out.parents
+assert base in out.parents or (args.activation_only and Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/host247-activation-failure-20261211') in out.parents)
 out.mkdir(parents=True, exist_ok=True)
 sdk = args.sdk_output.resolve()
 assert base in sdk.parents
 protocol = args.protocol_output.resolve() if args.protocol_output else sdk
 assert base in protocol.parents
-flags = ['xcrun', 'swiftc', '-parse-as-library', '-module-cache-path', str(sdk / 'module-cache')]
+flags = ['xcrun', 'swiftc', '-parse-as-library', '-module-cache-path', str((out if args.activation_only else sdk) / 'module-cache')]
 link = ['-I', str(protocol), '-L', str(protocol), '-lStreamProtocol', '-Xlinker', '-rpath', '-Xlinker', str(protocol)]
 records = []
 env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1', SILL_TEST_LOOPBACK='1')
@@ -34,13 +43,49 @@ def run(name, command):
         raise SystemExit(p.returncode)
 helper = ROOT / 'Sources/SillHost/DisplayScopedApplicationActivation.swift'
 run('helper-compile', flags + link + [str(helper), str(ROOT / 'Tests/checks/app-activation/DisplayScopedChecks.swift'), '-o', str(out / 'helper')])
-run('helper', [str(out / 'helper')])
+run('helper', [str(out / 'helper')] + (['--diagnostics-only'] if args.diagnostics_only else []))
+if args.post_effect_checks:
+    run('helper-post-effect', [str(out / 'helper'), '--post-effect-only'])
 native = (ROOT / 'Sources/SillHost/NativeDisplayApplicationActivation.swift').read_text()
 native = '\n'.join(line for line in native.splitlines() if not line.startswith('import ')).replace('CGWindowListCopyWindowInfo(', 'inertCGWindowListCopyWindowInfo(')
 fixture = (ROOT / 'Tests/checks/app-activation/NativeDisplayFixture.swift').read_text().replace('__PRODUCTION_NATIVE__', native)
 (out / 'native.swift').write_text(fixture)
 run('native-compile', flags + link + [str(helper), str(out / 'native.swift'), '-o', str(out / 'native')])
-run('native', [str(out / 'native')])
+run('native', [str(out / 'native')] + (['--diagnostics-only'] if args.diagnostics_only else []))
+if args.restore_settle_checks:
+    run('native-restore-settle', [str(out / 'native'), '--restore-settle-only'])
+if args.minimized_checks:
+    run('native-minimized', [str(out / 'native'), '--minimized-only'])
+    sizer = (ROOT / 'Sources/SillHost/WindowSizer.swift').read_text()
+    start = sizer.index('    func minimizedElement(')
+    end = sizer.index('    /// Resolves `window`', start)
+    fixture = (ROOT / 'Tests/checks/app-activation/MinimizedMatcherFixture.swift').read_text().replace('__PRODUCTION_MINIMIZED_MATCHER__', sizer[start:end])
+    (out / 'minimized-matcher.swift').write_text(fixture)
+    run('minimized-matcher-compile', flags + [str(out / 'minimized-matcher.swift'), '-o', str(out / 'minimized-matcher')])
+    run('minimized-matcher', [str(out / 'minimized-matcher')])
+if args.diagnostics_only:
+    lines = [line for line in (out / 'native.log').read_text().splitlines() if line.startswith('[AppActivation]')]
+    expected = ['no-target-window', 'no-target-window', 'resolve', 'frame']
+    assert lines == ['[AppActivation] requestID=00000000-0000-0000-0000-000000000247 reason=' + code + ' scope=app displayScoped=true' for code in expected] + ['[AppActivation] requestID=00000000-0000-0000-0000-000000000247 reason=no-target-window scope=window displayScoped=false']
+    print('native-fixed-log-contract 0', flush=True)
+if args.activation_only:
+    # Compile current production files against the real macOS SDK without running native APIs.
+    support = out / 'sdk-support.swift'
+    support.write_text("""import AppKit
+import ApplicationServices
+import ScreenCaptureKit
+@MainActor enum WindowCatalog {
+    static let ownPID: Int32 = 99
+    static func isShareableWindow(_ window: SCWindow) -> Bool { false }
+    static func shareableContent(excludingDesktopWindows: Bool, onScreenWindowsOnly: Bool, timeout: TimeInterval) async -> SCShareableContent? { nil }
+}
+""")
+    production = [str(helper), str(ROOT / 'Sources/SillHost/NativeDisplayApplicationActivation.swift'), str(ROOT / 'Sources/SillHost/WindowSizer.swift')]
+    run('source-parse', ['xcrun', 'swiftc', '-frontend', '-parse', *production])
+    run('native-sdk-typecheck', flags + ['-typecheck', '-I', str(protocol), *production, str(support)])
+    receipt = {'records': records, 'sourceSHA256': {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in [helper, ROOT / 'Sources/SillHost/NativeDisplayApplicationActivation.swift', ROOT / 'Tests/checks/app-activation/DisplayScopedChecks.swift', ROOT / 'Tests/checks/app-activation/NativeDisplayFixture.swift', ROOT / 'Sources/SillHost/WindowSizer.swift', ROOT / 'Tests/checks/app-activation/MinimizedMatcherFixture.swift', Path(__file__)]}, 'actualNativeEffects': 0, 'deviceOrHostInstall': 0, 'physicalAcceptance': False}
+    (out / 'checks.json').write_text(json.dumps(receipt, indent=2) + '\n')
+    raise SystemExit(0)
 modules = next((sdk / 'sdk-contract').glob('*/debug/Modules'))
 binary_dir = modules.parent
 objects = sorted((binary_dir / 'StreamProtocol.build').glob('*.o')) + sorted((binary_dir / 'SillHostCore.build').glob('*.o')) + sorted((binary_dir / 'AudioSilence.build').rglob('*.o'))
