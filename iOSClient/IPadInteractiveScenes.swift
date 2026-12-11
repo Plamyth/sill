@@ -240,18 +240,25 @@ private struct SceneLifetimeObserver: UIViewRepresentable {
         private let attached: () -> Void
         private let disconnected: () -> Void
         private weak var scene: UIWindowScene?
-        private var token: NSObjectProtocol?
+        private var disconnectToken: NSObjectProtocol?
+        private var activationToken: NSObjectProtocol?
         private var attachGeneration: UInt64 = 0
+        private var attachedGeneration: UInt64?
         private var retired = false
 
         init(attached: @escaping () -> Void, disconnected: @escaping () -> Void) {
             self.attached = attached; self.disconnected = disconnected
             super.init(frame: .zero)
             isHidden = true; isUserInteractionEnabled = false
-            token = NotificationCenter.default.addObserver(forName: UIScene.didDisconnectNotification,
+            disconnectToken = NotificationCenter.default.addObserver(forName: UIScene.didDisconnectNotification,
                 object: nil, queue: .main) { [weak self] note in
                     guard let self, let scene = note.object as? UIWindowScene, scene === self.scene else { return }
                     self.retire()
+                }
+            activationToken = NotificationCenter.default.addObserver(forName: UIScene.didActivateNotification,
+                object: nil, queue: .main) { [weak self] note in
+                    guard let self, let scene = note.object as? UIWindowScene, scene === self.scene else { return }
+                    self.scheduleAttachment()
                 }
         }
         required init?(coder: NSCoder) { fatalError() }
@@ -264,18 +271,26 @@ private struct SceneLifetimeObserver: UIViewRepresentable {
         override func didMoveToWindow() {
             super.didMoveToWindow()
             attachGeneration &+= 1
-            guard !retired, let window, let scene = window.windowScene else { return }
-            self.scene = scene
+            guard let windowScene = window?.windowScene else { return }
+            scene = windowScene
+            scheduleAttachment()
+        }
+        private func scheduleAttachment() {
+            guard !retired, let window, let scene, window.windowScene === scene else { return }
             let generation = attachGeneration
             DispatchQueue.main.async { [weak self, weak window, weak scene] in
                 guard let self, let window, let scene, !self.retired,
-                      self.attachGeneration == generation, self.window === window,
-                      window.windowScene === scene, self.scene === scene,
+                      self.attachGeneration == generation, self.attachedGeneration != generation,
+                      self.window === window, window.windowScene === scene, self.scene === scene,
                       scene.activationState != .unattached else { return }
+                self.attachedGeneration = generation
                 self.attached()
             }
         }
-        deinit { if let token { NotificationCenter.default.removeObserver(token) } }
+        deinit {
+            if let activationToken { NotificationCenter.default.removeObserver(activationToken) }
+            if let disconnectToken { NotificationCenter.default.removeObserver(disconnectToken) }
+        }
     }
 }
 
