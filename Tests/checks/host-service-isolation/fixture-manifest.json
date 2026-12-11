@@ -1,0 +1,8 @@
+{
+  "schema": "ccr.host-service-fixture-manifest.v1",
+  "productSource": "18a607788de08d6195e094cbfc72e576fafb2143",
+  "preparedSHA256": "a33e3af11456b6e9fbf3f868095ea8787406fd9972a95082b99521ce1ae3045d",
+  "binarySHA256": "936d98f713a8e7588cfa17083118460cae418ca649b28bf13dbe6719a54f0f48",
+  "mainSHA256": "fe48091b5fd6b4577e2e6f094db7f6573ec7f4bd8ba4ef9bf494f70f979f45ad",
+  "purpose": "Git-bound native-contract binary and source artifacts; no runtime acceptance"
+}
