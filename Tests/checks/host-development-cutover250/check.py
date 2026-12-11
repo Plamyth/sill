@@ -79,7 +79,7 @@ class UnconfiguredTests(unittest.TestCase):
                 self.assertEqual(value['effects'], 0)
                 self.assertFalse(value['runEligible'])
                 self.assertFalse(value['nativeChecksRun'])
-                self.assertIn('PRODUCT_COMMIT', value['commandFailure']['missingPins'])
+                self.assertIn('CANDIDATE_PINS.mainCDHash', value['commandFailure']['missingPins'])
                 self.assertEqual(out.getvalue(), '')
                 lock.assert_not_called(); read.assert_not_called(); native.assert_not_called()
 
