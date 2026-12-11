@@ -140,6 +140,7 @@ final class Observer {
 import CoreGraphics
 class UIScene: NSObject {
     enum ActivationState { case unattached, foregroundActive }
+    static let didActivateNotification = Notification.Name("fixture.scene.activated")
     static let didDisconnectNotification = Notification.Name("fixture.scene.disconnected")
     var activationState = ActivationState.foregroundActive
 }

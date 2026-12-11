@@ -288,6 +288,16 @@ let unboundScene = UIWindowScene(); unboundScene.activationState = .unattached
 let unboundWindow = UIWindow(); unboundWindow.windowScene = unboundScene
 unattached.window = unboundWindow; unattached.didMoveToWindow(); drainAttach()
 check(currentAttaches == 1, "unattached OS scene is not connection admission")
+NotificationCenter.default.post(name: UIScene.didActivateNotification, object: previousScene)
+drainAttach()
+check(currentAttaches == 1, "another scene cannot retry this window's deferred attach")
+unboundScene.activationState = .foregroundActive
+NotificationCenter.default.post(name: UIScene.didActivateNotification, object: unboundScene)
+drainAttach()
+check(currentAttaches == 2, "restored native scene becomes admitted when activated without moving its window again")
+NotificationCenter.default.post(name: UIScene.didActivateNotification, object: unboundScene)
+drainAttach()
+check(currentAttaches == 2, "later foreground activity does not claim the same attachment again")
 let liveRegistry = IPadInteractiveScenes(), liveID = IPadSceneSlot.workspace(UUID()), liveOwner = UUID()
 let liveScene = UIWindowScene(), liveWindow = UIWindow(); liveWindow.windowScene = liveScene
 let live = LifetimeView(attached: { liveRegistry.claim(liveID, owner: liveOwner) },
