@@ -6,6 +6,8 @@
 """
 from pathlib import Path
 import argparse
+from contextlib import contextmanager
+import fcntl
 import datetime as dt
 import hashlib
 import json
@@ -29,6 +31,7 @@ CANDIDATE = EVIDENCE / 'candidate247.app'
 ROLLBACK = EVIDENCE.parent / 'host-freshness246-root-release-20261106/candidate246.app'
 OUTPUT = EVIDENCE.parent / 'host247-development-cutover-20261211'
 UPDATES = Path('/Users/ambrion/Library/Application Support/CCR Sill Updates')
+APP_LOCK = UPDATES / 'ccr-sill-app-cutover.lock'
 PRODUCT_REPO = Path('/Users/ambrion/.codex/worktrees/host247-pr119-package-20261210/sill')
 SUPPORT_REPO = Path('/Users/ambrion/.codex/worktrees/host247-development-cutover-20261211/sill')
 SUPPORT_BRANCH = 'codex/host247-development-cutover-20261211'
@@ -118,6 +121,10 @@ def read_ref(ref):
     return parse(data)
 
 
+def nonempty_text(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
 def hash_text(value, length=64):
     return isinstance(value, str) and re.fullmatch('[0-9a-f]{%d}' % length, value) is not None
 
@@ -142,16 +149,19 @@ def validate_slot(slot, now=None):
          0 < (end - start).total_seconds() <= 600, 'finite-current-slot-required')
     owner_keys = ('ownerThread', 'CoreOwnerThread', 'iPadOwnerThread')
     owners = [slot.get(key) for key in owner_keys]
-    need(all(isinstance(o, str) and o for o in owners) and len(set(owners)) == 3,
+    need(all(nonempty_text(o) for o in owners) and len(set(owners)) == 3,
          'three-current-owners-required')
     decision = slot.get('userDecisionRef')
-    need(isinstance(decision, str) and bool(decision.strip()), 'current-user-decision-required')
+    need(nonempty_text(decision), 'current-user-decision-required')
+    confirmations = slot.get('confirmations')
+    need(isinstance(confirmations, dict), 'current-owner-confirmation-required')
     for key in owner_keys:
-        confirmation = slot.get('confirmations', {}).get(key, {})
+        confirmation = confirmations.get(key, {})
+        need(isinstance(confirmation, dict), 'current-owner-confirmation-required')
         need(confirmation.get('ownerThread') == slot[key] and
              confirmation.get('slotID') == slot['slotID'] and
              confirmation.get('userDecisionRef') == decision and
-             confirmation.get('confirmed') is True and confirmation.get('confirmationRef'),
+             confirmation.get('confirmed') is True and nonempty_text(confirmation.get('confirmationRef')),
              'current-owner-confirmation-required')
     product, support = slot.get('productSource', {}), slot.get('supportSource', {})
     need(product.get('repo') == str(PRODUCT_REPO) and product.get('commit') == PRODUCT_COMMIT and
@@ -175,7 +185,7 @@ def validate_slot(slot, now=None):
     need(core.get('schema') == 'ccr.core-loaded247-slot-readback.v1', 'new247-loaded-core-required')
     fresh(core, slot, now)
     need(core.get('ownerThread') == slot['CoreOwnerThread'] and
-         core.get('recipientThread') == slot['ownerThread'] and core.get('confirmationRef'),
+         core.get('recipientThread') == slot['ownerThread'] and nonempty_text(core.get('confirmationRef')),
          'core-owner-proof-required')
     need(core.get('enabled') is True and type(core.get('leafCount')) is int and core['leafCount'] == 1 and
          core.get('actualOfficialCLIReadOnly') is True and core.get('loadedVerifierConfirmed') is True and
@@ -206,7 +216,7 @@ def validate_slot(slot, now=None):
                 'voicePreservationVerified', 'pairingPreservationVerified'):
         need(preservation.get(key) is True, 'preservation-state-unknown')
     need(hash_text(preservation.get('stateDigest')), 'preservation-state-digest-required')
-    need(recovery.get('independentRecoveryVerified') is True and recovery.get('recoveryRef') and
+    need(recovery.get('independentRecoveryVerified') is True and nonempty_text(recovery.get('recoveryRef')) and
          recovery.get('rollbackArtifactVerified') is True, 'independent-recovery-required')
     return core
 
@@ -341,15 +351,35 @@ class Native:
             same_process(self.observe(proof[key]['pid']), proof[key])
         code = ("(()=>{const p=app.plugins.plugins['codex-control-room'];return "
                 "{fingerprint:p?.runtimeSourceFingerprint,enabled:app.plugins.enabledPlugins.has('codex-control-room'),"
-                "leafCount:app.workspace.getLeavesOfType('codex-control-room').length,rendererPID:process.pid}})()")
+                "leafCount:app.workspace.getLeavesOfType('codex-control-room').length,rendererPID:process.pid,"
+                "provider:p?.commandGateway?.provider?.diagnostic?.()??null}})()")
         raw, _ = self.command('/Applications/Obsidian.app/Contents/MacOS/obsidian-cli', 'eval',
                               'vault=CARGO24_지식볼트', 'code=' + code)
         raw = raw.decode()
         marker = raw.rfind('=> ')
         need(marker >= 0, 'official-core-readback-missing')
         live = parse(raw[marker + 3:].strip())
-        need(live == dict(fingerprint=slot['CoreRuntimeSourceFingerprint'], enabled=True,
-                          leafCount=1, rendererPID=proof['rendererProcess']['pid']), 'loaded-core-changed')
+        expected = dict(fingerprint=slot['CoreRuntimeSourceFingerprint'], enabled=True,
+                        leafCount=1, rendererPID=proof['rendererProcess']['pid'])
+        need(isinstance(live, dict) and all(live.get(k) == v for k, v in expected.items()),
+             'loaded-core-changed')
+        provider = live.get('provider')
+        need(isinstance(provider, dict) and provider.get('runtimeSourceFingerprint') ==
+             proof['runtimeSourceFingerprint'] == live['fingerprint'], 'loaded-provider-changed')
+        verifier = provider.get('verifier')
+        need(isinstance(verifier, dict), 'loaded-verifier-diagnostic-missing')
+        need(verifier.get('moduleSHA256') == proof['verifierSHA256'] == slot['CoreVerifierSHA256'],
+             'loaded-verifier-module-mismatch')
+        need(verifier.get('helperSHA256') == proof['activeVerifierPins']['helperSHA256'] ==
+             proof['rollbackVerifierPins']['helperSHA256'] == CANDIDATE_PINS['helperSHA256'] and
+             verifier.get('helperCodeDirectoryHash') == proof['activeVerifierPins']['helperCDHash'] ==
+             proof['rollbackVerifierPins']['helperCDHash'] == CANDIDATE_PINS['helperCDHash'],
+             'loaded-verifier-helper-mismatch')
+        accepted = verifier.get('acceptedHostCodeDirectoryHashes')
+        required = {CANDIDATE_PINS['mainCDHash'], OLD_CDHASH}
+        need(isinstance(accepted, list) and all(hash_text(pin, 40) for pin in accepted) and
+             required.issubset(accepted) and proof['activeVerifierPins']['mainCDHash'] in accepted and
+             proof['rollbackVerifierPins']['mainCDHash'] in accepted, 'host247-verifier-not-loaded')
         rows = {r['pid']: r for r in self.processes()}
         cursor = proof['rendererProcess']['pid']
         seen = set()
@@ -590,7 +620,32 @@ def run_transaction(native, slot, refresh, new, old, journal, stage, backup):
         raise Held('cutover-failed-reconciliation-required' if rollback_failure else 'cutover-failed') from None
 
 
+@contextmanager
+def app_lock(path=None):
+    path = APP_LOCK if path is None else Path(path)
+    need(path.is_absolute() and path.parent.resolve() == path.parent and path.parent.is_dir(),
+         'app-resource-lock-parent-unavailable')
+    descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
+    try:
+        observed = os.fstat(descriptor)
+        need(stat.S_ISREG(observed.st_mode) and observed.st_uid == os.getuid() and
+             observed.st_nlink == 1, 'app-resource-lock-file-invalid')
+        try:
+            fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise Held('app-resource-busy') from None
+        need(inode(path) == (observed.st_dev, observed.st_ino), 'app-resource-lock-file-changed')
+        yield
+    finally:
+        os.close(descriptor)
+
+
 def execute(slot_path, slot_sha):
+    with app_lock():
+        return _execute_locked(slot_path, slot_sha)
+
+
+def _execute_locked(slot_path, slot_sha):
     slot = load_slot(slot_path, slot_sha)
     native = Native()
 

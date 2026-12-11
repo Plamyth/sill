@@ -14,6 +14,7 @@ import sys
 import tempfile
 import unittest
 import subprocess
+import select
 from unittest.mock import patch
 
 sys.dont_write_bytecode = True
@@ -197,8 +198,7 @@ class SlotTests(unittest.TestCase):
     def test_native_core_checks_same_operating_instance_and_live_fingerprint(self):
         native = m.Native()
         rows = [self.proof['obsidianProcess'], self.proof['rendererProcess']]
-        live = dict(fingerprint=self.slot['CoreRuntimeSourceFingerprint'], enabled=True,
-                    leafCount=1, rendererPID=201)
+        live = self.loaded_live()
         def observe(pid):
             return next((dict(r) for r in rows if r['pid'] == pid), None)
         with patch.object(m, 'sha', return_value='d' * 64), \
@@ -211,6 +211,114 @@ class SlotTests(unittest.TestCase):
             command.return_value = (('=> ' + json.dumps(live)).encode(), b'')
             with self.assertRaisesRegex(m.Held, 'loaded-core-changed'):
                 native.core(self.slot, self.proof)
+
+    def loaded_live(self):
+        return dict(fingerprint=self.slot['CoreRuntimeSourceFingerprint'], enabled=True,
+                    leafCount=1, rendererPID=201, provider=dict(
+                    runtimeSourceFingerprint=self.proof['runtimeSourceFingerprint'], verifier=dict(
+                    moduleSHA256=self.proof['verifierSHA256'],
+                    helperSHA256=m.CANDIDATE_PINS['helperSHA256'],
+                    helperCodeDirectoryHash=m.CANDIDATE_PINS['helperCDHash'],
+                    acceptedHostCodeDirectoryHashes=[m.OLD_CDHASH, m.CANDIDATE_PINS['mainCDHash'],
+                    '6d87abcba414d2a43f6a64c3fe250cba39cbd043'])))
+
+    def read_loaded(self, live):
+        native = m.Native()
+        rows = [self.proof['obsidianProcess'], self.proof['rendererProcess']]
+        def observe(pid):
+            return next((dict(r) for r in rows if r['pid'] == pid), None)
+        def query(*args):
+            result = live if 'provider:' in args[-1] else {k: v for k, v in live.items() if k != 'provider'}
+            return ('result => ' + json.dumps(result)).encode(), b''
+        with patch.object(m, 'sha', return_value=self.slot['CoreVerifierSHA256']), \
+             patch.object(native, 'observe', side_effect=observe), \
+             patch.object(native, 'processes', return_value=rows), \
+             patch.object(native, 'command', side_effect=query) as command:
+            native.core(self.slot, self.proof)
+            code = command.call_args.args[-1]
+            self.assertIn('provider:p?.commandGateway?.provider?.diagnostic?.()', code)
+            self.assertNotIn('require(', code)
+
+    def test_loaded_diagnostic_accepts_exact247_246_and_existing248(self):
+        live = self.loaded_live()
+        self.read_loaded(live)
+        live['provider']['verifier']['acceptedHostCodeDirectoryHashes'].reverse()
+        self.read_loaded(live)
+
+    def test_loaded_diagnostic_rejects_memory_disk_mismatch(self):
+        live = self.loaded_live()
+        live['provider']['verifier']['moduleSHA256'] = m.OLD_CORE_VERIFIER
+        with self.assertRaisesRegex(m.Held, 'loaded-verifier-module-mismatch'):
+            self.read_loaded(live)
+
+    def test_loaded_diagnostic_rejects_wrong_provider_fingerprint(self):
+        live = self.loaded_live()
+        live['provider']['runtimeSourceFingerprint'] = '0' * 64
+        with self.assertRaisesRegex(m.Held, 'loaded-provider-changed'):
+            self.read_loaded(live)
+
+    def test_loaded_diagnostic_rejects_helper_mismatch(self):
+        for key in ('helperSHA256', 'helperCodeDirectoryHash'):
+            live = self.loaded_live()
+            live['provider']['verifier'][key] = '0' * (64 if key == 'helperSHA256' else 40)
+            with self.subTest(field=key), self.assertRaisesRegex(m.Held, 'loaded-verifier-helper-mismatch'):
+                self.read_loaded(live)
+
+    def test_loaded_diagnostic_requires_both_pins(self):
+        for pins in ([m.OLD_CDHASH], [m.CANDIDATE_PINS['mainCDHash']], None, True, 'old246', ['invalid']):
+            live = self.loaded_live()
+            live['provider']['verifier']['acceptedHostCodeDirectoryHashes'] = pins
+            with self.subTest(pins=pins), self.assertRaisesRegex(m.Held, 'host247-verifier-not-loaded'):
+                self.read_loaded(live)
+
+    def test_loaded_diagnostic_old_single246_is_held_with_matching_disk_and_proof(self):
+        self.slot['CoreMainSHA256'] = self.slot['CoreVerifierSHA256'] = m.OLD_CORE_VERIFIER
+        self.proof['verifierSHA256'] = m.OLD_CORE_VERIFIER
+        live = self.loaded_live()
+        verifier = live['provider']['verifier']
+        verifier.pop('acceptedHostCodeDirectoryHashes')
+        verifier['hostCodeDirectoryHash'] = m.OLD_CDHASH
+        with self.assertRaisesRegex(m.Held, 'host247-verifier-not-loaded'):
+            self.read_loaded(live)
+
+    def test_loaded_diagnostic_missing_provider_or_verifier_is_held(self):
+        for provider, reason in ((None, 'loaded-provider-changed'),
+                                (dict(runtimeSourceFingerprint=self.proof['runtimeSourceFingerprint']),
+                                 'loaded-verifier-diagnostic-missing')):
+            live = self.loaded_live()
+            live['provider'] = provider
+            with self.subTest(provider=provider), self.assertRaisesRegex(m.Held, reason):
+                self.read_loaded(live)
+
+    def test_loaded_diagnostic_wrong_renderer_cannot_supply_valid_pins(self):
+        live = self.loaded_live()
+        live['rendererPID'] = 999
+        with self.assertRaisesRegex(m.Held, 'loaded-core-changed'):
+            self.read_loaded(live)
+
+    def test_confirmation_references_must_be_nonempty_strings(self):
+        for value in (None, '', '  ', True, 1, {'unresolved': True}, ['message-ref']):
+            for owner in self.slot['confirmations']:
+                self.slot['confirmations'][owner]['confirmationRef'] = value
+                with self.subTest(owner=owner, value=value), self.assertRaisesRegex(m.Held, 'confirmation'):
+                    self.validate()
+                self.slot['confirmations'][owner]['confirmationRef'] = 'mock-only'
+            self.proof['confirmationRef'] = value
+            self.slot['CoreReadbackReceipt'] = self.ref('core', self.proof)
+            with self.subTest(core=value), self.assertRaisesRegex(m.Held, 'core-owner-proof'):
+                self.validate()
+            self.proof['confirmationRef'] = 'mock-only'
+            self.slot['CoreReadbackReceipt'] = self.ref('core', self.proof)
+            self.slot['userDecisionRef'] = value
+            with self.subTest(decision=value), self.assertRaisesRegex(m.Held, 'user-decision'):
+                self.validate()
+            self.slot['userDecisionRef'] = 'mock-only-not-an-approval'
+
+    def test_confirmation_validation_is_not_owner_authentication(self):
+        self.validate()
+        self.slot['ownerThread'] = '  '
+        with self.assertRaisesRegex(m.Held, 'three-current-owners'):
+            self.validate()
 
     def test_core_pid_start_change_rejected_before_cli(self):
         native = m.Native()
@@ -278,6 +386,82 @@ class SlotTests(unittest.TestCase):
         self.assertEqual(error.exception.details['exitCode'], 7)
         self.assertNotIn('mock-sensitive-output', str(error.exception.details))
         self.assertEqual(len(error.exception.details['stderrSHA256']), 64)
+
+
+class AppLockTests(unittest.TestCase):
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory(dir=OUTPUT)
+        self.root = Path(self.tmp.name).resolve()
+        self.lock = self.root / 'fixed-app.lock'
+
+    def tearDown(self):
+        self.tmp.cleanup()
+
+    def child(self, hold=False):
+        return subprocess.Popen([sys.executable, '-B', str(Path(__file__).resolve()),
+                    '--lock-child' if hold else '--lock-probe', str(self.lock)],
+                    stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+    def probe(self):
+        child = self.child()
+        stdout, stderr = child.communicate(timeout=5)
+        self.assertEqual(child.returncode, 2, stderr)
+        self.assertEqual(stdout.strip(), 'app-resource-busy')
+
+    def test_lock_excludes_another_process_and_slot_before_validation(self):
+        holder = self.child(hold=True)
+        try:
+            readable, _, _ = select.select([holder.stdout], [], [], 5)
+            self.assertTrue(readable, 'fixture child handshake missing')
+            self.assertEqual(holder.stdout.readline().strip(), 'locked')
+            with patch.object(m, 'APP_LOCK', self.lock), patch.object(m, 'load_slot') as validate:
+                for slot in ('host247-slotA', 'host247-slotB'):
+                    with self.subTest(slot=slot), self.assertRaisesRegex(m.Held, 'app-resource-busy'):
+                        m.execute(self.root / slot, 'mock-only')
+                validate.assert_not_called()
+            self.probe()
+        finally:
+            holder.communicate(input='release\n', timeout=5)
+        self.assertEqual(holder.returncode, 0)
+
+    def test_no_ttl_break_or_new_nonce_and_process_exit_releases_same_inode(self):
+        holder = self.child(hold=True)
+        try:
+            readable, _, _ = select.select([holder.stdout], [], [], 5)
+            self.assertTrue(readable)
+            self.assertEqual(holder.stdout.readline().strip(), 'locked')
+            original = m.inode(self.lock)
+            os.utime(self.lock, (1, 1))
+            self.probe()
+            self.assertEqual(m.inode(self.lock), original)
+        finally:
+            holder.communicate(input='release\n', timeout=5)
+        with m.app_lock(self.lock):
+            self.assertEqual(m.inode(self.lock), original)
+        self.assertTrue(self.lock.exists())
+
+    def test_execute_holds_lock_through_rollback_and_settlement(self):
+        phases = []
+        def action(*args):
+            for phase in ('first-validation', 'effect-boundary', 'rollback', 'failure-settlement'):
+                phases.append(phase)
+                self.probe()
+            raise m.Held('mock-settled-failure')
+        with patch.object(m, 'APP_LOCK', self.lock), patch.object(m, '_execute_locked', side_effect=action):
+            with self.assertRaisesRegex(m.Held, 'mock-settled-failure'):
+                m.execute(self.root / 'host247-new-slot', 'mock-only')
+        self.assertEqual(len(phases), 4)
+        with m.app_lock(self.lock):
+            self.assertTrue(self.lock.exists())
+
+    def test_symlink_cannot_change_resource_lock(self):
+        target = self.root / 'other'
+        target.write_text('fixture-only')
+        self.lock.symlink_to(target)
+        with self.assertRaises(OSError):
+            with m.app_lock(self.lock):
+                self.fail('symlink lock accepted')
+        self.assertEqual(target.read_text(), 'fixture-only')
 
 
 class FakeNative:
@@ -513,11 +697,38 @@ class TransactionTests(unittest.TestCase):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) != 2:
-        raise SystemExit('usage: check.py STORAGE_ROUTED_OUTPUT_DIRECTORY')
-    OUTPUT = Path(sys.argv.pop()).resolve()
+    if len(sys.argv) == 3 and sys.argv[1] in ('--lock-child', '--lock-probe'):
+        lock = Path(sys.argv[2])
+        if not lock.is_absolute() or not lock.parent.resolve().is_relative_to(m.OUTPUT):
+            raise SystemExit('temporary fixture path required')
+        with patch.object(m.subprocess, 'run', side_effect=AssertionError('native subprocess forbidden')), \
+             patch.object(os, 'kill', side_effect=AssertionError('real signal forbidden')):
+            try:
+                with m.app_lock(lock):
+                    print('locked', flush=True)
+                    if sys.argv[1] == '--lock-child':
+                        sys.stdin.readline()
+            except m.Held as error:
+                print(str(error), flush=True)
+                raise SystemExit(2)
+        raise SystemExit(0)
+    if len(sys.argv) not in (2, 3) or len(sys.argv) == 3 and sys.argv[2] != '--findings':
+        raise SystemExit('usage: check.py STORAGE_ROUTED_OUTPUT_DIRECTORY [--findings]')
+    findings = len(sys.argv) == 3
+    OUTPUT = Path(sys.argv[1]).resolve()
+    sys.argv[1:] = []
     if OUTPUT != m.OUTPUT or not OUTPUT.is_dir():
         raise SystemExit('storage-route output directory required')
-    with patch.object(m.subprocess, 'run', side_effect=AssertionError('real subprocess forbidden')), \
+    with patch.object(m.subprocess, 'run', side_effect=AssertionError('real native subprocess forbidden')), \
          patch.object(os, 'kill', side_effect=AssertionError('real signal forbidden')):
+        if findings:
+            names = [name for name in dir(SlotTests) if name.startswith(('test_loaded_', 'test_confirmation_'))]
+            names += ['test_native_core_checks_same_operating_instance_and_live_fingerprint',
+                      'test_core_pid_start_change_rejected_before_cli', 'test_required_conditions',
+                      'test_each_owner_confirmation_required', 'test_core_proof_boundaries',
+                      'test_default_and_run_without_slot_have_no_native_effect']
+            suite = unittest.TestSuite(SlotTests(name) for name in names)
+            suite.addTests(unittest.defaultTestLoader.loadTestsFromTestCase(AppLockTests))
+            result = unittest.TextTestRunner(verbosity=2).run(suite)
+            raise SystemExit(0 if result.wasSuccessful() else 1)
         unittest.main(verbosity=2)
