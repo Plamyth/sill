@@ -15,7 +15,7 @@ Pstack Feature/architect의 관련 절차와 Ponytail 기존 구조 재사용을
 
 EVIDENCE는 `/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/host250-global-window-focus-20261211/final250`, CANDIDATE는 그 아래 candidate250.app으로 Root가 확정했다. 경로 확정은 해당 파일의 생성·서명·검수 완료를 의미하지 않는다.
 
-`PRODUCT_REPO`, `PRODUCT_COMMIT`, `PRODUCT_TREE`, `CANDIDATE_INVENTORY`, `OLD_CORE_VERIFIER`, `CANDIDATE_PINS.mainSHA256/mainCDHash`와 아래 두 `EVIDENCE_PINS`는 None이다. 총13개 구성 입력 중 경로2개와 원복 증거2개만 확정됐고 미확정은9개다. Root가 전달한 개발 후보 beaf3208/treeafe6406a와 PR124 공식 통합 f7c4c5b4는 최종250 source/서명 pin 확정과 구분하며 이 지원 상수에 채우지 않는다. OLD_CORE_VERIFIER도 Core 원담당의 실제 loaded 지원 자료를 받아 최종 확정한다.
+`PRODUCT_COMMIT`, `PRODUCT_TREE`, `CANDIDATE_INVENTORY`, `CANDIDATE_PINS.mainSHA256/mainCDHash`와 아래 두 `EVIDENCE_PINS`는 None이다. 총13개 구성 입력 중6개를 확정했고 미확정은7개다. PRODUCT_REPO는 `/Users/ambrion/.codex/worktrees/host250-global-window-focus-20261211/sill`이다. OLD_CORE_VERIFIER는 Root가 전달한 Core 원담당의 현재249 기준 loaded 회신값 `af7e72bd53cb50ac333521f9eb52430775c41d8e958f5b2c7372f9beac3c2405`로 고정했다. 이 기준값은 새250 수용 증거가 아니며 같은 값으로 새 loaded proof를 구성하면 거절한다. 새Core main/fingerprint 및 fresh250/249 지원 proof는 아직 미확정이다. 개발 후보 e0fcda46/tree2f814e72는 검수 중이므로 공식250 제품 상수에 채우지 않는다. 현재 Core 보존제품 a29b69c/52e44b93/package dfb4e490…와 일반Core source도 혼합하지 않는다.
 
 - candidate250.json
 - candidate250-inventory.json
@@ -46,7 +46,7 @@ main의 실제 바이트는 위 전체 inventory에 묶인다. Team ZPTXHJ866D, 
 
 새 `ccr.host250-development-slot.v1`와 host250- 접두사만 허용한다. current249는 실제PID/PPID/executable/started와249 CDHash/inventory, rollback249는 고정원복 path와 동일 신원이다. 새 ownerThread/CoreOwnerThread/iPadOwnerThread, userDecisionRef, 같은slot·현재결정에 결합된 confirmed/문자열 confirmationRef를 요구한다. 실제 owner/승인 참조의 사전 대조는 Root의 신뢰입력 경계이며 도구가 인증·승인을 생성하지 않는다.
 
-최대600초 구간과 잔여90초 초과, 각 proof의120초 fresh 검사를 유지한다. CoreReadbackReceipt는 `ccr.core-loaded250-slot-readback.v1`이며 실제 operating-core/공식CLI/같은Obsidian·renderer identity/기능활성/고정leaf1/commit/tree/main/verifier SHA/fingerprint를 요구한다. Native.core는 같은 renderer의 실제 closure diagnostic moduleSHA256/helperSHA/CDHash/acceptedHostCodeDirectoryHashes를 디스크 및 fresh proof와 다시 대조한다. 250과 원복249는 모두 필수이며 기존 추가 pin만으로 거절하지 않는다. OLD_CORE_VERIFIER는 Root가 실제 현재 baseline의 정확 SHA를 확정하기 전 None이며 임의 옛값으로 채우지 않는다. 이 지원본은 Core 코드를 바꾸지 않는다.
+최대600초 구간과 잔여90초 초과, 각 proof의120초 fresh 검사를 유지한다. CoreReadbackReceipt는 `ccr.core-loaded250-slot-readback.v1`이며 실제 operating-core/공식CLI/같은Obsidian·renderer identity/기능활성/고정leaf1/commit/tree/main/verifier SHA/fingerprint를 요구한다. Native.core는 같은 renderer의 실제 closure diagnostic moduleSHA256/helperSHA/CDHash/acceptedHostCodeDirectoryHashes를 디스크 및 fresh proof와 다시 대조한다. 250과 원복249는 모두 필수이며 기존 추가 pin만으로 거절하지 않는다. OLD_CORE_VERIFIER는 위 확정된 현재249 기준값이며 새250 지원이 확인된 verifierSHA/운영Core proof와 구분한다. 이 지원본은 Core 코드를 바꾸지 않는다.
 
 productSource와 supportSource의 HEAD/tree/clean/live sourceguard를 각각 요구한다. support의 정확 scriptSHA/branch/WT와 실제 __file__도 대조한다.
 
@@ -66,4 +66,4 @@ productSource와 supportSource의 HEAD/tree/clean/live sourceguard를 각각 요
 
 `python3 -B Tests/checks/host-development-cutover250/check.py STORAGE_ROUTED_OUTPUT`만 임시fixture 검사로 사용한다. output은 storage-route development-output CCR-Vision의 검증된 base 아래 host250-development-cutover-20261211이다. runner는 native subprocess.run/Popen, Native.command, os.kill을 차단한다. 임시flock도 같은Python내 별도fd만 사용하며 자식프로세스를 만들지 않는다. 실제운영 APP lock/intent/설정/프로세스/서명/GUI/Keychain/오디오/공유원장 쓰기는0이다. 새검사 통과는 전체독립검수 또는 실제환경 수용이 아니다.
 
-Root에 exact diff/3파일 SHA/미확정9입력/fixture실패와수정후로그를 반환한다. push/공식통합/실행은0으로 두며 최종exactpin입력뒤 Root가 검수·소스·서명상태를 확정한다.
+Root에 exact diff/3파일 SHA/미확정7입력/fixture실패와수정후로그를 반환한다. push/공식통합/실행은0으로 두며 최종exactpin입력뒤 Root가 검수·소스·서명상태를 확정한다.

@@ -50,12 +50,13 @@ class UnconfiguredTests(unittest.TestCase):
         with self.assertRaisesRegex(m.Held, 'configuration-incomplete') as held:
             m.require_exact_configuration()
         missing = held.exception.details['missingPins']
-        self.assertEqual(len(missing), 9)
+        self.assertEqual(len(missing), 7)
         self.assertNotIn('EVIDENCE', missing)
         self.assertNotIn('CANDIDATE', missing)
         self.assertIsNone(m.PRODUCT_COMMIT)
         self.assertIsNone(m.PRODUCT_TREE)
-        self.assertIsNone(m.OLD_CORE_VERIFIER)
+        self.assertNotIn('PRODUCT_REPO', missing)
+        self.assertNotIn('OLD_CORE_VERIFIER', missing)
         for name in ('candidate250.json', 'candidate250-inventory.json'):
             self.assertIsNone(m.EVIDENCE_PINS[name])
         for name in ('rollback249-readback.json', 'rollback249-inventory.json'):
@@ -191,6 +192,13 @@ class SlotSurfaceTests(unittest.TestCase):
         with patch.dict(self.proof, schema='ccr.core-loaded249-slot-readback.v1'):
             self.slot['CoreReadbackReceipt'] = self.ref('prior-core', self.proof)
             with self.assertRaisesRegex(m.Held, 'new250-loaded-core-required'): self.validate()
+
+    def test_baseline249_verifier_is_not_a_new250_loaded_proof(self):
+        self.slot['CoreVerifierSHA256'] = m.OLD_CORE_VERIFIER
+        self.proof['verifierSHA256'] = m.OLD_CORE_VERIFIER
+        self.slot['CoreReadbackReceipt'] = self.ref('old-verifier-core', self.proof)
+        with self.assertRaisesRegex(m.Held, 'host250-verifier-not-loaded'):
+            self.validate()
 
     def test_candidate_scope_and_current_rollback_generation_are_exact(self):
         for field in ('candidate', 'current249', 'rollback249'):

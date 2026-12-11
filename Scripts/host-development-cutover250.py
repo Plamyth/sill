@@ -35,7 +35,7 @@ APP_LOCK = UPDATES / 'ccr-sill-app-cutover.lock'
 INTENT_FILE = Path('/Users/ambrion/Library/Application Support/CodexControlRoom/audio-forwarding/intent.json')
 MEDIA_SHUTDOWN = 'authorized-exact-host-shutdown'
 PRESERVATION_AREAS = ('focus', 'remote', 'voice', 'pairing')
-PRODUCT_REPO = None
+PRODUCT_REPO = Path('/Users/ambrion/.codex/worktrees/host250-global-window-focus-20261211/sill')
 SUPPORT_REPO = Path('/Users/ambrion/.codex/worktrees/host250-development-cutover-20261211/sill')
 SUPPORT_BRANCH = 'codex/host250-development-cutover-20261211'
 PRODUCT_COMMIT = None
@@ -49,7 +49,7 @@ CANDIDATE_PINS = {
     'helperCDHash': '267031d70be5079a06fd2aa59d7a805f6530e909',
 }
 OLD_CDHASH = 'a9d69f5271648b3a65bc28c8b479da52277bf904'
-OLD_CORE_VERIFIER = None
+OLD_CORE_VERIFIER = 'af7e72bd53cb50ac333521f9eb52430775c41d8e958f5b2c7372f9beac3c2405'
 OLD_INVENTORY = '387b6790cd7d5ac1d456e14145d887a86b12eb7a4281497c2d0e2bf2f9151438'
 CANDIDATE_INVENTORY = None
 EVIDENCE_PINS = {
