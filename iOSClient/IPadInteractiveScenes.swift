@@ -271,7 +271,8 @@ private struct SceneLifetimeObserver: UIViewRepresentable {
         override func didMoveToWindow() {
             super.didMoveToWindow()
             attachGeneration &+= 1
-            scene = window?.windowScene
+            guard let windowScene = window?.windowScene else { return }
+            scene = windowScene
             scheduleAttachment()
         }
         private func scheduleAttachment() {

@@ -305,6 +305,7 @@ let live = LifetimeView(attached: { liveRegistry.claim(liveID, owner: liveOwner)
 live.window = liveWindow; live.didMoveToWindow(); drainAttach()
 let nativeControl = liveRegistry.client(for: liveID)!
 live.didMoveToWindow()
+live.window = nil; live.didMoveToWindow()
 NotificationCenter.default.post(name: UIScene.didDisconnectNotification, object: liveScene)
 drainAttach()
 check(nativeControl.ownerCloses == 1 && liveRegistry.slots.control == nil && liveRegistry.client(for: liveID) == nil, "final native close plus delayed attach leaves no retained connection")
