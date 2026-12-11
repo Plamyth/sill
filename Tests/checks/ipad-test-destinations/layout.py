@@ -51,8 +51,10 @@ assert 'Button("열기", systemImage: "arrow.up.forward.app")' in dock_menu
 assert "client.activateApplication(bundleID: app.bundleID)" in dock_menu
 assert dock.count("client.activateApplication(bundleID: app.bundleID)") == 2
 assert "client.select(" not in dock and "client.launch(" not in dock
+assert "applicationActivationMessage" not in dock and "Mac Dock 항목을 불러오는 중" not in dock
 inset = block(screen, ".safeAreaInset(edge: .bottom, spacing: 0)")
 assert "RemoteDock(client: client)" in inset and "InputOverlay(" not in inset
+assert "if !client.dockApps.isEmpty {" in inset
 assert ".padding(.vertical, 8)" in inset and ".padding(.horizontal, 18)" in inset
 assert "edges: chromeHidden ? [.top, .leading, .trailing] : []" in screen
 # Available-space and panel measurement occur inside the bottom inset, sharing video/input bounds.

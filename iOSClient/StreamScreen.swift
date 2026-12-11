@@ -612,11 +612,13 @@ struct StreamScreen: View {
         }
         // The Dock consumes layout space; the picture and its sole input view receive the same smaller region.
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            RemoteDock(client: client)
-                .padding(.horizontal, 18)
-                .padding(.vertical, 8)
-                .background(Color.black)
-                .allowsHitTesting(!overlayShown && tour == nil)
+            if !client.dockApps.isEmpty {
+                RemoteDock(client: client)
+                    .padding(.horizontal, 18)
+                    .padding(.vertical, 8)
+                    .background(Color.black)
+                    .allowsHitTesting(!overlayShown && tour == nil)
+            }
         }
         .background(Color.black)
         .fullScreenCover(isPresented: $canvasPresented) {
@@ -2067,49 +2069,37 @@ struct StreamScreen: View {
 struct RemoteDock: View {
     @ObservedObject var client: StreamClient
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                ScrollView(.horizontal, showsIndicators: false) {
-                    HStack(spacing: 10) {
-                        ForEach(client.dockApps) { app in
-                            Button { client.activateApplication(bundleID: app.bundleID) } label: {
-                                VStack(spacing: 3) {
-                                    AppIcon(image: client.icons[app.bundleID], name: app.name,
-                                            size: 44, radius: 10, fontSize: 13)
-                                    Text(app.name)
-                                        .font(.system(size: 10))
-                                        .lineLimit(1)
-                                        .frame(width: 60)
-                                    Circle().fill(app.isRunning == true ? Palette.text : Color.clear)
-                                        .frame(width: 4, height: 4)
-                                        .accessibilityHidden(true)
-                                }
-                                .foregroundStyle(Palette.text)
-                                .frame(width: 64, height: 67)
-                            }
-                            .disabled(!client.canActivateApplication)
-                            .accessibilityLabel("\(app.name) 활성화")
-                            .accessibilityValue(app.isRunning.map { $0 ? "실행 중" : "실행 안 함" } ?? "실행 상태 알 수 없음")
-                            .contextMenu {
-                                Button("열기", systemImage: "arrow.up.forward.app") {
-                                    client.activateApplication(bundleID: app.bundleID)
-                                }
-                                .disabled(!client.canActivateApplication)
-                            }
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 10) {
+                ForEach(client.dockApps) { app in
+                    Button { client.activateApplication(bundleID: app.bundleID) } label: {
+                        VStack(spacing: 3) {
+                            AppIcon(image: client.icons[app.bundleID], name: app.name,
+                                    size: 44, radius: 10, fontSize: 13)
+                            Text(app.name)
+                                .font(.system(size: 10))
+                                .lineLimit(1)
+                                .frame(width: 60)
+                            Circle().fill(app.isRunning == true ? Palette.text : Color.clear)
+                                .frame(width: 4, height: 4)
+                                .accessibilityHidden(true)
                         }
+                        .foregroundStyle(Palette.text)
+                        .frame(width: 64, height: 67)
+                    }
+                    .disabled(!client.canActivateApplication)
+                    .accessibilityLabel("\(app.name) 활성화")
+                    .accessibilityValue(app.isRunning.map { $0 ? "실행 중" : "실행 안 함" } ?? "실행 상태 알 수 없음")
+                    .contextMenu {
+                        Button("열기", systemImage: "arrow.up.forward.app") {
+                            client.activateApplication(bundleID: app.bundleID)
+                        }
+                        .disabled(!client.canActivateApplication)
                     }
                 }
-                .frame(height: 67)
-                if client.dockApps.isEmpty {
-                    Text("Mac Dock 항목을 불러오는 중")
-                        .font(.caption)
-                        .foregroundStyle(Palette.text)
-                }
-            }
-            if let message = client.applicationActivationMessage {
-                Text(message).font(.caption).foregroundStyle(Palette.text)
             }
         }
+        .frame(height: 67)
         .padding(10)
         .background(Palette.bar.opacity(0.96), in: RoundedRectangle(cornerRadius: 18))
         .overlay(RoundedRectangle(cornerRadius: 18).strokeBorder(Color.white.opacity(0.18)))
