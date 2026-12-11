@@ -27,6 +27,10 @@ dock = extract(screen, 'struct RemoteDock: View')
 assert 'client.select(' not in dock and 'client.launch(' not in dock and not re.search(r'^\s*Menu\s*\{', dock, re.MULTILINE)
 assert 'app.isRunning == true' in dock and 'client.windows' not in dock
 assert 'client.select(.window' not in screen and 'client.launch(bundleID:' not in screen
+strip = extract(screen, 'struct WindowStrip:')
+assert 'let windows = client.activationWindows' in strip
+assert '.onChange(of: Set(windows.map(' in strip
+assert 'let windows = client.orderedWindows' not in strip
 for marker in ['struct WindowStrip:', 'struct AppDrawer:']:
     assert 'activateApplication(bundleID:' in extract(screen, marker)
 assert 'client.selectDisplay(display)' in screen and 'client.select(.desktop)' in screen
@@ -51,7 +55,8 @@ methods = ['func subscribeToMenus()', 'func fetchTopMenu(', 'func fetchMenu(_ ro
            'func menusMoved()', 'private func nextMenuToken()', 'private func runningChanged()', 'func pictureInPictureChanged(', 'var canActivateApplication:', 'var applicationActivationMessage:',
            'private var applicationActivationUnavailableReason:', 'private func observeApplicationActivationCatalog(', 'private func captureApplicationActivationTarget()',
            'func activateApplication(', 'private func receiveApplicationActivation(', 'private func cancelApplicationActivation(',
-           'private func expireApplicationActivation(', 'private func invalidatePresentedInput()']
+           'private func expireApplicationActivation(', 'var orderedWindows:', 'var activationWindows:',
+           'func moveWindow(', 'private func invalidatePresentedInput()']
 selected = select_platform('\n'.join(extract(source, m) for m in methods), vision=False, ios=True)
 fields = extract(source, 'private struct MenuTarget:') + '''
     private var menuTarget: MenuTarget?
@@ -133,23 +138,28 @@ final class StreamClient {
     private var pendingApplicationActivation: PendingApplicationActivation?
     private var applicationActivationExpiry: DispatchWorkItem?
     var windows: [WindowInfo] = []
+    var windowOrder: [UInt32] = []
+    private var applicationActivationWindowIDs: Set<UInt32>?
     var dockApps: [AppInfo] = []
     var apps: [AppInfo] = []
     var sourceIntents = 101, choicesSent = 202
     var actions = 0
     func noteAction() { actions += 1 }
     func activationCatalog(_ epoch: VideoEpoch?, peer: NWConnection, capability: Int? = 1, generation: String? = nil,
-                           scoped: Int? = 1, displayID: UInt32? = 7, inventory: UUID? = nil, role: String? = nil) {
+                           scoped: Int? = 1, displayID: UInt32? = 7, inventory: UUID? = nil, role: String? = nil,
+                           activationIDs: [UInt32]? = nil, additionalWindows: [WindowInfo] = []) {
         activeDisplayID = active == .desktop ? displayID : nil
         displayInventoryID = active == .desktop ? (inventory ?? fixtureInventory) : nil
         displays = activeDisplayID.map { [DisplayInfo(id: $0, name: "fixture", width: 1920, height: 1080, isMain: false, role: role)] } ?? []
-        windows = [WindowInfo(id: 42, title: "Test", appName: "Finder", bundleID: "com.apple.finder", width: 100, height: 100)]
+        windows = [WindowInfo(id: 42, title: "Test", appName: "Finder", bundleID: "com.apple.finder", width: 100, height: 100)] + additionalWindows
         dockApps = [AppInfo(name: "Finder", bundleID: "com.apple.finder")]
         apps = [AppInfo(name: "Closed", bundleID: "org.test.closed")]
-        observeApplicationActivationCatalog(WindowList(macName: "Test", windows: windows, active: active,
+        var catalog = WindowList(macName: "Test", windows: windows, active: active,
             inputGeneration: generation ?? epoch?.generation, videoEpoch: epoch, displaySelection: 1, displays: displays, displayInventoryID: displayInventoryID,
             activeDisplayID: activeDisplayID, dockApps: dockApps, appActivation: capability,
-            displayScopedAppActivation: scoped), from: peer)
+            displayScopedAppActivation: scoped)
+        catalog.activationWindowIDs = activationIDs
+        observeApplicationActivationCatalog(catalog, from: peer)
     }
     func finishActivation(_ result: ApplicationActivationResult, from peer: NWConnection) { receiveApplicationActivation(result, from: peer) }
     func expireActivation() { if let pending = pendingApplicationActivation { expireApplicationActivation(pending.request.requestID) } }
@@ -532,6 +542,56 @@ func check(_ ok: @autoclosure () -> Bool, _ name: String) {
         check(!wireReceiver.activationPending, "actual result decode reaches scoped receiver")
         let oldApp = Wire.decode(AppInfo.self, from: Data(#"{"name":"A","bundleID":"a"}"#.utf8))!
         check(oldApp.isRunning == nil, "old host running state remains unknown")
+        let scopedWindows = StreamClient(), scopedWindowsPeer = NWConnection()
+        let extra = [43, 44].map {
+            WindowInfo(id: UInt32($0), title: "Another", appName: "Finder",
+                       bundleID: "com.apple.finder", width: 100, height: 100)
+        }
+        scopedWindows.install(e, peer: scopedWindowsPeer)
+        scopedWindows.activationCatalog(e, peer: scopedWindowsPeer, additionalWindows: extra)
+        check(scopedWindows.activationWindows.map(\.id) == [42, 43, 44], "legacy catalog keeps previous strip")
+        scopedWindows.activationCatalog(e, peer: scopedWindowsPeer, activationIDs: [44, 42, 42, 301], additionalWindows: extra)
+        check(scopedWindows.activationWindows.map(\.id) == [42, 44] && scopedWindows.windows.map(\.id) == [42, 43, 44],
+              "strip intersects Host candidates with catalog, preserving order and the global catalog")
+        scopedWindows.moveWindow(44, to: 0)
+        check(scopedWindows.activationWindows.map(\.id) == [44, 42] && scopedWindows.orderedWindows.map(\.id) == [44, 43, 42],
+              "strip reorder leaves the other display's slot in place")
+        scopedWindows.activateApplication(bundleID: "com.apple.finder", windowID: 43)
+        await drain(scopedWindows)
+        check(scopedWindowsPeer.writes.isEmpty, "exact window outside this display cannot send")
+        check(scopedWindows.link.hold(scopedWindowsPeer), "activation test holds the actual link")
+        scopedWindows.activateApplication(bundleID: "com.apple.finder", windowID: 44)
+        scopedWindows.queue.sync {}
+        scopedWindows.activationCatalog(e, peer: scopedWindowsPeer, activationIDs: [], additionalWindows: extra)
+        _ = scopedWindows.link.unhold(scopedWindowsPeer)
+        await drain(scopedWindows)
+        check(scopedWindows.activationWindows.isEmpty && scopedWindowsPeer.writes.isEmpty && !scopedWindows.activationPending,
+              "authoritative empty scope clears the strip and cancels a held exact request")
+        scopedWindows.activateApplication(bundleID: "com.apple.finder")
+        await drain(scopedWindows)
+        check(scopedWindowsPeer.writes.count == 1 && payload(scopedWindowsPeer.writes[0], ActivateApplication.self).windowID == nil,
+              "empty exact-window scope does not block Dock app requests")
+        let scopedNonce = payload(scopedWindowsPeer.writes[0], ActivateApplication.self).requestID
+        scopedWindows.finishActivation(.init(requestID: scopedNonce, status: .activated), from: scopedWindowsPeer)
+        scopedWindows.activationCatalog(e, peer: scopedWindowsPeer, activationIDs: [42], additionalWindows: extra)
+        scopedWindows.activationCatalog(e, peer: NWConnection(), activationIDs: [], additionalWindows: extra)
+        check(scopedWindows.activationWindows.map(\.id) == [42], "foreign peer cannot replace confirmed candidates")
+        scopedWindows.onCaretMayMove = {
+            scopedWindows.activationCatalog(e, peer: scopedWindowsPeer, activationIDs: [], additionalWindows: extra)
+        }
+        scopedWindows.activateApplication(bundleID: "com.apple.finder", windowID: 42)
+        await drain(scopedWindows)
+        check(scopedWindowsPeer.writes.count == 1, "catalog withdrawal before enqueue prevents exact send")
+        scopedWindows.onCaretMayMove = nil
+        let otherEpoch = epoch(.window(42))
+        scopedWindows.install(otherEpoch, peer: scopedWindowsPeer)
+        scopedWindows.activationCatalog(otherEpoch, peer: scopedWindowsPeer, activationIDs: [], additionalWindows: extra)
+        check(scopedWindows.activationWindows.map(\.id) == [44, 43, 42], "individual-window source ignores desktop candidates")
+        var newList = WindowList(macName: "Mac", windows: extra, active: .desktop)
+        newList.activationWindowIDs = []
+        check(Wire.decode(WindowList.self, from: Wire.encode(newList))?.activationWindowIDs == [], "wire distinguishes empty candidates from missing")
+        newList.activationWindowIDs = nil
+        check(Wire.decode(WindowList.self, from: Wire.encode(newList))?.activationWindowIDs == nil, "wire omission remains compatible")
         for running in [false, true] {
             let app = AppInfo(name: "A", bundleID: "a", isRunning: running)
             check(Wire.decode(AppInfo.self, from: Wire.encode(app))?.isRunning == running, "running tri-state wire preserved")
