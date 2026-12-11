@@ -1718,8 +1718,9 @@ package final class StreamCoordinator {
             return DisplaySelection(displayID: displayID, inventoryID: inventoryID)
         }
         guard let windowID = request.windowID, applicationActivationWindowIsCurrent(request),
+              let window = catalog.window(id: windowID),
               let inventoryID = catalog.displayInventory.revision,
-              let frame = WindowSizer.liveBounds(of: windowID),
+              let frame = WindowSizer.liveBounds(of: windowID) ?? (!window.isOnScreen ? window.frame : nil),
               let frames = catalog.activationDisplayFrames(inventoryID: inventoryID),
               let displayID = WindowDisplayScope.owner(of: frame, displays: frames) else { return nil }
         return DisplaySelection(displayID: displayID, inventoryID: inventoryID)

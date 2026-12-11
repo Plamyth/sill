@@ -44,7 +44,11 @@ final class Remote { var paired = true; func isPaired(_ fingerprint: Data) -> Bo
     }
 }
 struct Owner { var bundleIdentifier = "com.example.app"; var processID: pid_t = 42 }
-final class Window { var owningApplication: Owner? = Owner() }
+final class Window {
+    var owningApplication: Owner? = Owner()
+    var isOnScreen = true
+    var frame = CGRect(x: 700, y: 20, width: 400, height: 300)
+}
 final class AXUIElement {}
 @MainActor final class WindowSizer {
     static var liveFrame: CGRect? = CGRect(x: 20, y: 20, width: 400, height: 300)
@@ -186,12 +190,13 @@ final class Server {
                 check(NativeDisplayApplicationActivation.calls == 1 && host.server.sent.last?.status == status, "exact global result comes from verified Native focus " + status.rawValue)
                 check(NSWorkspace.shared.opens == 0 && lane.epoch == epoch && lane.source == source && lane.displayID == 1, "exact global focus preserves capture and never reopens application")
             }
-            for state in ["other physical display", "unknown frame", "off all displays", "tied displays", "inventory changed", "window moved display"] {
+            for state in ["other physical display", "minimized known frame", "unknown frame", "off all displays", "tied displays", "inventory changed", "window moved display"] {
                 let (host, connection, lane, original, app) = setup()
                 var request = original; request.windowID = 12
                 let a = CGRect(x: 0, y: 0, width: 640, height: 480), b = CGRect(x: 640, y: 0, width: 640, height: 480)
                 host.catalog.physicalFrames = [1: a, 2: b]
                 WindowSizer.liveFrame = CGRect(x: 700, y: 20, width: 400, height: 300)
+                if state == "minimized known frame" { WindowSizer.liveFrame = nil; host.catalog.windows[12]?.isOnScreen = false }
                 if state == "unknown frame" { WindowSizer.liveFrame = nil }
                 if state == "off all displays" { WindowSizer.liveFrame = CGRect(x: 2000, y: 20, width: 100, height: 100) }
                 if state == "tied displays" { WindowSizer.liveFrame = CGRect(x: 590, y: 20, width: 100, height: 100) }
@@ -199,7 +204,7 @@ final class Server {
                 if state == "inventory changed" { host.catalog.displayInventory.revision = UUID() }
                 if state == "window moved display" { WindowSizer.liveFrame = CGRect(x: 20, y: 20, width: 400, height: 300) }
                 await settle(app)
-                let success = state == "other physical display"
+                let success = state == "other physical display" || state == "minimized known frame"
                 check((host.server.sent.last?.status == .activated) == success && NativeDisplayApplicationActivation.calls == (success ? 1 : 0), "global physical target admission " + state)
                 if success { check(NativeDisplayApplicationActivation.lastBounds == b && lane.displayID == 1, "actual focus display differs from unchanged capture display") }
                 check(NSWorkspace.shared.opens == 0 && app.activations == 0 && lane.source == .desktop, "global target never reopens or changes capture " + state)
