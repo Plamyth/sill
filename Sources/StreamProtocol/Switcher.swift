@@ -237,6 +237,8 @@ public struct WindowList: Codable {
     /// Version 1 permits source-preserving application activation (kinds 227/228).
     public var appActivation: Int?
     public var displayScopedAppActivation: Int?
+    /// Exact-window candidates for this desktop catalog. Nil keeps the legacy window list.
+    public var activationWindowIDs: [UInt32]?
 
     public init(macName: String, windows: [WindowInfo], active: StreamSource, launchID: String? = nil,
                 hostVersion: String? = nil, protocol: Int? = nil, gestures: Int? = nil,

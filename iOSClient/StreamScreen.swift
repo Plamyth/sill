@@ -2717,12 +2717,13 @@ struct WindowStrip: View {
     static func tourBand(pad: CGFloat) -> EdgeInsets {
         EdgeInsets(top: max(0, pad - 5), leading: 0, bottom: max(0, pad - 6), trailing: 0)
     }
+    @State private var holdingWindow: UInt32?
     @State private var lifted: UInt32? = nil
     @State private var liftOffset: CGFloat = 0
     @State private var liftStartIndex = 0
 
     var body: some View {
-        let windows = client.orderedWindows
+        let windows = client.activationWindows
         let slot = width + spacing
         let hold = self.hold    // read here, in the body, so a change of the setting redraws the strip
         ScrollView(.horizontal, showsIndicators: false) {
@@ -2744,7 +2745,11 @@ struct WindowStrip: View {
                         .overlay {
                             HoldDragOverlay(minimumHold: hold,
                                             onTap: { if menuFor != nil { closeMenu() } else { client.activateApplication(bundleID: window.bundleID, windowID: window.id) } },
-                                            onHold: { openMenu(for: window.id) },
+                                            onHold: {
+                                                guard holdingWindow == nil else { return }
+                                                holdingWindow = window.id
+                                                openMenu(for: window.id)
+                                            },
                                             onMove: { t in holdMoved(window: window, index: index, count: windows.count, slot: slot, translation: t) },
                                             onEnd: { holdEnded(window: window) })
                         }
@@ -2765,20 +2770,20 @@ struct WindowStrip: View {
                                      .init(color: .black, location: fade),
                                      .init(color: .clear, location: 1)],
                              startPoint: .leading, endPoint: .trailing))
-        .onChange(of: client.windows) { _, now in
-            // A window that closed or minimized takes its menu, and any drag, with it.
-            if let id = menuFor, !now.contains(where: { $0.id == id }) { closeMenu() }
-            if let id = lifted, !now.contains(where: { $0.id == id }) {
+        .onChange(of: Set(windows.map(\.id))) { _, now in
+            holdingWindow = nil
+            if let id = menuFor, !now.contains(id) { closeMenu() }
+            if lifted != nil {
                 lifted = nil; liftOffset = 0
                 client.persistWindowOrder()
             }
         }
-        .onDisappear { lifted = nil; liftOffset = 0 }
+        .onDisappear { holdingWindow = nil; lifted = nil; liftOffset = 0 }
         #if DEBUG
         // Harness: `-SillWindowMenu 1` opens the first window's submenu at launch.
         .onAppear {
             Self.logHold(hold)
-            if UserDefaults.standard.bool(forKey: "SillWindowMenu"), let first = client.orderedWindows.first { menuFor = first.id }
+            if UserDefaults.standard.bool(forKey: "SillWindowMenu"), let first = client.activationWindows.first { menuFor = first.id }
         }
         .onChange(of: hold) { _, now in Self.logHold(now) }
         #endif
@@ -2788,8 +2793,10 @@ struct WindowStrip: View {
     /// drags it; the drag reorders live: crossing the middle of a neighbour swaps slots, and the
     /// lifted thumbnail's offset is corrected by the slots it has moved so it stays under the finger.
     private func holdMoved(window: WindowInfo, index: Int, count: Int, slot: CGFloat, translation t: CGSize) {
+        guard holdingWindow == window.id else { return }
         if lifted == nil {
-            guard abs(t.width) > 8 || abs(t.height) > 8 else { return }
+            guard client.activationWindows.contains(where: { $0.id == window.id }),
+                  abs(t.width) > 8 || abs(t.height) > 8 else { return }
             closeMenu()
             lifted = window.id
             liftStartIndex = index
@@ -2798,7 +2805,7 @@ struct WindowStrip: View {
         guard lifted == window.id else { return }
         let shift = Int((t.width / slot).rounded())
         let target = max(0, min(count - 1, liftStartIndex + shift))
-        if let current = client.orderedWindows.firstIndex(where: { $0.id == window.id }), current != target {
+        if let current = client.activationWindows.firstIndex(where: { $0.id == window.id }), current != target {
             UISelectionFeedbackGenerator().selectionChanged()
             withAnimation(.spring(duration: 0.3, bounce: 0.15)) { client.moveWindow(window.id, to: target) }
         }
@@ -2807,13 +2814,14 @@ struct WindowStrip: View {
 
     /// The finger lifted after a hold: drop the thumbnail (the submenu, if open, stays).
     private func holdEnded(window: WindowInfo) {
+        if holdingWindow == window.id { holdingWindow = nil }
         guard lifted == window.id else { return }
         withAnimation(.spring(duration: 0.3, bounce: 0.2)) { lifted = nil; liftOffset = 0 }
         client.persistWindowOrder()
     }
 
     private func openMenu(for id: UInt32) {
-        guard menuFor != id else { return }
+        guard menuFor != id, client.activationWindows.contains(where: { $0.id == id }) else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         menuFor = id
     }

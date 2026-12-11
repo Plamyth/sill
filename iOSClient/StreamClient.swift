@@ -497,6 +497,7 @@ final class StreamClient: ObservableObject {
     @Published private(set) var applicationActivationCapability: Int?
     @Published private(set) var displayScopedApplicationActivationCapability: Int?
     @Published private(set) var applicationActivationStatus: String?
+    @Published private var applicationActivationWindowIDs: Set<UInt32>?
     private struct ApplicationActivationDisplay: Equatable {
         let id: UInt32
         let inventory: UUID
@@ -6348,14 +6349,23 @@ final class StreamClient: ObservableObject {
         return arranged + rest
     }
 
-    /// Moves a window to `index` of the arranged bar (a drag in progress). Main thread.
+    var activationWindows: [WindowInfo] {
+        guard let ids = applicationActivationWindowIDs else { return orderedWindows }
+        return orderedWindows.filter { ids.contains($0.id) }
+    }
+
+    /// Reorders the visible strip while leaving the other monitors' slots in place.
     func moveWindow(_ id: UInt32, to index: Int) {
         noteAction()
-        var order = orderedWindows.map(\.id)
-        guard let from = order.firstIndex(of: id), index >= 0, index < order.count, from != index else { return }
-        order.remove(at: from)
-        order.insert(id, at: index)
-        windowOrder = order
+        var visible = activationWindows.map(\.id)
+        guard let from = visible.firstIndex(of: id), visible.indices.contains(index), from != index else { return }
+        visible.remove(at: from)
+        visible.insert(id, at: index)
+        var reordered = visible.makeIterator()
+        windowOrder = orderedWindows.map { window in
+            guard applicationActivationWindowIDs?.contains(window.id) != false else { return window.id }
+            return reordered.next() ?? window.id
+        }
     }
 
     /// Saves the arrangement for this Mac (called when a drag ends). Stale ids are kept: a window
@@ -6430,8 +6440,12 @@ final class StreamClient: ObservableObject {
         applicationActivationCapability = list.appActivation
         displayScopedApplicationActivationCapability = list.displayScopedAppActivation
         applicationActivationCatalog = next
+        let windowIDs = next?.display != nil && list.displayScopedAppActivation == 1
+            ? list.activationWindowIDs.map(Set.init) : nil
+        if applicationActivationWindowIDs != windowIDs { applicationActivationWindowIDs = windowIDs }
         if let pending = pendingApplicationActivation, let id = pending.request.windowID,
-           !list.windows.contains(where: { $0.id == id && $0.bundleID == pending.request.bundleID }) {
+           (windowIDs?.contains(id) == false ||
+            !list.windows.contains(where: { $0.id == id && $0.bundleID == pending.request.bundleID })) {
             cancelApplicationActivation()
         }
     }
@@ -6466,8 +6480,13 @@ final class StreamClient: ObservableObject {
             applicationActivationStatus = applicationActivationUnavailableReason ?? "현재 Mac 화면이나 연결이 준비되지 않았습니다."
             return
         }
-        if let windowID {
-            guard windows.contains(where: { $0.id == windowID && $0.bundleID == bundleID }) else {
+        func windowIsAvailable() -> Bool {
+            guard let windowID else { return true }
+            return applicationActivationWindowIDs?.contains(windowID) != false &&
+                windows.contains(where: { $0.id == windowID && $0.bundleID == bundleID })
+        }
+        if windowID != nil {
+            guard windowIsAvailable() else {
                 applicationActivationStatus = "선택한 창이 변경되었습니다."
                 return
             }
@@ -6488,7 +6507,7 @@ final class StreamClient: ObservableObject {
             return
         }
         onCaretMayMove?()
-        guard captureApplicationActivationTarget() == target else { return }
+        guard captureApplicationActivationTarget() == target, windowIsAvailable() else { return }
         noteAction()
         let submission = SessionLink.Submission { [weak self] outcome in
             guard let self, self.pendingApplicationActivation?.request.requestID == request.requestID else { return }
@@ -6525,7 +6544,11 @@ final class StreamClient: ObservableObject {
     }
 
     private func cancelApplicationActivation(clearCatalog: Bool = false) {
-        if clearCatalog { applicationActivationCatalog = nil; applicationActivationStatus = nil }
+        if clearCatalog {
+            applicationActivationCatalog = nil
+            if applicationActivationWindowIDs != nil { applicationActivationWindowIDs = nil }
+            applicationActivationStatus = nil
+        }
         let pending = pendingApplicationActivation
         pendingApplicationActivation = nil
         applicationActivationExpiry?.cancel(); applicationActivationExpiry = nil
