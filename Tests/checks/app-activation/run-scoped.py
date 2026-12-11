@@ -13,9 +13,11 @@ parser.add_argument('--protocol-output', type=Path)
 parser.add_argument('--activation-only', action='store_true')
 parser.add_argument('--diagnostics-only', action='store_true')
 parser.add_argument('--minimized-checks', action='store_true')
+parser.add_argument('--restore-settle-checks', action='store_true')
 args = parser.parse_args()
 assert not args.diagnostics_only or args.activation_only
 assert not args.minimized_checks or args.activation_only
+assert not args.restore_settle_checks or args.activation_only
 out = args.output.resolve()
 base = Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/display-scoped-activation-20261210')
 assert base in out.parents or (args.activation_only and Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/host247-activation-failure-20261211') in out.parents)
@@ -46,6 +48,8 @@ fixture = (ROOT / 'Tests/checks/app-activation/NativeDisplayFixture.swift').read
 (out / 'native.swift').write_text(fixture)
 run('native-compile', flags + link + [str(helper), str(out / 'native.swift'), '-o', str(out / 'native')])
 run('native', [str(out / 'native')] + (['--diagnostics-only'] if args.diagnostics_only else []))
+if args.restore_settle_checks:
+    run('native-restore-settle', [str(out / 'native'), '--restore-settle-only'])
 if args.minimized_checks:
     run('native-minimized', [str(out / 'native'), '--minimized-only'])
     sizer = (ROOT / 'Sources/SillHost/WindowSizer.swift').read_text()

@@ -89,10 +89,22 @@ struct DisplayScopedApplicationActivation<Element> {
                 return aInside == bInside ? a.id < b.id : aInside
             }
             if let window = candidates.first {
-                guard let element = resolve(window) else { return failed("resolve") }
+                guard let element = resolve(window) else {
+                    guard restoringID == window.id else { return failed("resolve") }
+                    guard current() else { return .refused }
+                    guard runningPIDs() == [pid] else { return failed("pid") }
+                    if attempt < 15 { await pause(); continue }
+                    return failed("restore-unconfirmed")
+                }
                 guard current() else { return failed("current-state") }
                 guard runningPIDs() == [pid] else { return failed("pid") }
-                guard let initial = frame(window, element), Self.valid(initial) else { return failed("frame") }
+                guard let initial = frame(window, element), Self.valid(initial) else {
+                    guard restoringID == window.id else { return failed("frame") }
+                    guard current() else { return .refused }
+                    guard runningPIDs() == [pid] else { return failed("pid") }
+                    if attempt < 15 { await pause(); continue }
+                    return failed("restore-unconfirmed")
+                }
                 guard current() else { return .refused }
                 if !bounds.contains(initial) {
                     guard launched, !oldIDs.contains(window.id), initial.width <= bounds.width, initial.height <= bounds.height else { return failed("placement") }
@@ -118,7 +130,13 @@ struct DisplayScopedApplicationActivation<Element> {
                     targetFailure = "current-state"
                     return current()
                 }
-                guard targetIsCurrent() else { return current() ? failed(targetFailure) : .refused }
+                guard targetIsCurrent() else {
+                    guard restoringID == window.id, targetFailure == "frame" else { return current() ? failed(targetFailure) : .refused }
+                    guard current() else { return .refused }
+                    guard runningPIDs() == [pid] else { return failed("pid") }
+                    if attempt < 15 { await pause(); continue }
+                    return failed("restore-unconfirmed")
+                }
                 guard raise(element) else { return failed("raise") }
                 guard targetIsCurrent() else { return current() ? failed(targetFailure) : .refused }
                 makeKey(element)

@@ -11,6 +11,7 @@ enum AXError { case success, failure }
     static var minimized: [UInt32: Bool] = [:], restoredIDs: [UInt32] = []
     static var restoreVisible = true, restoreOK = true
     static var minimizedToken: Int?
+    static var onFrame: (() -> Void)?, frameReads = 0
     static var onRestore: (() -> Void)?
     static var axCount: Int? = 0
     static var onSnapshot: (() -> Void)?, snapshotReads = 0
@@ -19,7 +20,7 @@ enum AXError { case success, failure }
     static func reset(running: Bool = true) {
         trusted = true; screenGranted = true; focus = true; resolveOK = true; frameOK = true
         windows = []; frames = [:]; effects = []; onMove = nil; onOpen = nil; axCount = 0; onSnapshot = nil; snapshotReads = 0
-        minimized = [:]; restoredIDs = []; restoreVisible = true; restoreOK = true; minimizedToken = nil; onRestore = nil
+        minimized = [:]; restoredIDs = []; restoreVisible = true; restoreOK = true; minimizedToken = nil; onRestore = nil; onFrame = nil; frameReads = 0
         NSRunningApplication.apps = running ? [NSRunningApplication()] : []
         NSWorkspace.shared.opens = 0; NSWorkspace.shared.pending = []; NSWorkspace.shared.automatic = true; NSWorkspace.shared.createsWindow = true; NSWorkspace.shared.callbackPID = 42
     }
@@ -116,7 +117,10 @@ struct SCContent { var windows: [SCWindow] }
     static func liveBounds(of id: UInt32) -> CGRect? {
         NativeState.windows.contains(where: { $0.windowID == id && $0.isOnScreen }) ? NativeState.frames[id] : nil
     }
-    static func frame(of element: Int) -> CGRect? { NativeState.frameOK ? NativeState.frames[UInt32(element)] : nil }
+    static func frame(of element: Int) -> CGRect? {
+        NativeState.frameReads += 1; NativeState.onFrame?()
+        return NativeState.frameOK ? NativeState.frames[UInt32(element)] : nil
+    }
     static func setPosition(_ element: Int, _ point: CGPoint) -> AXError {
         NativeState.effects.append("move")
         guard let frame = NativeState.frames[UInt32(element)] else { return .failure }
@@ -138,6 +142,46 @@ __PRODUCTION_NATIVE__
         let target = CGRect(x: -1000, y: 0, width: 1000, height: 800)
         func run(current: @escaping @MainActor () -> Bool = { true }) async -> ApplicationActivationResult.Status {
             await NativeDisplayApplicationActivation(bundleID: request.bundleID, sizer: WindowSizer()).perform(request, bounds: target, current: current)
+        }
+        if CommandLine.arguments.contains("--restore-settle-only") {
+            for state in ["transient resolve", "transient frame", "pre-raise frame", "persistent resolve", "persistent frame", "cancelled", "PID replaced", "ID disappeared", "outside target", "ordinary resolve", "ordinary frame"] {
+                NativeState.reset(); NativeState.window(); NativeState.windows[0].isOnScreen = false; NativeState.minimized[1] = true
+                var allowed = true
+                let ordinary = state.hasPrefix("ordinary")
+                if ordinary { NativeState.windows[0].isOnScreen = true; NativeState.minimized[1] = false }
+                NativeState.onSnapshot = {
+                    let read = NativeState.snapshotReads
+                    if ordinary && read == 2 {
+                        NativeState.resolveOK = state != "ordinary resolve"; NativeState.frameOK = state != "ordinary frame"
+                    }
+                    if read == 5 && !ordinary && state != "pre-raise frame" {
+                        if state.contains("frame") { NativeState.frameOK = false } else { NativeState.resolveOK = false }
+                    }
+                    if read == 6 && !ordinary {
+                        precondition(NativeState.effects == ["restore"], "no focus before fresh stable matching")
+                        if !state.hasPrefix("persistent") { NativeState.resolveOK = true; NativeState.frameOK = true }
+                        if state == "cancelled" { allowed = false }
+                        if state == "PID replaced" { NSRunningApplication.apps[0].launchDate = Date(timeIntervalSince1970: 200) }
+                        if state == "ID disappeared" { NativeState.windows.removeAll(); NativeState.window(2) }
+                        if state == "outside target" { NativeState.frames[1] = CGRect(x: 30, y: 30, width: 400, height: 300) }
+                    }
+                }
+                if state == "pre-raise frame" {
+                    NativeState.onFrame = { NativeState.frameOK = NativeState.frameReads != 3 }
+                }
+                let exact = ActivateApplication(requestID: request.requestID, bundleID: request.bundleID, generation: "g", videoEpoch: request.videoEpoch, windowID: 1)
+                let result = await NativeDisplayApplicationActivation(bundleID: exact.bundleID, sizer: WindowSizer()).perform(exact, bounds: target, current: { allowed })
+                let success = ["transient resolve", "transient frame", "pre-raise frame"].contains(state)
+                check((result == .activated) == success, "restore animation settlement " + state)
+                check(NativeState.restoredIDs == (ordinary ? [] : [1]), "never restore twice " + state)
+                check(NSWorkspace.shared.opens == 0 && !NativeState.effects.contains("move"), "no launch or move during settlement " + state)
+                check(NativeState.snapshotReads <= 19, "original sixteen polls plus initial and two restore snapshots " + state)
+                if ordinary { check(NativeState.snapshotReads == 2 && NativeState.effects.isEmpty, "ordinary visible match remains immediate failure " + state) }
+                if !success { check(!NativeState.effects.contains("raise") && !NativeState.effects.contains("key") && !NativeState.effects.contains("activate"), "unconfirmed restored match never focuses " + state) }
+                if state == "cancelled" { check(result == .refused, "current revocation stays refused") }
+            }
+            print("PASS \(checks) extracted native restore-settlement checks; actual OS effects 0")
+            return
         }
         if CommandLine.arguments.contains("--minimized-only") {
             for state in ["restore exact", "restore app", "visible wins", "other monitor", "other Space", "hidden app", "AX unknown", "ID closed", "PID replaced", "element replaced", "setter failed", "strict visible resolve", "cancel visible read", "cancel first read", "cancel final read", "cancel after restore", "not visible", "no replacement"] {
