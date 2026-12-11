@@ -84,6 +84,78 @@ class SlotTests(unittest.TestCase):
     def validate(self):
         return m.validate_slot(self.slot, self.now)
 
+    def media_preservation(self):
+        value = dict(self.preservation, mediaDisposition=m.MEDIA_SHUTDOWN,
+                     liveBindingObservation='unavailable', mediaLeaseKnown=False, inputOwnerKnown=False,
+                     exactHostShutdownPlanConfirmed=True, durableIntent=dict(fixedpath=str(m.INTENT_FILE),
+                     sha256='1' * 64, desired=dict(input=False, output=False, sentry=False, localMuted=True)))
+        for area in m.PRESERVATION_AREAS:
+            value.pop(area + 'PreservationVerified')
+            value[area + 'PreservationPlanConfirmed'] = True
+        common = {k: self.preservation[k] for k in ('slotID', 'startsAt', 'expiresAt', 'observedAtKST')}
+        core = dict(common, ownerThread='mock-core', baselineKind='draft-voice-focus',
+                    baselineCaptured=True, stateDigest='2' * 64)
+        root = dict(common, ownerThread='mock-root', baselineKind='settings-and-intent',
+                    baselineCaptured=True, stateDigest=value['stateDigest'], intentSHA256='1' * 64)
+        value['baselineCaptured'] = dict(core=self.ref('baseline-core', core), root=self.ref('baseline-root', root))
+        return value
+
+    def test_media_explicit_plan_accepts_unknown_without_future_success(self):
+        value = self.media_preservation()
+        self.slot['preservationReceipt'] = self.ref('preservation', value)
+        self.validate()
+        self.assertFalse(value['mediaLeaseKnown'])
+        self.assertFalse(value['inputOwnerKnown'])
+        self.assertTrue(all(area + 'PreservationVerified' not in value for area in m.PRESERVATION_AREAS))
+
+    def test_media_disposition_unknown_and_false_plans_are_rejected(self):
+        original = self.media_preservation()
+        cases = [('mediaDisposition', 'force'), ('liveBindingObservation', 'inactive'),
+                 ('mediaLeaseKnown', True), ('singleWriterConfirmed', False), ('inputOwnerKnown', None),
+                 ('exactHostShutdownPlanConfirmed', False)]
+        cases += [(area + 'PreservationPlanConfirmed', False) for area in m.PRESERVATION_AREAS]
+        cases += [(area + 'PreservationVerified', True) for area in m.PRESERVATION_AREAS]
+        for key, bad in cases:
+            with self.subTest(field=key):
+                self.slot['preservationReceipt'] = self.ref('preservation', dict(original, **{key: bad}))
+                with self.assertRaises(m.Held):
+                    self.validate()
+
+    def test_media_baseline_refs_and_owner_time_are_required(self):
+        for role in ('core', 'root'):
+            value = self.media_preservation()
+            path = Path(value['baselineCaptured'][role]['path'])
+            observed = json.loads(path.read_text())
+            for key, bad in (('ownerThread', 'wrong-owner'), ('baselineCaptured', False),
+                             ('observedAtKST', (self.now + dt.timedelta(seconds=1)).isoformat())):
+                value['baselineCaptured'][role] = self.ref('baseline-' + role, dict(observed, **{key: bad}))
+                self.slot['preservationReceipt'] = self.ref('preservation', value)
+                with self.subTest(role=role, field=key), self.assertRaises(m.Held):
+                    self.validate()
+        value = self.media_preservation()
+        value['baselineCaptured'] = {}
+        self.slot['preservationReceipt'] = self.ref('preservation', value)
+        with self.assertRaisesRegex(m.Held, 'baseline-evidence-required'):
+            self.validate()
+
+    def test_media_durable_proof_rejects_wrong_path_hash_and_nonboolean(self):
+        original = self.media_preservation()
+        for key, bad in (('fixedpath', '/tmp/credential-key'), ('sha256', 'not-sha'),
+                         ('desired', dict(input=0, output=False, sentry=False, localMuted=True))):
+            value = copy.deepcopy(original)
+            value['durableIntent'][key] = bad
+            self.slot['preservationReceipt'] = self.ref('preservation', value)
+            with self.subTest(field=key), self.assertRaisesRegex(m.Held, 'durable-intent-proof-invalid'):
+                self.validate()
+
+    def test_media_legacy_known_branch_still_requires_observed_flags(self):
+        self.validate()
+        value = dict(self.preservation, mediaDisposition='known-legacy')
+        value['mediaLeaseKnown'] = False
+        self.slot['preservationReceipt'] = self.ref('preservation', value)
+        with self.assertRaisesRegex(m.Held, 'preservation-state-unknown'):
+            self.validate()
+
     def test_separate_product_and_support_source(self):
         self.assertEqual(self.validate()['CoreCommit'], self.slot['CoreCommit'])
         self.slot['supportSource']['commit'] = m.PRODUCT_COMMIT
@@ -641,6 +713,8 @@ class FakeNative:
                 self.child = None
             else:
                 self.child = None
+            return True
+        return False
 
     def wait_absent(self, rows):
         m.need(all(self.observe(r['pid']) is None for r in rows), 'process-remains')
@@ -701,6 +775,157 @@ class TransactionTests(unittest.TestCase):
     def run_tx(self):
         m.run_transaction(self.native, self.slot, self.refresh, self.new, self.old,
                           self.journal, self.stage, self.backup)
+
+    def enable_media(self):
+        intent = self.root / 'intent.json'
+        state = dict(schemaVersion=1, intent=dict(inputDesired=False, outputDesired=False,
+                                               sentryDesired=False, localMutedDesired=True))
+        intent.write_text(json.dumps(state))
+        intent.chmod(0o600)
+        self.patches.append(patch.object(m, 'INTENT_FILE', intent))
+        self.patches[-1].start()
+        durable = dict(fixedpath=str(intent), sha256=m.sha(intent),
+                       desired=dict(input=False, output=False, sentry=False, localMuted=True))
+        preservation = dict(mediaDisposition=m.MEDIA_SHUTDOWN, durableIntent=durable,
+                            inputOwnerKnown=False, baselineCaptured=dict(core='mock-ref', root='mock-ref'))
+        path = self.root / 'preservation.json'
+        path.write_text(json.dumps(preservation))
+        self.slot['preservationReceipt'] = dict(path=str(path), sha256=m.sha(path))
+        self.native.intent = m.Native().intent
+        return intent, durable
+
+    def test_media_normal_shutdown_keeps_unknown_and_only_observed_results(self):
+        intent, durable = self.enable_media()
+        self.run_tx()
+        self.assertEqual(m.sha(intent), durable['sha256'])
+        self.assertTrue(self.journal.state['normalShutdownRequested'])
+        self.assertTrue(self.journal.state['oldOwnedProcessesAbsent'])
+        self.assertFalse(self.journal.state['mediaLeaseKnown'])
+        self.assertFalse(self.journal.state['inputOwnerKnown'])
+        for field in ('cleanupCompletionVerified', 'microphoneRestoreVerified', 'actualReconnectVerified', 'audibleIOVerified'):
+            self.assertFalse(self.journal.state[field])
+        self.assertTrue(all(self.journal.state[a + 'PreservationVerified'] is False for a in m.PRESERVATION_AREAS))
+        rows = [json.loads(line) for line in self.journal.path.read_text().splitlines()]
+        phases = [r['intentPhase'] for r in rows if r['event'] == 'durable-intent-verified']
+        self.assertEqual(phases, ['before-staging', 'before-host-stop', 'old-host-and-relay-absent',
+                                  'new-ready', 'before-startup-result'])
+
+    def test_media_changed_intent_before_staging_has_no_host_effect(self):
+        intent, durable = self.enable_media()
+        intent.write_text('{}')
+        with self.assertRaisesRegex(m.Held, 'durable-intent-changed'):
+            self.run_tx()
+        self.assertEqual(self.native.stops, [])
+        self.assertEqual(self.native.launches, [])
+        self.assertFalse(self.stage.exists())
+        self.assertEqual(intent.read_text(), '{}')
+
+    def test_media_late_change_before_signal_has_no_host_effect(self):
+        intent, durable = self.enable_media()
+        original = self.refresh
+        def changed():
+            original()
+            if self.refresh_calls == 3:
+                intent.write_text('{}')
+        with patch.object(self, 'refresh', changed), self.assertRaisesRegex(m.Held, '^cutover-failed$'):
+            self.run_tx()
+        self.assertEqual(self.native.stops, [])
+        self.assertFalse(self.journal.state['runtimeRollbackVerified'])
+
+    def test_media_change_after_old_exit_restores_but_never_overwrites_intent(self):
+        intent, durable = self.enable_media()
+        original = self.native.wait_absent
+        def changed(rows):
+            original(rows)
+            intent.write_text('{}')
+        with patch.object(self.native, 'wait_absent', changed), self.assertRaisesRegex(m.Held, 'reconciliation-required'):
+            self.run_tx()
+        self.assertEqual(m.inventory(self.app), self.old)
+        self.assertEqual(intent.read_text(), '{}')
+        self.assertFalse(self.journal.state['runtimeRollbackVerified'])
+        self.assertEqual(self.journal.state['rollbackFailureType'], 'durable-intent-changed')
+
+    def test_media_change_after_new_ready_forces_rollback_reconciliation(self):
+        intent, durable = self.enable_media()
+        original = self.native.ready
+        def changed(rows, build):
+            result = original(rows, build)
+            if build == '247':
+                intent.write_text('{}')
+            return result
+        with patch.object(self.native, 'ready', changed), self.assertRaisesRegex(m.Held, 'reconciliation-required'):
+            self.run_tx()
+        self.assertEqual(m.inventory(self.app), self.old)
+        self.assertEqual(intent.read_text(), '{}')
+        self.assertFalse(self.journal.state['runtimeRollbackVerified'])
+
+    def test_media_change_during_final_refresh_cannot_be_success(self):
+        intent, durable = self.enable_media()
+        original = self.refresh
+        def changed():
+            original()
+            if self.native.host and self.native.host['pid'] == 200:
+                intent.write_text('{}')
+        with patch.object(self, 'refresh', changed), self.assertRaisesRegex(m.Held, 'reconciliation-required'):
+            self.run_tx()
+        self.assertEqual(m.inventory(self.app), self.old)
+        self.assertFalse(self.journal.state['launched'])
+        self.assertFalse(self.journal.state['runtimeRollbackVerified'])
+
+    def test_media_ready_failure_with_unchanged_intent_verifies_rollback(self):
+        intent, durable = self.enable_media()
+        self.native.fail_ready = True
+        with self.assertRaisesRegex(m.Held, '^cutover-failed$'):
+            self.run_tx()
+        self.assertTrue(self.journal.state['runtimeRollbackVerified'])
+        self.assertEqual(m.sha(intent), durable['sha256'])
+        self.assertEqual(self.journal.state['intentPhase'], 'rollback-ready')
+
+    def test_media_rollback_start_failure_stays_unverified(self):
+        self.enable_media()
+        self.native.fail_ready = self.native.fail_rollback = True
+        with self.assertRaisesRegex(m.Held, 'reconciliation-required'):
+            self.run_tx()
+        self.assertFalse(self.journal.state['runtimeRollbackVerified'])
+
+    def test_media_native_reader_rejects_atomic_replacement_during_read(self):
+        intent, durable = self.enable_media()
+        original = os.read
+        def replace(fd, size):
+            body = original(fd, size)
+            intent.rename(self.root / 'old-intent.json')
+            intent.write_bytes(body)
+            intent.chmod(0o600)
+            return body
+        with patch.object(os, 'read', replace), self.assertRaisesRegex(m.Held, 'read-raced'):
+            self.native.intent(durable)
+
+    def test_media_desired_true_is_an_observation_and_not_lease_knowledge(self):
+        intent, durable = self.enable_media()
+        state = dict(intent=dict(inputDesired=True, outputDesired=True, sentryDesired=True, localMutedDesired=True))
+        intent.write_text(json.dumps(state))
+        durable['sha256'] = m.sha(intent)
+        durable['desired'] = dict(input=True, output=True, sentry=True, localMuted=True)
+        observed = self.native.intent(durable)
+        self.assertEqual(observed['desired'], durable['desired'])
+        self.assertNotIn('mediaLeaseKnown', observed)
+
+    def test_media_native_reader_rejects_path_symlink_mode_and_desired_mismatch(self):
+        intent, durable = self.enable_media()
+        with self.assertRaisesRegex(m.Held, 'path-invalid'):
+            self.native.intent(dict(durable, fixedpath='/tmp/credential-key'))
+        intent.chmod(0o644)
+        with self.assertRaisesRegex(m.Held, 'file-invalid'):
+            self.native.intent(durable)
+        intent.chmod(0o600)
+        wrong = dict(durable, desired=dict(input=True, output=False, sentry=False, localMuted=True))
+        with self.assertRaisesRegex(m.Held, 'desired-mismatch'):
+            self.native.intent(wrong)
+        actual = self.root / 'saved-intent.json'
+        intent.rename(actual)
+        intent.symlink_to(actual)
+        with self.assertRaises(OSError):
+            self.native.intent(durable)
 
     def test_success_preserves_original_candidate_and_backed_up246(self):
         self.run_tx()
@@ -839,8 +1064,9 @@ if __name__ == '__main__':
                 print(str(error), flush=True)
                 raise SystemExit(2)
         raise SystemExit(0)
-    if len(sys.argv) not in (2, 3) or len(sys.argv) == 3 and sys.argv[2] not in ('--findings', '--storage'):
-        raise SystemExit('usage: check.py STORAGE_ROUTED_OUTPUT_DIRECTORY [--findings|--storage]')
+    if len(sys.argv) not in (2, 3) or len(sys.argv) == 3 and sys.argv[2] not in ('--findings', '--storage', '--media'):
+        raise SystemExit('usage: check.py STORAGE_ROUTED_OUTPUT_DIRECTORY [--findings|--storage|--media]')
+    media = len(sys.argv) == 3 and sys.argv[2] == '--media'
     storage = len(sys.argv) == 3 and sys.argv[2] == '--storage'
     findings = len(sys.argv) == 3 and sys.argv[2] == '--findings'
     OUTPUT = Path(sys.argv[1]).resolve()
@@ -849,6 +1075,17 @@ if __name__ == '__main__':
         raise SystemExit('storage-route output directory required')
     with patch.object(m.subprocess, 'run', side_effect=AssertionError('real native subprocess forbidden')), \
          patch.object(os, 'kill', side_effect=AssertionError('real signal forbidden')):
+        if media:
+            suite = unittest.TestSuite()
+            for case in (SlotTests, TransactionTests):
+                suite.addTests(case(n) for n in dir(case) if n.startswith('test_media_'))
+            for name in ('test_success_preserves_original_candidate_and_backed_up246',
+                         'test_readiness_failure_restores_exact246_and_records_failure',
+                         'test_rollback_failure_remains_reconciliation_required',
+                         'test_settings_mismatch_never_overwrites_settings'):
+                suite.addTest(TransactionTests(name))
+            result = unittest.TextTestRunner(verbosity=2).run(suite)
+            raise SystemExit(0 if result.wasSuccessful() else 1)
         if storage:
             suite = unittest.defaultTestLoader.loadTestsFromTestCase(StorageRouteTests)
             result = unittest.TextTestRunner(verbosity=2).run(suite)

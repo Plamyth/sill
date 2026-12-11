@@ -1,6 +1,6 @@
 # Host247 개발 후보 전환 계약 초안
 
-목표는 exact 247 개발 후보의 개별 인플레이스 시험이다. 운영 승격이 아니며 등록부와 acceptance 상태를 쓰지 않는다. 실제 run은 Root만 수행한다. 이 초안은 새 slot 또는 loaded proof를 발행하거나 소유자 승인을 대신하지 않는다. 현재 loaded Core가 247 검증기가 아니므로 실행은 held다.
+목표는 exact 247 개발 후보의 개별 인플레이스 시험이다. 운영 승격이 아니며 등록부와 acceptance 상태를 쓰지 않는다. 실제 run은 Root만 수행한다. 이 초안은 새 slot 또는 loaded proof를 발행하거나 소유자 승인을 대신하지 않는다. 실제 loaded Core의247·246 서명 호환과 새 proof가 충족되기 전에는 실행 가능으로 표시하지 않는다.
 
 Pstack feature/architect 경로로 기존 apply246.py를 읽어 상태 전이를 재사용한다. Ponytail에 따라 Python 표준 라이브러리와 고정 macOS 명령만 사용한다. 일반 명령 실행/임의 앱 경로/보호 완화 옵션은 없다. ARENA와 순정 Goal은 사용하지 않는다.
 
@@ -28,7 +28,7 @@ Pstack feature/architect 경로로 기존 apply246.py를 읽어 상태 전이를
 - `CoreMainSHA256`, `CoreVerifierSHA256`, `CoreRuntimeSourceFingerprint`, `CoreCommit`, `CoreTree`, `CoreReadbackReceipt:{path,sha256}`. 파일 SHA만으로 loaded 확인을 대체하지 않는다.
 - `preservationReceipt:{path,sha256}`, `recoveryReceipt:{path,sha256}`. 새 구간과 동일 owner/시각에 결합된 실제 관측.
 
-Core readback는 기존246 형식을 최소 확장한 `ccr.core-loaded247-slot-readback.v1`이다. 기존 `slotID,ownerThread,recipientThread,startsAt,expiresAt,observedAtKST,runtimeSourceFingerprint,mainSHA256,verifierSHA256,CoreCommit,CoreTree,enabled:true,leafCount:1,actualOfficialCLIReadOnly:true`를 보존한다. `loadedVerifierConfirmed:true`, `activeVerifierPins`(247의 mainCDHash/helperSHA256/helperCDHash), `rollbackVerifierPins`(246 대응값), `confirmationRef`를 요구한다. `scope="operating-core"`, `obsidianProcess`와 `rendererProcess`의 `{pid,ppid,executable,started}`도 필수다. 실제 loaded 진단을 Core owner가 발행해야 한다. 공식 CLI 반환의 renderer PID와 실제 process ancestry를 동일 운영 Obsidian main PID/시작 식별에 대조한다. 격리 Core 증거는 거부한다. runtimeSourceFingerprint는 run 시 고정 공식 CLI의 읽기 eval 결과와 재대조한다. 같은 eval 응답에서 `p.commandGateway.provider.diagnostic()`의 실제 closure 진단도 읽는다. provider.runtimeSourceFingerprint를 같은 rendererPID의 loaded fingerprint/proof와 대조하고, verifier.moduleSHA256을 proof/설치 verifier SHA, helperSHA256/helperCodeDirectoryHash를 정확247·246 helper proof와 대조한다. acceptedHostCodeDirectoryHashes에는 정확247·246 두 핀이 모두 있어야 하며, 기존248 등 추가 핀의 존재나 순서 차이만으로 거부하지 않는다. 단일 hostCodeDirectoryHash=246만 있는 옛 진단·디스크만 새 모듈인 경우·진단 누락은 held다. 새 require/모듈 인스턴스로 loaded 진단을 대체하지 않는다. eval은 플러그인 재적재/설정/등록을 하지 않는다. 현재 CCR/Ego 변경 중단 지시 아래 이 선행검사가 거부되면 실제 장벽으로 남기며 Core 변경 또는 실행 가능 표시로 우회하지 않는다.
+Core readback는 기존246 형식을 최소 확장한 `ccr.core-loaded247-slot-readback.v1`이다. 기존 `slotID,ownerThread,recipientThread,startsAt,expiresAt,observedAtKST,runtimeSourceFingerprint,mainSHA256,verifierSHA256,CoreCommit,CoreTree,enabled:true,leafCount:1,actualOfficialCLIReadOnly:true`를 보존한다. `loadedVerifierConfirmed:true`, `activeVerifierPins`(247의 mainCDHash/helperSHA256/helperCDHash), `rollbackVerifierPins`(246 대응값), `confirmationRef`를 요구한다. `scope="operating-core"`, `obsidianProcess`와 `rendererProcess`의 `{pid,ppid,executable,started}`도 필수다. 실제 loaded 진단을 Core owner가 발행해야 한다. 공식 CLI 반환의 renderer PID와 실제 process ancestry를 동일 운영 Obsidian main PID/시작 식별에 대조한다. 격리 Core 증거는 거부한다. runtimeSourceFingerprint는 run 시 고정 공식 CLI의 읽기 eval 결과와 재대조한다. 같은 eval 응답에서 `p.commandGateway.provider.diagnostic()`의 실제 closure 진단도 읽는다. provider.runtimeSourceFingerprint를 같은 rendererPID의 loaded fingerprint/proof와 대조하고, verifier.moduleSHA256을 proof/설치 verifier SHA, helperSHA256/helperCodeDirectoryHash를 정확247·246 helper proof와 대조한다. acceptedHostCodeDirectoryHashes에는 정확247·246 두 핀이 모두 있어야 하며, 기존248 등 추가 핀의 존재나 순서 차이만으로 거부하지 않는다. 단일 hostCodeDirectoryHash=246만 있는 옛 진단·디스크만 새 모듈인 경우·진단 누락은 held다. 새 require/모듈 인스턴스로 loaded 진단을 대체하지 않는다. eval은 플러그인 재적재/설정/등록을 하지 않는다. 운영 Core의 최소 서명 호환 경로는 Core 원담당의 승인된 소유 범위이며, 이 도구가 임의 Core 변경이나 실행 가능 표시로 해당 선행검사를 우회하지 않는다.
 
 보존 영수증은 `ccr.host247-preservation.v1`, 복구 영수증은 `ccr.host247-recovery.v1`. 공통 `slotID,ownerThread,startsAt,expiresAt,observedAtKST`가 있어야 한다. 보존에는 `singleWriterConfirmed:true,mediaLeaseKnown:true,inputOwnerKnown:true,focusPreservationVerified:true,remotePreservationVerified:true,voicePreservationVerified:true,pairingPreservationVerified:true,stateDigest`가 필수다. 활성 media를 비활성이라고 가정하지 않는다. 이 값들은 실제 owner가 관측한 구간·의도 보존을 의미하며 키/초안/개인정보 원문을 넣지 않는다. 복구에는 `independentRecoveryVerified:true,recoveryRef,rollbackArtifactVerified:true`가 필수다. observation은 현재 구간 내 120초 이내여야 한다. 현재 알려진246 verifier SHA0715641a…는 새 schema로 감싸도 거부한다.
 
@@ -49,3 +49,21 @@ readiness는 fixed host+정확 relay와 loopback17648 listener의 시작 준비 
 ## 기존 출력 폴더의 storage-route 소비
 
 실제 명령은 `storage-route path development-output --project CCR-Vision`으로 filename을 생략한다. 반환된 base가 정확한 `/Volumes/BT-Workspace/Development-Outputs/CCR-Vision`의 실제 디렉터리이고 error 없는 development-output 응답일 때만 고정 `host247-development-cutover-20261211`을 결합한다. base·OUTPUT의 canonical path와 디렉터리 여부를 확인하고, 기존 OUTPUT과 증거는 유지한다. 종료0이어도 error/UUID 불일치 응답·path 누락/잘못된 타입·다른 base·symlink 경로는 intent/앱 효과 전에 거부한다. slot별 Journal의 exist_ok=False와 동일 실패 intent 재실행 거절은 변경하지 않는다. `--storage`는 이 소비 경로의 새 mock 회귀만 실행한다. 기존30/21 및 독립 검수 결과를 덮거나 전체 검사를 반복하지 않는다.
+
+## 승인된 exact Host 종료 보존 분기
+
+mediaDisposition이 없거나 `known-legacy`이면 기존 관측 flag 전부 true 조건을 그대로 적용한다. 새 분기는 기존 같은 preservationReceipt/slot/userDecisionRef/현재 owner confirmations를 사용하고 다음 필드만 구분한다.
+
+- `mediaDisposition="authorized-exact-host-shutdown"`, `liveBindingObservation="unavailable"`, `mediaLeaseKnown=false`. false desired를 live binding 비활성의 근거로 쓰지 않는다.
+- `singleWriterConfirmed=true`, `inputOwnerKnown`은 실제 확인 결과의 bool이다. false도 그대로 노출하며 `exactHostShutdownPlanConfirmed=true`가 정확 Host 전체의 정상 종료·입력 release 계획을 뜻한다.
+- `focusPreservationPlanConfirmed`, `remotePreservationPlanConfirmed`, `voicePreservationPlanConfirmed`, `pairingPreservationPlanConfirmed` 각각 true가 실제 승인된 보존·재접속 계획 확인이다. 네 `…PreservationVerified`는 선행 proof에서 생략하거나 false만 허용한다. 도구는 이를 계획 확인만으로 true로 바꾸지 않는다.
+- `durableIntent={fixedpath,sha256,desired:{input,output,sentry,localMuted}}`. fixedpath는 `/Users/ambrion/Library/Application Support/CodexControlRoom/audio-forwarding/intent.json` 한 곳이며 네 desired 값은 엄격한 bool 관측값이다. SHA는 Root가 실제 파일을 읽어 확정한다. 읽은 결과에서 inactive를 도출하지 않는다.
+- `baselineCaptured={core:{path,sha256},root:{path,sha256}}`는 기존 실제 관측 영수증의 바이트 pin이다. 각 JSON은 `slotID,startsAt,expiresAt,observedAtKST,ownerThread,stateDigest,baselineCaptured:true,baselineKind`를 가진다. core의 owner는 기존 CoreOwnerThread이고 kind는 `draft-voice-focus`: 실제 운영 초안·음성·포커스 읽기 및 보호할 상태의 캡처 완료를 뜻한다. root의 owner는 기존 ownerThread이고 kind는 `settings-and-intent`: 실제 설정·intent 관측이다. root.stateDigest는 preservation.stateDigest, root.intentSHA256은 durableIntent.sha256과 일치한다. 공통 fresh 규칙을 적용한다. 캡처 완료는 미래 보존 성공이 아니며 Root가 실제 원담당의 관측 근거를 사전 대조한다. 새 승인·nonce·인증 계층을 발행하지 않는다. 초안·키·credential·개인정보 원문을 이 proof나 결과에 복제하지 않는다.
+
+Native.intent는 위 고정 파일만 O_RDONLY/O_NOFOLLOW로 열고 private regular/UID/크기 및 읽기 전후 FD·named inode 정체성을 확인한다. frozen 후보의 audio-forwarding-journal/authority 원형에 따라 JSON의 `intent.inputDesired/outputDesired/sentryDesired/localMutedDesired`를 네 관측값에 대응시킨다. 다른 파일·credential-key·키체인은 읽지 않는다. 원문 대신 SHA와 네 bool만 기록한다. worker는 상수를 임시 fixture 경로로 바꾼 검사만 수행한다.
+
+intent를 staging 전·Host SIGTERM 직전·정확 oldHost+soleRelay 부재 후·새 ready 후·최종 성공 기록 직전·원복 ready 후 대조한다. 변경/읽기 불명확은 덮거나 성공으로 처리하지 않는다. Host 종료 전이면 Host 효과 없이 정지하고, 효과 후면 기존 정확246 원복을 시도한다. 원복 후에도 intent/설정 대조가 실패하면 runtimeRollbackVerified를 true로 기록하지 않고 reconciliation-required로 남긴다.
+
+정상 종료 요청은 실제 exact_stop의 SIGTERM dispatch 반환으로, 구세대 종료는 기존 exact PID/relay 부재 대조로만 기록한다. cleanupCompletionVerified/microphoneRestoreVerified/actualReconnectVerified/audibleIOVerified와 네 보존 결과는 false(미검증)로 유지한다. watchdog 종료 가능성과 개별 microphone restore 결과 부재를 프로세스 종료만으로 성공 처리하지 않는다. readiness와 intent 보존은 실제 재접속·가청 입출력 수용을 뜻하지 않는다.
+
+`--media`는 새 분기의 정상·부정·late intent 변경·원복 불명확과 영향받은 legacy 네 경로만 검사한다. 실제 intent/APP lock/Core/Host/API/OS signal/오디오/권한/서명 정책은 worker가 조회·변경하지 않는다. 실제 실행과 독립 검수는 Root 계보로 반환한다.

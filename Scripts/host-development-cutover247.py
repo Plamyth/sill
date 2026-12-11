@@ -32,6 +32,9 @@ ROLLBACK = EVIDENCE.parent / 'host-freshness246-root-release-20261106/candidate2
 OUTPUT = EVIDENCE.parent / 'host247-development-cutover-20261211'
 UPDATES = Path('/Users/ambrion/Library/Application Support/CCR Sill Updates')
 APP_LOCK = UPDATES / 'ccr-sill-app-cutover.lock'
+INTENT_FILE = Path('/Users/ambrion/Library/Application Support/CodexControlRoom/audio-forwarding/intent.json')
+MEDIA_SHUTDOWN = 'authorized-exact-host-shutdown'
+PRESERVATION_AREAS = ('focus', 'remote', 'voice', 'pairing')
 PRODUCT_REPO = Path('/Users/ambrion/.codex/worktrees/host247-pr119-package-20261210/sill')
 SUPPORT_REPO = Path('/Users/ambrion/.codex/worktrees/host247-development-cutover-20261211/sill')
 SUPPORT_BRANCH = 'codex/host247-development-cutover-20261211'
@@ -211,10 +214,40 @@ def validate_slot(slot, now=None):
         need(proof.get('schema') == schema and proof.get('ownerThread') == slot['ownerThread'],
              'preservation-or-recovery-proof-required')
         fresh(proof, slot, now)
-    for key in ('singleWriterConfirmed', 'mediaLeaseKnown', 'inputOwnerKnown',
-                'focusPreservationVerified', 'remotePreservationVerified',
-                'voicePreservationVerified', 'pairingPreservationVerified'):
-        need(preservation.get(key) is True, 'preservation-state-unknown')
+    disposition = preservation.get('mediaDisposition', 'known-legacy')
+    if disposition == 'known-legacy':
+        for key in ('singleWriterConfirmed', 'mediaLeaseKnown', 'inputOwnerKnown',
+                    'focusPreservationVerified', 'remotePreservationVerified',
+                    'voicePreservationVerified', 'pairingPreservationVerified'):
+            need(preservation.get(key) is True, 'preservation-state-unknown')
+    else:
+        need(disposition == MEDIA_SHUTDOWN and preservation.get('liveBindingObservation') == 'unavailable' and
+             preservation.get('mediaLeaseKnown') is False, 'media-shutdown-disposition-invalid')
+        need(preservation.get('singleWriterConfirmed') is True and
+             type(preservation.get('inputOwnerKnown')) is bool and
+             preservation.get('exactHostShutdownPlanConfirmed') is True, 'exact-host-shutdown-plan-required')
+        for area in PRESERVATION_AREAS:
+            need(preservation.get(area + 'PreservationPlanConfirmed') is True,
+                 'preservation-plan-required')
+            need(area + 'PreservationVerified' not in preservation or
+                 preservation[area + 'PreservationVerified'] is False, 'future-preservation-result-forbidden')
+        durable = preservation.get('durableIntent', {})
+        need(isinstance(durable, dict) and durable.get('fixedpath') == str(INTENT_FILE) and
+             hash_text(durable.get('sha256')) and isinstance(durable.get('desired'), dict) and
+             set(durable['desired']) == {'input', 'output', 'sentry', 'localMuted'} and
+             all(type(v) is bool for v in durable['desired'].values()), 'durable-intent-proof-invalid')
+        baseline = preservation.get('baselineCaptured', {})
+        need(isinstance(baseline, dict) and set(baseline) == {'core', 'root'}, 'baseline-evidence-required')
+        for role, owner, kind in (('core', slot['CoreOwnerThread'], 'draft-voice-focus'),
+                                  ('root', slot['ownerThread'], 'settings-and-intent')):
+            captured = read_ref(baseline[role])
+            need(isinstance(captured, dict) and captured.get('ownerThread') == owner and
+                 captured.get('baselineKind') == kind and captured.get('baselineCaptured') is True and
+                 hash_text(captured.get('stateDigest')), 'baseline-observation-invalid')
+            fresh(captured, slot, now)
+            if role == 'root':
+                need(captured['stateDigest'] == preservation.get('stateDigest') and
+                     captured.get('intentSHA256') == durable['sha256'], 'baseline-intent-mismatch')
     need(hash_text(preservation.get('stateDigest')), 'preservation-state-digest-required')
     need(recovery.get('independentRecoveryVerified') is True and nonempty_text(recovery.get('recoveryRef')) and
          recovery.get('rollbackArtifactVerified') is True, 'independent-recovery-required')
@@ -317,6 +350,8 @@ class Native:
         if actual is not None:
             same_process(actual, row)
             os.kill(row['pid'], signal.SIGTERM)
+            return True
+        return False
 
     def wait_absent(self, rows):
         deadline = time.monotonic() + 12
@@ -325,6 +360,35 @@ class Native:
                 return
             time.sleep(0.2)
         raise Held('owned-process-stop-unconfirmed')
+
+    def intent(self, expected):
+        need(expected.get('fixedpath') == str(INTENT_FILE) and
+             INTENT_FILE.parent.resolve() == INTENT_FILE.parent, 'durable-intent-path-invalid')
+        fd = os.open(INTENT_FILE, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK | os.O_CLOEXEC)
+        try:
+            before = os.fstat(fd)
+            need(stat.S_ISREG(before.st_mode) and before.st_uid == os.getuid() and
+                 before.st_nlink == 1 and before.st_mode & 0o077 == 0 and
+                 before.st_size <= 65536, 'durable-intent-file-invalid')
+            raw = os.read(fd, 65537)
+            after = os.fstat(fd)
+            fields = ('st_dev', 'st_ino', 'st_mode', 'st_uid', 'st_nlink', 'st_size', 'st_mtime_ns', 'st_ctime_ns')
+            named = INTENT_FILE.lstat()
+            need(all(getattr(before, k) == getattr(after, k) for k in fields) and
+                 stat.S_ISREG(named.st_mode) and
+                 (named.st_dev, named.st_ino) == (before.st_dev, before.st_ino) and len(raw) == before.st_size,
+                 'durable-intent-read-raced')
+        finally:
+            os.close(fd)
+        observed = hashlib.sha256(raw).hexdigest()
+        need(observed == expected['sha256'], 'durable-intent-changed')
+        state = parse(raw)
+        intent = state.get('intent') if isinstance(state, dict) else None
+        need(isinstance(intent, dict), 'durable-intent-format-invalid')
+        desired = {key: intent.get(key + 'Desired') for key in ('input', 'output', 'sentry', 'localMuted')}
+        need(all(type(v) is bool for v in desired.values()) and desired == expected['desired'],
+             'durable-intent-desired-mismatch')
+        return dict(sha256=observed, desired=desired)
 
     def preferences(self):
         raw, _ = self.command('/usr/bin/defaults', 'export', BUNDLE, '-')
@@ -512,6 +576,24 @@ def run_transaction(native, slot, refresh, new, old, journal, stage, backup):
     same_process(old_host, slot['current246'])
     need(native.hosts() == [old_host], 'host-set-changed')
     old_children = native.children(old_host)
+    preservation = read_ref(slot['preservationReceipt']) if 'preservationReceipt' in slot else {}
+    durable = preservation.get('durableIntent') if preservation.get('mediaDisposition') == MEDIA_SHUTDOWN else None
+
+    def check_intent(phase):
+        if durable is not None:
+            observed = native.intent(durable)
+            journal.event('durable-intent-verified', intentPhase=phase, intentSHA256=observed['sha256'],
+                          durableDesired=observed['desired'])
+
+    if durable is not None:
+        journal.event('authorized-owned-host-shutdown-plan', mediaLeaseKnown=False,
+                      inputOwnerKnown=preservation['inputOwnerKnown'],
+                      baselineCaptured=preservation['baselineCaptured'],
+                      exactHostShutdownPlanConfirmed=True,
+                      **{area + 'PreservationPlanConfirmed': True for area in PRESERVATION_AREAS},
+                      **{area + 'PreservationVerified': False for area in PRESERVATION_AREAS},
+                      cleanupCompletionVerified=False, microphoneRestoreVerified=False,
+                      actualReconnectVerified=False, audibleIOVerified=False)
     before = native.preferences()
     need(set(before) == set(PREFERENCE_KEYS), 'preference-observation-incomplete')
     need(not stage.exists() and not backup.exists(), 'own-staging-already-exists')
@@ -519,6 +601,7 @@ def run_transaction(native, slot, refresh, new, old, journal, stage, backup):
     native.verify_app(ROLLBACK, old, '246', OLD_CDHASH)
     native.verify_app(CANDIDATE, new, '247', CANDIDATE_PINS['mainCDHash'])
     refresh()
+    check_intent('before-staging')
     stage.parent.mkdir(parents=True, exist_ok=False)
     native.copy_stage(CANDIDATE, stage)
     native.verify_app(stage, new, '247', CANDIDATE_PINS['mainCDHash'])
@@ -542,11 +625,16 @@ def run_transaction(native, slot, refresh, new, old, journal, stage, backup):
     rollback_failure = None
     failure_details = rollback_details = None
     try:
+        check_intent('before-host-stop')
         journal.event('stop-intent')
         attempted = True
-        native.exact_stop(old_host)
+        requested = native.exact_stop(old_host)
         native.wait_absent([old_host, *old_children])
         journal.event('old-processes-stopped')
+        if durable is not None:
+            journal.event('owned-host-shutdown-observed', normalShutdownRequested=requested is True,
+                          oldOwnedProcessesAbsent=True)
+        check_intent('old-host-and-relay-absent')
         refresh()
         need(inode(APP) == original_inode, 'original-bundle-identity-changed')
         os.rename(APP, backup)
@@ -561,10 +649,12 @@ def run_transaction(native, slot, refresh, new, old, journal, stage, backup):
         new_host = native.launched_identity()
         ready_host, new_children = native.ready(new, '247')
         same_process(ready_host, new_host)
+        check_intent('new-ready')
         native.verify_app(APP, new, '247', CANDIDATE_PINS['mainCDHash'])
         after = native.preferences()
         need(after == before, 'preferences-changed')
         refresh()
+        check_intent('before-startup-result')
         journal.event('development-startup-verified', launched=True, processIdentity=new_host,
                       nodeIdentities=new_children, preferencesAfter=after, startupReadiness=True)
         return
@@ -604,6 +694,7 @@ def run_transaction(native, slot, refresh, new, old, journal, stage, backup):
                 native.launch()
                 restored, relay = native.ready(old, '246')
                 native.verify_app(APP, old, '246', OLD_CDHASH)
+                check_intent('rollback-ready')
                 need(native.preferences() == before, 'rollback-preferences-reconciliation-required')
                 journal.event('original246-runtime-restored', installed=False, launched=False,
                               runtimeRollbackVerified=True, rollbackIdentity=restored,
