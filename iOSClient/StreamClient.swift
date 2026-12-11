@@ -498,6 +498,9 @@ final class StreamClient: ObservableObject {
     @Published private(set) var displayScopedApplicationActivationCapability: Int?
     @Published private(set) var applicationActivationStatus: String?
     @Published private var applicationActivationWindowIDs: Set<UInt32>?
+    @Published private var globalWindowFocusToken: UUID?
+    @Published private(set) var globalWindowFocusFeedback: String?
+    private var globalWindowFocusFeedbackExpiry: DispatchWorkItem?
     private struct ApplicationActivationDisplay: Equatable {
         let id: UInt32
         let inventory: UUID
@@ -2250,7 +2253,13 @@ final class StreamClient: ObservableObject {
     private var visionWireSource: StreamSource?
     private var visionMediaPS: (epoch: UUID, ps: ParameterSets)?
     private var visionInputPermit: UUID? {
-        didSet { if oldValue != visionInputPermit { revokeMenuRequests(); cancelApplicationActivation(); onInputAdmissionChanged?() } }
+        didSet {
+            guard oldValue != visionInputPermit else { return }
+            if globalWindowFocusToken != nil { globalWindowFocusToken = UUID() }
+            revokeMenuRequests()
+            cancelApplicationActivation()
+            onInputAdmissionChanged?()
+        }
     }
     #if os(visionOS)
     private var visionTextForeground = false
@@ -6443,10 +6452,16 @@ final class StreamClient: ObservableObject {
         let windowIDs = next?.display != nil && list.displayScopedAppActivation == 1
             ? list.activationWindowIDs.map(Set.init) : nil
         if applicationActivationWindowIDs != windowIDs { applicationActivationWindowIDs = windowIDs }
-        if let pending = pendingApplicationActivation, let id = pending.request.windowID,
-           (windowIDs?.contains(id) == false ||
-            !list.windows.contains(where: { $0.id == id && $0.bundleID == pending.request.bundleID })) {
-            cancelApplicationActivation()
+        let globalWindowFocus = windowIDs != nil && list.globalWindowFocus == 1
+        if globalWindowFocus, globalWindowFocusToken == nil { globalWindowFocusToken = UUID() }
+        if !globalWindowFocus, globalWindowFocusToken != nil { globalWindowFocusToken = nil }
+        if let pending = pendingApplicationActivation, let id = pending.request.windowID {
+            let available = pending.target.catalog.display != nil && pending.request.displayID == nil
+                ? globalWindowFocus && windowIDs?.contains(id) == false
+                : windowIDs?.contains(id) != false
+            if !available || !list.windows.contains(where: { $0.id == id && $0.bundleID == pending.request.bundleID }) {
+                cancelApplicationActivation()
+            }
         }
     }
 
@@ -6474,20 +6489,32 @@ final class StreamClient: ObservableObject {
         return ApplicationActivationTarget(peer: peer, catalog: catalog, permit: shown.permit)
     }
 
-    func activateApplication(bundleID: String, windowID: UInt32? = nil) {
+    func otherMacWindows(for bundleID: String) -> (token: UUID, windows: [WindowInfo])? {
+        guard visionInputPermit != nil, let token = globalWindowFocusToken, let local = applicationActivationWindowIDs else { return nil }
+        return (token, orderedWindows.filter { $0.bundleID == bundleID && !local.contains($0.id) })
+    }
+
+    func activateApplication(bundleID: String, windowID: UInt32? = nil, globalFocusToken: UUID? = nil) {
         guard pendingApplicationActivation == nil else { return }
         guard let target = captureApplicationActivationTarget() else {
             applicationActivationStatus = applicationActivationUnavailableReason ?? "현재 Mac 화면이나 연결이 준비되지 않았습니다."
             return
         }
+        let globalFocus = globalFocusToken != nil
         func windowIsAvailable() -> Bool {
+            if let globalFocusToken {
+                guard target.catalog.display != nil, let windowID,
+                      let menu = otherMacWindows(for: bundleID), menu.token == globalFocusToken else { return false }
+                return menu.windows.contains { $0.id == windowID }
+            }
             guard let windowID else { return true }
             return applicationActivationWindowIDs?.contains(windowID) != false &&
                 windows.contains(where: { $0.id == windowID && $0.bundleID == bundleID })
         }
-        if windowID != nil {
+        if windowID != nil || globalFocus {
             guard windowIsAvailable() else {
                 applicationActivationStatus = "선택한 창이 변경되었습니다."
+                if globalFocus { showGlobalWindowFocusFeedback("선택한 창이 변경되었습니다.") }
                 return
             }
         } else {
@@ -6498,9 +6525,10 @@ final class StreamClient: ObservableObject {
                 return
             }
         }
+        let display = globalFocus ? nil : target.catalog.display
         let request = ActivateApplication(requestID: UUID(), bundleID: bundleID,
             generation: target.catalog.generation, videoEpoch: target.catalog.epoch?.id, windowID: windowID,
-            displayID: target.catalog.display?.id, displayInventoryID: target.catalog.display?.inventory)
+            displayID: display?.id, displayInventoryID: display?.inventory)
         let payload = Wire.encode(request)
         guard !payload.isEmpty, payload.count <= ActivateApplication.maximumPayload else {
             applicationActivationStatus = "앱 활성화 요청이 너무 큽니다."
@@ -6508,6 +6536,7 @@ final class StreamClient: ObservableObject {
         }
         onCaretMayMove?()
         guard captureApplicationActivationTarget() == target, windowIsAvailable() else { return }
+        if globalFocus { showGlobalWindowFocusFeedback(nil) }
         noteAction()
         let submission = SessionLink.Submission { [weak self] outcome in
             guard let self, self.pendingApplicationActivation?.request.requestID == request.requestID else { return }
@@ -6541,12 +6570,27 @@ final class StreamClient: ObservableObject {
         case .refused: applicationActivationStatus = result.note.map { String($0.prefix(300)) } ?? "Mac이 앱 활성화를 허용하지 않았습니다."
         case .failed: applicationActivationStatus = result.note.map { String($0.prefix(300)) } ?? "Mac 앱을 활성화하지 못했습니다."
         }
+        if pending.target.catalog.display != nil, pending.request.displayID == nil {
+            showGlobalWindowFocusFeedback(result.status == .activated ? "Mac에서 창을 앞으로 가져왔습니다." : "Mac에서 창을 앞으로 가져오지 못했습니다.")
+        }
+    }
+
+    private func showGlobalWindowFocusFeedback(_ message: String?) {
+        globalWindowFocusFeedbackExpiry?.cancel()
+        globalWindowFocusFeedbackExpiry = nil
+        globalWindowFocusFeedback = message
+        guard message != nil else { return }
+        let work = DispatchWorkItem { [weak self] in self?.showGlobalWindowFocusFeedback(nil) }
+        globalWindowFocusFeedbackExpiry = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5, execute: work)
     }
 
     private func cancelApplicationActivation(clearCatalog: Bool = false) {
         if clearCatalog {
             applicationActivationCatalog = nil
             if applicationActivationWindowIDs != nil { applicationActivationWindowIDs = nil }
+            if globalWindowFocusToken != nil { globalWindowFocusToken = nil }
+            if globalWindowFocusFeedback != nil { showGlobalWindowFocusFeedback(nil) }
             applicationActivationStatus = nil
         }
         let pending = pendingApplicationActivation
@@ -6559,9 +6603,12 @@ final class StreamClient: ObservableObject {
     }
 
     private func expireApplicationActivation(_ id: UUID) {
-        guard pendingApplicationActivation?.request.requestID == id else { return }
+        guard let pending = pendingApplicationActivation, pending.request.requestID == id else { return }
         cancelApplicationActivation()
         applicationActivationStatus = "Mac의 앱 활성화 응답이 없습니다."
+        if pending.target.catalog.display != nil, pending.request.displayID == nil {
+            showGlobalWindowFocusFeedback("Mac의 창 활성화 응답이 없습니다.")
+        }
     }
 
     /// Ask the host to launch an installed app; the host selects its first window itself.

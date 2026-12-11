@@ -621,6 +621,13 @@ struct StreamScreen: View {
             }
         }
         .background(Color.black)
+        .overlay(alignment: .top) {
+            if let message = client.globalWindowFocusFeedback {
+                LinkLineView(text: message, lines: 2)
+                    .accessibilityAddTraits(.updatesFrequently)
+                    .allowsHitTesting(false)
+            }
+        }
         .fullScreenCover(isPresented: $canvasPresented) {
             VStack(spacing: 0) {
                 HStack {
@@ -2095,6 +2102,17 @@ struct RemoteDock: View {
                             client.activateApplication(bundleID: app.bundleID)
                         }
                         .disabled(!client.canActivateApplication)
+                        if let menu = client.otherMacWindows(for: app.bundleID), !menu.windows.isEmpty {
+                            Section("Mac에서 창 앞으로 가져오기") {
+                                ForEach(menu.windows) { window in
+                                    Button(window.title.isEmpty ? window.appName : window.title) {
+                                        client.activateApplication(bundleID: window.bundleID, windowID: window.id,
+                                                                   globalFocusToken: menu.token)
+                                    }
+                                    .disabled(!client.canActivateApplication)
+                                }
+                            }
+                        }
                     }
                 }
             }
