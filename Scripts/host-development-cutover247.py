@@ -406,7 +406,7 @@ class Native:
             peer = devices[owner]
             revision = peer.get('bindingRevision')
             transport = peer.get('transportId')
-            need(isinstance(revision, str) and re.fullmatch(r'0|[1-9][0-9]{0,19}', revision) and
+            need('transportId' in peer and isinstance(revision, str) and re.fullmatch(r'0|[1-9][0-9]{0,19}', revision) and
                  int(revision) <= 2**64 - 1 and (transport is None or isinstance(transport, str) and
                  re.fullmatch(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', transport)),
                  'durable-transport-metadata-invalid')

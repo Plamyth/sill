@@ -929,6 +929,21 @@ class TransactionTests(unittest.TestCase):
             with self.subTest(revision=revision, transport=transport), self.assertRaises(m.Held):
                 self.native.intent(durable, baseline=baseline)
 
+    def test_resume_null_transport_key_cannot_be_deleted(self):
+        intent, durable = self.enable_media()
+        state = json.loads(intent.read_text())
+        peer = state['devices'][state['intent']['pairedDeviceId']]
+        peer.update(bindingRevision='0', transportId=None)
+        intent.write_text(json.dumps(state))
+        durable['sha256'] = m.sha(intent)
+        baseline = self.native.intent(durable)
+        self.assertEqual(baseline['bindingRevision'], '0')
+        self.assertEqual(baseline['transportIdDigest'], m.digest(None))
+        del peer['transportId']
+        intent.write_text(json.dumps(state))
+        with self.assertRaisesRegex(m.Held, 'durable-transport-metadata-invalid'):
+            self.native.intent(durable, baseline=baseline)
+
     def test_resume_reordered_json_keeps_semantics_and_records_new_raw_sha(self):
         intent, durable = self.enable_media()
         baseline = self.native.intent(durable)
