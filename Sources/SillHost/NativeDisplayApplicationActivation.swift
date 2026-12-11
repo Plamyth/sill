@@ -68,12 +68,14 @@ final class NativeDisplayApplicationActivation {
         guard AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(), current() else { return .refused }
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).filter { !$0.isTerminated }
         if apps.count == 1 { application = apps[0] }
+        var observedPreDispatchIDs: Set<UInt32> = []
         let operation = Operation(runningPIDs: { self.runningPIDs() }, windows: { await self.snapshot() },
         axWindowCount: { self.axWindowCount($0) }, launch: { [self] in
             guard current(), let expected = self.runningPIDs(), expected.count <= 1 else { return nil }
             if let pid = expected.first {
-                guard request.windowID == nil, let beforeOpen = await self.snapshot(),
-                      !beforeOpen.contains(where: { $0.pid == pid && $0.isApplicationWindow }), self.axWindowCount(pid) == 0 else { return nil }
+                guard request.windowID == nil, let beforeOpen = await self.snapshot() else { return nil }
+                observedPreDispatchIDs.formUnion(beforeOpen.map(\.id))
+                guard !beforeOpen.contains(where: { $0.pid == pid && $0.isApplicationWindow }), self.axWindowCount(pid) == 0 else { return nil }
             }
             guard current(), self.runningPIDs() == expected,
                   let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: self.bundleID), current() else { return nil }
@@ -114,7 +116,7 @@ final class NativeDisplayApplicationActivation {
             return app.activate(options: [])
         }, focused: { WindowSizer.hasKeyboardFocus($0, pid: $1) }, pause: { try? await Task.sleep(for: .milliseconds(100)) }, reportFailure: { reason in
             print("[AppActivation] requestID=\(request.requestID.uuidString) reason=\(reason) scope=\(request.windowID == nil ? "app" : "window") displayScoped=\(request.displayID != nil && request.displayInventoryID != nil)")
-        })
+        }, preDispatchWindowIDs: { observedPreDispatchIDs })
         return await operation.perform(windowID: request.windowID, bounds: bounds, current: current)
     }
 }

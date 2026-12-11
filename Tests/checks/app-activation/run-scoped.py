@@ -46,7 +46,7 @@ run('native-compile', flags + link + [str(helper), str(out / 'native.swift'), '-
 run('native', [str(out / 'native')] + (['--diagnostics-only'] if args.diagnostics_only else []))
 if args.diagnostics_only:
     lines = [line for line in (out / 'native.log').read_text().splitlines() if line.startswith('[AppActivation]')]
-    expected = ['no-target-window', 'resolve', 'frame', 'no-target-window']
+    expected = ['no-target-window', 'no-target-window', 'resolve', 'frame', 'no-target-window']
     assert lines == ['[AppActivation] requestID=00000000-0000-0000-0000-000000000247 reason=' + code + ' scope=app displayScoped=true' for code in expected] + ['[AppActivation] requestID=00000000-0000-0000-0000-000000000247 reason=no-target-window scope=window displayScoped=false']
     print('native-fixed-log-contract 0', flush=True)
 if args.activation_only:

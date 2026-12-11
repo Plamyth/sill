@@ -25,6 +25,7 @@ struct DisplayScopedApplicationActivation<Element> {
     var focused: (Element, Int32) -> Bool
     var pause: () async -> Void
     var reportFailure: (String) -> Void = { _ in }
+    var preDispatchWindowIDs: () -> Set<UInt32> = { [] }
 
     static func valid(_ frame: CGRect) -> Bool {
         frame.origin.x.isFinite && frame.origin.y.isFinite && frame.width.isFinite && frame.height.isFinite &&
@@ -69,7 +70,8 @@ struct DisplayScopedApplicationActivation<Element> {
             pid = opened
             launched = true
         }
-        let oldIDs = Set(before.map(\.id))
+        var oldIDs = Set(before.map(\.id))
+        if launched { oldIDs.formUnion(preDispatchWindowIDs()) }
         for attempt in 0..<16 {
             guard current() else { return .refused }
             guard runningPIDs() == [pid] else { return failed("pid") }

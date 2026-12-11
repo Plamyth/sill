@@ -10,10 +10,11 @@ enum AXError { case success, failure }
     static var windows: [SCWindow] = [], frames: [UInt32: CGRect] = [:], effects: [String] = []
     static var axCount: Int? = 0
     static var onSnapshot: (() -> Void)?, snapshotReads = 0
+    static var onOpen: (() -> Void)?
     static var onMove: (() -> Void)?
     static func reset(running: Bool = true) {
         trusted = true; screenGranted = true; focus = true; resolveOK = true; frameOK = true
-        windows = []; frames = [:]; effects = []; onMove = nil; axCount = 0; onSnapshot = nil; snapshotReads = 0
+        windows = []; frames = [:]; effects = []; onMove = nil; onOpen = nil; axCount = 0; onSnapshot = nil; snapshotReads = 0
         NSRunningApplication.apps = running ? [NSRunningApplication()] : []
         NSWorkspace.shared.opens = 0; NSWorkspace.shared.pending = []; NSWorkspace.shared.automatic = true; NSWorkspace.shared.createsWindow = true; NSWorkspace.shared.callbackPID = 42
     }
@@ -65,6 +66,7 @@ func AXUIElementSetMessagingTimeout(_ app: Int, _ seconds: Float) {}
     func openApplication(at url: URL, configuration: OpenConfiguration, completionHandler: @escaping (NSRunningApplication?, Error?) -> Void) {
         precondition(!configuration.activates && !configuration.createsNewApplicationInstance)
         opens += 1
+        NativeState.onOpen?()
         if automatic {
             let app = NSRunningApplication(); app.processIdentifier = callbackPID; NSRunningApplication.apps = [app]
             if createsWindow { NativeState.window(3, pid: callbackPID, x: 30) }
@@ -114,6 +116,30 @@ __PRODUCTION_NATIVE__
         let target = CGRect(x: -1000, y: 0, width: 1000, height: 800)
         func run(current: @escaping @MainActor () -> Bool = { true }) async -> ApplicationActivationResult.Status {
             await NativeDisplayApplicationActivation(bundleID: request.bundleID, sizer: WindowSizer()).perform(request, bounds: target, current: current)
+        }
+        let snapshotOnly = CommandLine.arguments.contains("--snapshot-id-only")
+        if snapshotOnly || CommandLine.arguments.contains("--diagnostics-only") {
+            for createsWindow in [true, false] {
+                NativeState.reset(); NativeState.window(1, x: 30)
+                NativeState.windows[0].shareable = false; NativeState.windows[0].isOnScreen = false
+                NSWorkspace.shared.createsWindow = createsWindow
+                NativeState.onSnapshot = {
+                    if NativeState.snapshotReads == 2 {
+                        NativeState.window(2, x: 30)
+                        NativeState.windows[1].shareable = false; NativeState.windows[1].isOnScreen = false
+                    }
+                }
+                NativeState.onOpen = { for window in NativeState.windows { window.shareable = true; window.isOnScreen = true } }
+                let oldFrame = NativeState.frames[1]!
+                let status = await run()
+                print("snapshot-id createsWindow=\(createsWindow) status=\(status) opens=\(NSWorkspace.shared.opens) old1Preserved=\(NativeState.frames[1] == oldFrame) old2Preserved=\(NativeState.frames[2] == oldFrame)")
+                check(NativeState.frames[1] == oldFrame && NativeState.frames[2] == oldFrame, "all first and pre-dispatch helper/hidden IDs stay untouched after becoming ordinary windows")
+                check(createsWindow ? (status == .activated && target.contains(NativeState.frames[3]!)) : (status == .failed && NativeState.effects.isEmpty), "only actual post-dispatch ID3 may move/focus; no-new-ID stays failed")
+            }
+            if snapshotOnly {
+                print("PASS \(checks) extracted native pre-dispatch snapshot ID checks; actual OS effects 0")
+                return
+            }
         }
         if CommandLine.arguments.contains("--diagnostics-only") {
             NativeState.reset(); NativeState.window(x: 30)
