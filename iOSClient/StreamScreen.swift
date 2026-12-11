@@ -2090,6 +2090,12 @@ struct RemoteDock: View {
                             .disabled(!client.canActivateApplication)
                             .accessibilityLabel("\(app.name) 활성화")
                             .accessibilityValue(app.isRunning.map { $0 ? "실행 중" : "실행 안 함" } ?? "실행 상태 알 수 없음")
+                            .contextMenu {
+                                Button("열기", systemImage: "arrow.up.forward.app") {
+                                    client.activateApplication(bundleID: app.bundleID)
+                                }
+                                .disabled(!client.canActivateApplication)
+                            }
                         }
                     }
                 }

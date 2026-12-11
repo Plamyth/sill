@@ -45,6 +45,12 @@ assert "textScale: $textScale, windowMenu: $windowMenu" in block(screen, "privat
 assert "onDockSwipe" not in screen + portrait
 assert "dockOpen" not in screen + portrait
 assert screen.count("RemoteDock(client: client)") == 1
+dock = block(screen, "struct RemoteDock: View")
+dock_menu = block(dock, ".contextMenu")
+assert 'Button("열기", systemImage: "arrow.up.forward.app")' in dock_menu
+assert "client.activateApplication(bundleID: app.bundleID)" in dock_menu
+assert dock.count("client.activateApplication(bundleID: app.bundleID)") == 2
+assert "client.select(" not in dock and "client.launch(" not in dock
 inset = block(screen, ".safeAreaInset(edge: .bottom, spacing: 0)")
 assert "RemoteDock(client: client)" in inset and "InputOverlay(" not in inset
 assert ".padding(.vertical, 8)" in inset and ".padding(.horizontal, 18)" in inset
