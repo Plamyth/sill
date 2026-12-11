@@ -52,7 +52,7 @@ assert 'NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateAp
 fixture = (ROOT / 'Tests/checks/app-activation/CoordinatorFixture.swift').read_text().replace('__PRODUCTION_ACTIVATION__', methods)
 assert '__PRODUCTION_' not in fixture
 (out / 'coordinator.swift').write_text(fixture)
-run('coordinator-compile', flags + link + ['-parse-as-library', str(controller), str(ROOT / 'Sources/SillHost/SourceInputFence.swift'), str(ROOT / 'Sources/SillHost/SentryAdmission.swift'), str(out / 'coordinator.swift'), '-o', str(out / 'coordinator')])
+run('coordinator-compile', flags + link + ['-parse-as-library', str(controller), str(ROOT / 'Sources/SillHost/SourceInputFence.swift'), str(ROOT / 'Sources/SillHost/SentryAdmission.swift'), str(ROOT / 'Sources/SillHost/WindowDisplayScope.swift'), str(out / 'coordinator.swift'), '-o', str(out / 'coordinator')])
 run('coordinator', [str(out / 'coordinator')])
 dock_start = coordinator.index('    private func dockApps() -> [AppInfo] {')
 dock_end = coordinator.index('    package func retryMicrophoneCleanup', dock_start)

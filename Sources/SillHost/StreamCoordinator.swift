@@ -766,6 +766,7 @@ package final class StreamCoordinator {
         catalog.onWindowsChanged = { [weak self] infos in
             Task { @MainActor in await self?.windowsChanged(infos) }
         }
+        catalog.onActivationWindowScopeChanged = { [weak self] in self?.broadcastList() }
         catalog.onThumbnail = { [weak self] id, jpeg in
             self?.server.broadcast(StreamMessage(kind: .thumbnail, timestamp: Date().timeIntervalSince1970, isKeyframe: false,
                                                  payload: ImageBlob.encodeThumbnail(windowID: id, jpeg: jpeg)))
@@ -1655,7 +1656,13 @@ package final class StreamCoordinator {
                       !WindowCatalog.isPrivateApplication(bundleID), let bounds = self.scopedApplicationBounds(request) else { completion(nil); return }
                 Task { @MainActor [weak self, weak connection] in
                     guard let self, let connection else { completion(nil); return }
-                    let adapter = NativeDisplayApplicationActivation(bundleID: bundleID, sizer: self.sizer)
+                    let adapter = NativeDisplayApplicationActivation(bundleID: bundleID, sizer: self.sizer,
+                        displayMembership: { [weak self] frame, targetBounds in
+                            guard let self, let displayID = request.displayID,
+                                  let frames = self.catalog.activationDisplayFrames(inventoryID: request.displayInventoryID),
+                                  frames[displayID] == targetBounds else { return false }
+                            return WindowDisplayScope.owner(of: frame, displays: frames) == displayID
+                        })
                     let status = await adapter.perform(request, bounds: bounds, current: { [weak self, weak connection] in
                         guard let self, let connection else { return false }
                         return operationIsCurrent() && self.applicationActivationIsCurrent(request, connection: connection, participation: participation) &&
@@ -3298,8 +3305,7 @@ package final class StreamCoordinator {
     // MARK: Catalog to clients
 
     private func listMessage() -> StreamMessage {
-        StreamMessage(kind: .windowList, timestamp: Date().timeIntervalSince1970, isKeyframe: false,
-                      payload: Wire.encode(WindowList(macName: macName, windows: catalog.infos, active: active, launchID: launchID,
+        var list = WindowList(macName: macName, windows: catalog.infos, active: active, launchID: launchID,
                                                       hostVersion: hostVersion, protocol: SillProtocol.current,
                                                       gestures: TrackpadGesture.generation,
                                                       remoteAudio: synthetic ? nil : 1, audioPrivacy: audioPrivacy?.state,
@@ -3313,7 +3319,18 @@ package final class StreamCoordinator {
                                                       dockApps: synthetic ? nil : dockApps(), providerCalls: synthetic ? nil : 1,
                                                       configuredCraftActions: synthetic || configuredCraftRuntime == nil ? nil : (injector.configuredCraftReady ? 2 : 1),
                                                       extendedDesktopControl: synthetic ? nil : 1, appActivation: synthetic ? nil : 1,
-                                                      displayScopedAppActivation: synthetic ? nil : 1)))
+                                                      displayScopedAppActivation: synthetic ? nil : 1)
+        decorateActivationWindows(&list)
+        return StreamMessage(kind: .windowList, timestamp: Date().timeIntervalSince1970, isKeyframe: false,
+                             payload: Wire.encode(list))
+    }
+
+    private func decorateActivationWindows(_ list: inout WindowList) {
+        list.activationWindowIDs = nil
+        guard !synthetic, list.active == .desktop, let epoch = list.videoEpoch, epoch.source == .desktop,
+              epoch.generation == list.inputGeneration,
+              let displayID = list.activeDisplayID, let revision = list.displayInventoryID else { return }
+        list.activationWindowIDs = catalog.activationWindowIDs(for: displayID, inventoryID: revision)
     }
 
     /// Read only the current user's Dock app tiles; no Dock preference is changed.
@@ -3944,6 +3961,8 @@ extension StreamCoordinator {
         var message = listMessage()
         guard var list = Wire.decode(WindowList.self, from: message.payload) else { return message }
         lane.decorate(&list)
+        decorateActivationWindows(&list)
+        if lane.state.display?.inventoryID != list.displayInventoryID { list.activationWindowIDs = nil }
         message.payload = Wire.encode(list)
         return message
     }

@@ -68,7 +68,7 @@ struct ActivationDisplay { var frame = CGRect(x: 0, y: 0, width: 640, height: 48
 func CGDisplayBounds(_ id: UInt32) -> CGRect { CGRect(x: 0, y: 0, width: 640, height: 480) }
 @MainActor final class NativeDisplayApplicationActivation {
     static var calls = 0
-    init(bundleID: String, sizer: WindowSizer) {}
+    init(bundleID: String, sizer: WindowSizer, displayMembership: ((CGRect, CGRect) -> Bool)? = nil) {}
     func perform(_ request: ActivateApplication, bounds: CGRect, current: @escaping @MainActor () -> Bool) async -> ApplicationActivationResult.Status {
         guard current() else { return .refused }
         Self.calls += 1
@@ -79,6 +79,10 @@ final class WindowCatalog {
     var displayInventory = ActivationInventory()
     var nativeDisplay: ActivationDisplay? = ActivationDisplay()
     func display(id: UInt32) -> ActivationDisplay? { nativeDisplay }
+    func activationDisplayFrames(inventoryID: UUID?) -> [UInt32: CGRect]? {
+        guard inventoryID == displayInventory.revision, let nativeDisplay else { return nil }
+        return [1: nativeDisplay.frame]
+    }
     static let ownPID: pid_t = 99
     var windows: [UInt32: Window] = [12: Window()]
     func window(id: UInt32) -> Window? { windows[id] }

@@ -28,6 +28,9 @@ final class WindowCatalog {
     private var displays: [SCDisplay] = []
     private var extendedDesktopID: CGDirectDisplayID?
     private(set) var displayInventory = DisplayInventory()
+    private var activationOwners: [UInt32: UInt32]?
+    private var activationOwnersInventoryID: UUID?
+    var onActivationWindowScopeChanged: (() -> Void)?
     var display: SCDisplay? {
         guard let version = topology.version, version == inventoryTopologyVersion,
               let selection = displayInventory.current else { return nil }
@@ -179,6 +182,28 @@ final class WindowCatalog {
 
     func window(id: UInt32) -> SCWindow? { windows.first { $0.windowID == id && Self.isShareableWindow($0) } }
 
+    func activationDisplayFrames(inventoryID: UUID?) -> [UInt32: CGRect]? {
+        guard let inventoryID, inventoryID == displayInventory.revision,
+              let version = topology.version, version == inventoryTopologyVersion else { return nil }
+        let physical = displayInventory.infos.filter { $0.role == nil }
+        guard !physical.isEmpty, Set(physical.map(\.id)).count == physical.count else { return nil }
+        var frames: [UInt32: CGRect] = [:]
+        for info in physical {
+            guard let bounds = info.bounds, bounds.isValid, let display = display(id: info.id) else { return nil }
+            let frame = CGRect(x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height)
+            guard display.frame == frame, CGDisplayBounds(info.id) == frame else { return nil }
+            frames[info.id] = frame
+        }
+        return frames
+    }
+
+    func activationWindowIDs(for displayID: UInt32, inventoryID: UUID) -> [UInt32]? {
+        guard inventoryID == activationOwnersInventoryID,
+              let displays = activationDisplayFrames(inventoryID: inventoryID), displays[displayID] != nil,
+              let owners = activationOwners else { return nil }
+        return infos.compactMap { owners[$0.id] == displayID ? $0.id : nil }
+    }
+
     /// `window(id:)`, else one look at every window the system knows (on-screen or not). The
     /// coordinator uses it for the staged window, whose SCWindow must be fresh after the move: the
     /// probe refetched too before capturing on the virtual display. Never one of Sill's own
@@ -306,12 +331,26 @@ final class WindowCatalog {
                        bundleID: w.owningApplication?.bundleIdentifier ?? "",
                        width: Int(w.frame.width), height: Int(w.frame.height))
         }
+        let frames = activationDisplayFrames(inventoryID: displayInventory.revision)
+        var owners: [UInt32: UInt32]? = frames == nil ? nil : [:]
+        if let frames {
+            for window in ordered {
+                guard let frame = WindowSizer.liveBounds(of: window.windowID) ?? (!window.isOnScreen ? window.frame : nil),
+                      WindowDisplayScope.valid(frame) else { continue }
+                if let owner = WindowDisplayScope.owner(of: frame, displays: frames) { owners?[window.windowID] = owner }
+            }
+        }
+        let ownerScopeChanged = owners != activationOwners || activationOwnersInventoryID != displayInventory.revision
+        activationOwners = owners
+        activationOwnersInventoryID = displayInventory.revision
         windows = ordered
         Stats.shared.windowCount = ordered.count
         for w in ordered { announceIconIfNeeded(for: w.owningApplication) }
         if newInfos != infos {
             infos = newInfos
             onWindowsChanged?(newInfos)
+        } else if ownerScopeChanged {
+            onActivationWindowScopeChanged?()
         }
         return true
     }

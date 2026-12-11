@@ -8,12 +8,18 @@ final class NativeDisplayApplicationActivation {
     private typealias Operation = DisplayScopedApplicationActivation<AXUIElement>
     private let bundleID: String
     private let sizer: WindowSizer
+    private let displayMembership: ((CGRect, CGRect) -> Bool)?
     private var windowsByID: [UInt32: SCWindow] = [:]
     private var application: NSRunningApplication?
 
-    init(bundleID: String, sizer: WindowSizer) {
+    init(bundleID: String, sizer: WindowSizer, displayMembership: ((CGRect, CGRect) -> Bool)? = nil) {
         self.bundleID = bundleID
         self.sizer = sizer
+        self.displayMembership = displayMembership
+    }
+
+    private func inDisplay(_ frame: CGRect, bounds: CGRect) -> Bool {
+        displayMembership?(frame, bounds) ?? bounds.contains(frame)
     }
 
     private func runningPIDs() -> [Int32]? {
@@ -55,15 +61,15 @@ final class NativeDisplayApplicationActivation {
               application?.isHidden == false, let first = await snapshot() else { return false }
         guard current(), runningPIDs() == [window.pid],
               let candidate = first.first(where: { $0.id == window.id && $0.pid == window.pid }),
-              candidate.isApplicationWindow, !candidate.isVisible, Operation.valid(candidate.frame), bounds.contains(candidate.frame),
+              candidate.isApplicationWindow, !candidate.isVisible, Operation.valid(candidate.frame), inDisplay(candidate.frame, bounds: bounds),
               let sc = windowsByID[window.id], let element = sizer.minimizedElement(for: sc), current(),
               let second = await snapshot() else { return false }
         guard current(), AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(), runningPIDs() == [window.pid],
               application?.isHidden == false,
               let fresh = second.first(where: { $0.id == window.id && $0.pid == window.pid }),
-              fresh.isApplicationWindow, !fresh.isVisible, Operation.valid(fresh.frame), bounds.contains(fresh.frame),
+              fresh.isApplicationWindow, !fresh.isVisible, Operation.valid(fresh.frame), inDisplay(fresh.frame, bounds: bounds),
               let latest = windowsByID[window.id], let matched = sizer.minimizedElement(for: latest), CFEqual(element, matched),
-              let frame = WindowSizer.frame(of: element), Operation.valid(frame), bounds.contains(frame), current() else { return false }
+              let frame = WindowSizer.frame(of: element), Operation.valid(frame), inDisplay(frame, bounds: bounds), current() else { return false }
         return WindowSizer.restoreMinimized(element)
     }
 
@@ -133,10 +139,10 @@ final class NativeDisplayApplicationActivation {
             guard let app = self.application, !app.isTerminated, app.processIdentifier == pid else { return false }
             return app.activate(options: [])
         }, focused: { WindowSizer.hasKeyboardFocus($0, pid: $1) }, pause: { try? await Task.sleep(for: .milliseconds(100)) }, reportFailure: { reason in
-            print("[AppActivation] requestID=\(request.requestID.uuidString) reason=\(reason) scope=\(request.windowID == nil ? "app" : "window") displayScoped=\(request.displayID != nil && request.displayInventoryID != nil)")
+            print("[AppActivation] requestID=\(request.requestID.uuidString) reason=\(reason) scope=\(request.windowID == nil ? "app" : "window") displayScoped=\(request.displayID != nil && request.displayInventoryID != nil) windowID=\(request.windowID.map(String.init) ?? "-") displayID=\(request.displayID.map(String.init) ?? "-")")
         }, preDispatchWindowIDs: { observedPreDispatchIDs }, restore: { window in
             await self.restore(window, bounds: bounds, current: current)
-        })
+        }, frameInDisplay: { self.inDisplay($0, bounds: bounds) })
         return await operation.perform(windowID: request.windowID, bounds: bounds, current: current)
     }
 }
