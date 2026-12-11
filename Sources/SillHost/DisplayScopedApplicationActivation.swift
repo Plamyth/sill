@@ -27,6 +27,7 @@ struct DisplayScopedApplicationActivation<Element> {
     var reportFailure: (String) -> Void = { _ in }
     var preDispatchWindowIDs: () -> Set<UInt32> = { [] }
     var restore: (Window) async -> Bool = { _ in false }
+    var frameInDisplay: ((CGRect) -> Bool)? = nil
 
     static func valid(_ frame: CGRect) -> Bool {
         frame.origin.x.isFinite && frame.origin.y.isFinite && frame.width.isFinite && frame.height.isFinite &&
@@ -38,6 +39,9 @@ struct DisplayScopedApplicationActivation<Element> {
         func failed(_ code: String) -> ApplicationActivationResult.Status {
             reportFailure(code)
             return .failed
+        }
+        func belongs(_ frame: CGRect) -> Bool {
+            Self.valid(frame) && (frameInDisplay?(frame) ?? bounds.contains(frame))
         }
         guard current() else { return .refused }
         guard Self.valid(bounds) else { return failed("bounds") }
@@ -81,9 +85,9 @@ struct DisplayScopedApplicationActivation<Element> {
             guard current() else { return .refused }
             let owned = snapshot.filter { $0.pid == pid && $0.isVisible && Self.valid($0.frame) }
             let candidates = owned.filter { window in
-                if let restoringID { return window.id == restoringID && bounds.contains(window.frame) }
-                if let windowID { return window.id == windowID && bounds.contains(window.frame) }
-                return launched ? !oldIDs.contains(window.id) : bounds.contains(window.frame)
+                if let restoringID { return window.id == restoringID && belongs(window.frame) }
+                if let windowID { return window.id == windowID && belongs(window.frame) }
+                return launched ? !oldIDs.contains(window.id) : belongs(window.frame)
             }.sorted { a, b in
                 let aInside = bounds.contains(a.frame), bInside = bounds.contains(b.frame)
                 return aInside == bInside ? a.id < b.id : aInside
@@ -106,7 +110,7 @@ struct DisplayScopedApplicationActivation<Element> {
                     return failed("restore-unconfirmed")
                 }
                 guard current() else { return .refused }
-                if !bounds.contains(initial) {
+                if launched && !bounds.contains(initial) {
                     guard launched, !oldIDs.contains(window.id), initial.width <= bounds.width, initial.height <= bounds.height else { return failed("placement") }
                     let origin = CGPoint(x: bounds.midX - initial.width / 2, y: bounds.midY - initial.height / 2)
                     guard current(), runningPIDs() == [pid], frame(window, element) == initial, current() else { return .refused }
@@ -126,7 +130,7 @@ struct DisplayScopedApplicationActivation<Element> {
                     targetFailure = "frame"
                     guard let live = frame(window, element), Self.valid(live) else { return false }
                     targetFailure = "placement"
-                    guard bounds.contains(live) else { return false }
+                    guard belongs(live) else { return false }
                     targetFailure = "current-state"
                     return current()
                 }
@@ -174,9 +178,13 @@ struct DisplayScopedApplicationActivation<Element> {
             if !launched, restoringID == nil {
                 let minimized = snapshot.filter { window in
                     window.pid == pid && window.isApplicationWindow && !window.isVisible && Self.valid(window.frame) &&
-                        bounds.contains(window.frame) && (windowID == nil || window.id == windowID)
+                        belongs(window.frame) && (windowID == nil || window.id == windowID)
                 }.sorted { $0.id < $1.id }
-                guard let window = minimized.first else { return failed("no-target-window") }
+                guard let window = minimized.first else {
+                    guard let windowID else { return failed("app-no-window-in-display") }
+                    guard let target = snapshot.first(where: { $0.id == windowID && $0.pid == pid }) else { return failed("window-not-found") }
+                    return failed(Self.valid(target.frame) ? "window-outside-or-unconfirmed-display" : "window-frame-unavailable")
+                }
                 guard current(), runningPIDs() == [pid] else { return .refused }
                 restoringID = window.id
                 let restored = await restore(window)

@@ -15,19 +15,22 @@ parser.add_argument('--diagnostics-only', action='store_true')
 parser.add_argument('--minimized-checks', action='store_true')
 parser.add_argument('--restore-settle-checks', action='store_true')
 parser.add_argument('--post-effect-checks', action='store_true')
+parser.add_argument('--window-scope-checks', action='store_true')
 args = parser.parse_args()
 assert not args.diagnostics_only or args.activation_only
 assert not args.minimized_checks or args.activation_only
 assert not args.restore_settle_checks or args.activation_only
 assert not args.post_effect_checks or args.activation_only
+assert not args.window_scope_checks or args.activation_only
 out = args.output.resolve()
 base = Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/display-scoped-activation-20261210')
-assert base in out.parents or (args.activation_only and Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/host247-activation-failure-20261211') in out.parents)
+extra = [Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision') / name for name in ('host247-activation-failure-20261211', 'host249-window-scope-20261211')]
+assert base in out.parents or (args.activation_only and any(path in out.parents for path in extra))
 out.mkdir(parents=True, exist_ok=True)
 sdk = args.sdk_output.resolve()
 assert base in sdk.parents
 protocol = args.protocol_output.resolve() if args.protocol_output else sdk
-assert base in protocol.parents
+assert base in protocol.parents or (args.activation_only and any(path in protocol.parents for path in extra))
 flags = ['xcrun', 'swiftc', '-parse-as-library', '-module-cache-path', str((out if args.activation_only else sdk) / 'module-cache')]
 link = ['-I', str(protocol), '-L', str(protocol), '-lStreamProtocol', '-Xlinker', '-rpath', '-Xlinker', str(protocol)]
 records = []
@@ -50,8 +53,10 @@ native = (ROOT / 'Sources/SillHost/NativeDisplayApplicationActivation.swift').re
 native = '\n'.join(line for line in native.splitlines() if not line.startswith('import ')).replace('CGWindowListCopyWindowInfo(', 'inertCGWindowListCopyWindowInfo(')
 fixture = (ROOT / 'Tests/checks/app-activation/NativeDisplayFixture.swift').read_text().replace('__PRODUCTION_NATIVE__', native)
 (out / 'native.swift').write_text(fixture)
-run('native-compile', flags + link + [str(helper), str(out / 'native.swift'), '-o', str(out / 'native')])
+run('native-compile', flags + link + [str(ROOT / 'Sources/SillHost/WindowDisplayScope.swift'), str(helper), str(out / 'native.swift'), '-o', str(out / 'native')])
 run('native', [str(out / 'native')] + (['--diagnostics-only'] if args.diagnostics_only else []))
+if args.window_scope_checks:
+    run('native-window-scope', [str(out / 'native'), '--window-scope-only'])
 if args.restore_settle_checks:
     run('native-restore-settle', [str(out / 'native'), '--restore-settle-only'])
 if args.minimized_checks:
@@ -65,8 +70,8 @@ if args.minimized_checks:
     run('minimized-matcher', [str(out / 'minimized-matcher')])
 if args.diagnostics_only:
     lines = [line for line in (out / 'native.log').read_text().splitlines() if line.startswith('[AppActivation]')]
-    expected = ['no-target-window', 'no-target-window', 'resolve', 'frame']
-    assert lines == ['[AppActivation] requestID=00000000-0000-0000-0000-000000000247 reason=' + code + ' scope=app displayScoped=true' for code in expected] + ['[AppActivation] requestID=00000000-0000-0000-0000-000000000247 reason=no-target-window scope=window displayScoped=false']
+    expected = ['no-target-window', 'app-no-window-in-display', 'resolve', 'frame']
+    assert lines == ['[AppActivation] requestID=00000000-0000-0000-0000-000000000247 reason=' + code + ' scope=app displayScoped=true windowID=- displayID=1' for code in expected] + ['[AppActivation] requestID=00000000-0000-0000-0000-000000000247 reason=window-not-found scope=window displayScoped=false windowID=1 displayID=-']
     print('native-fixed-log-contract 0', flush=True)
 if args.activation_only:
     # Compile current production files against the real macOS SDK without running native APIs.

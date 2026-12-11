@@ -89,12 +89,12 @@ import StreamProtocol
         }
         let diagnosticsOnly = CommandLine.arguments.contains("--diagnostics-only")
         if diagnosticsOnly {
-            for reason in ["sc-snapshot", "pid", "no-target-window", "resolve", "frame", "placement", "raise", "activate", "focus-timeout"] {
+            for reason in ["sc-snapshot", "pid", "app-no-window-in-display", "resolve", "frame", "placement", "raise", "activate", "focus-timeout"] {
                 let d = Desktop()
                 switch reason {
                 case "sc-snapshot": d.snapshotOK = false
                 case "pid": d.pids = [42, 43]
-                case "no-target-window": d.windows.removeFirst()
+                case "app-no-window-in-display": d.windows.removeFirst()
                 case "resolve": d.resolveOK = false
                 case "frame": d.frameOK = false
                 case "placement": d.onFrame = { d.live[1] = CGRect(x: 20, y: 20, width: 400, height: 300) }

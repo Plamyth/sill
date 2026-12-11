@@ -143,6 +143,43 @@ __PRODUCTION_NATIVE__
         func run(current: @escaping @MainActor () -> Bool = { true }) async -> ApplicationActivationResult.Status {
             await NativeDisplayApplicationActivation(bundleID: request.bundleID, sizer: WindowSizer()).perform(request, bounds: target, current: current)
         }
+        if CommandLine.arguments.contains("--window-scope-only") {
+            let displays: [UInt32: CGRect] = [1: target, 2: CGRect(x: 0, y: 0, width: 1000, height: 800)]
+            func scoped(_ exact: Bool, known: Bool = true) async -> ApplicationActivationResult.Status {
+                let r = ActivateApplication(requestID: request.requestID, bundleID: request.bundleID, generation: "g", videoEpoch: request.videoEpoch, windowID: exact ? 1 : nil, displayID: 1, displayInventoryID: request.displayInventoryID)
+                return await NativeDisplayApplicationActivation(bundleID: r.bundleID, sizer: WindowSizer(),
+                    displayMembership: { frame, bounds in known && bounds == target && WindowDisplayScope.owner(of: frame, displays: displays) == 1 })
+                    .perform(r, bounds: target, current: { true })
+            }
+            for exact in [false, true] {
+                for minimized in [false, true] {
+                    for (x, allowed) in [(Double(-396), true), (Double(30), false)] {
+                        NativeState.reset(); NativeState.window(x: x)
+                        if minimized { NativeState.windows[0].isOnScreen = false; NativeState.minimized[1] = true }
+                        let result = await scoped(exact)
+                        let expected = allowed ? (minimized ? ["restore", "raise", "key", "activate"] : ["raise", "key", "activate"]) : []
+                        check(result == (allowed ? .activated : .failed), "native live/minimized app/window belongs to requested display")
+                        check(NativeState.effects == expected && NSWorkspace.shared.opens == 0, "native exact effects once, no move/reopen of existing window")
+                    }
+                }
+            }
+            NativeState.reset(); NativeState.window(x: -396)
+            check(await scoped(true, known: false) == .failed && NativeState.effects.isEmpty, "unknown display proof refuses effects")
+            NativeState.reset(); NativeState.window(x: -396); NativeState.resolveOK = false
+            check(await scoped(true) == .failed && NativeState.effects.isEmpty, "edge policy does not bypass strict AX resolution")
+            NativeState.reset(); NativeState.window(x: -396)
+            NativeState.onFrame = { NativeState.frames[1] = CGRect(x: 30, y: 30, width: 400, height: 300) }
+            check(await scoped(true) == .failed && NativeState.effects.isEmpty, "live move before focus refuses without moving back")
+            NativeState.reset(); NativeState.window(x: -396)
+            NativeState.onFrame = {
+                if NativeState.effects == ["raise"] { NativeState.frames[1] = CGRect(x: 30, y: 30, width: 400, height: 300) }
+            }
+            check(await scoped(true) == .failed && NativeState.effects == ["raise"], "move after raise prevents key and activation")
+            NativeState.reset(); NativeState.window(x: -396); NativeState.focus = false
+            check(await scoped(true) == .failed && NativeState.effects == ["raise", "key", "activate"], "foreground of the exact window is still required")
+            print("PASS \(checks) extracted native display ownership checks; inert OS adapters; actual effects 0")
+            return
+        }
         if CommandLine.arguments.contains("--restore-settle-only") {
             for state in ["transient resolve", "transient frame", "pre-raise frame", "persistent resolve", "persistent frame", "cancelled", "PID replaced", "ID disappeared", "outside target", "ordinary resolve", "ordinary frame"] {
                 NativeState.reset(); NativeState.window(); NativeState.windows[0].isOnScreen = false; NativeState.minimized[1] = true

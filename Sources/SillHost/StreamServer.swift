@@ -2550,6 +2550,7 @@ final class StreamServer {
             catalog.presentationInput = 1
             let current = currentVideoAdmission(for: client).current
             catalog.videoEpoch = catalog.videoEpoch == current ? current : nil
+            if catalog.videoEpoch == nil { catalog.activationWindowIDs = nil }
             raw = StreamMessage(kind: .windowList, timestamp: header.timestamp, isKeyframe: header.isKeyframe,
                                 payload: Wire.encode(catalog)).serialized()
         }
