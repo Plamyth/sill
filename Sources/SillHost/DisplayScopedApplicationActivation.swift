@@ -24,6 +24,7 @@ struct DisplayScopedApplicationActivation<Element> {
     var activate: (Int32) -> Bool
     var focused: (Element, Int32) -> Bool
     var pause: () async -> Void
+    var reportFailure: (String) -> Void = { _ in }
 
     static func valid(_ frame: CGRect) -> Bool {
         frame.origin.x.isFinite && frame.origin.y.isFinite && frame.width.isFinite && frame.height.isFinite &&
@@ -32,36 +33,47 @@ struct DisplayScopedApplicationActivation<Element> {
 
     func perform(windowID: UInt32?, bounds: CGRect,
                  current: @escaping @MainActor () -> Bool) async -> ApplicationActivationResult.Status {
+        func failed(_ code: String) -> ApplicationActivationResult.Status {
+            reportFailure(code)
+            return .failed
+        }
         guard current() else { return .refused }
-        guard Self.valid(bounds) else { return .failed }
-        guard let pids = runningPIDs(), pids.count <= 1, pids.allSatisfy({ $0 > 0 }), let before = await windows() else { return .failed }
+        guard Self.valid(bounds) else { return failed("bounds") }
+        guard let pids = runningPIDs(), pids.count <= 1, pids.allSatisfy({ $0 > 0 }) else { return failed("pid") }
+        guard let before = await windows() else { return failed("sc-snapshot") }
         guard current() else { return .refused }
         let pid: Int32
         let launched: Bool
         if let existing = pids.first {
-            guard runningPIDs() == pids else { return .failed }
+            guard runningPIDs() == pids else { return failed("pid") }
             pid = existing
             if windowID == nil, !before.contains(where: { $0.pid == existing && $0.isApplicationWindow }) {
-                guard axWindowCount(existing) == 0, current(), runningPIDs() == pids else { return .failed }
-                guard let opened = await launch() else { return .failed }
+                guard axWindowCount(existing) == 0 else { return failed("ax-window-state") }
+                guard current() else { return failed("current-state") }
+                guard runningPIDs() == pids else { return failed("pid") }
+                guard let opened = await launch() else { return failed("open-unconfirmed") }
                 guard current() else { return .refused }
-                guard opened == existing, runningPIDs() == pids else { return .failed }
+                guard opened == existing, runningPIDs() == pids else { return failed("pid") }
                 launched = true
             } else {
                 launched = false
             }
         } else {
-            guard windowID == nil, runningPIDs() == [], current() else { return .failed }
-            guard let opened = await launch() else { return .failed }
+            guard windowID == nil else { return failed("no-target-window") }
+            guard runningPIDs() == [] else { return failed("pid") }
+            guard current() else { return failed("current-state") }
+            guard let opened = await launch() else { return failed("open-unconfirmed") }
             guard current() else { return .refused }
-            guard opened > 0, runningPIDs() == [opened], !before.contains(where: { $0.pid == opened }) else { return .failed }
+            guard opened > 0, runningPIDs() == [opened] else { return failed("pid") }
+            guard !before.contains(where: { $0.pid == opened }) else { return failed("window-identity") }
             pid = opened
             launched = true
         }
         let oldIDs = Set(before.map(\.id))
         for attempt in 0..<16 {
             guard current() else { return .refused }
-            guard runningPIDs() == [pid], let snapshot = await windows() else { return .failed }
+            guard runningPIDs() == [pid] else { return failed("pid") }
+            guard let snapshot = await windows() else { return failed("sc-snapshot") }
             guard current() else { return .refused }
             let owned = snapshot.filter { $0.pid == pid && $0.isVisible && Self.valid($0.frame) }
             let candidates = owned.filter { window in
@@ -72,41 +84,51 @@ struct DisplayScopedApplicationActivation<Element> {
                 return aInside == bInside ? a.id < b.id : aInside
             }
             if let window = candidates.first {
-                guard let element = resolve(window), current(), runningPIDs() == [pid],
-                      let initial = frame(window, element), Self.valid(initial) else { return .failed }
+                guard let element = resolve(window) else { return failed("resolve") }
+                guard current() else { return failed("current-state") }
+                guard runningPIDs() == [pid] else { return failed("pid") }
+                guard let initial = frame(window, element), Self.valid(initial) else { return failed("frame") }
                 guard current() else { return .refused }
                 if !bounds.contains(initial) {
-                    guard launched, !oldIDs.contains(window.id), initial.width <= bounds.width, initial.height <= bounds.height else { return .failed }
+                    guard launched, !oldIDs.contains(window.id), initial.width <= bounds.width, initial.height <= bounds.height else { return failed("placement") }
                     let origin = CGPoint(x: bounds.midX - initial.width / 2, y: bounds.midY - initial.height / 2)
                     guard current(), runningPIDs() == [pid], frame(window, element) == initial, current() else { return .refused }
-                    guard move(element, origin) else { return .failed }
+                    guard move(element, origin) else { return failed("placement") }
                     for _ in 0..<6 {
                         guard current() else { return .refused }
                         if let live = frame(window, element), Self.valid(live), bounds.contains(live) { break }
                         await pause()
                     }
                 }
+                var targetFailure = "current-state"
                 func targetIsCurrent() -> Bool {
-                    guard current(), runningPIDs() == [pid], let live = frame(window, element),
-                          Self.valid(live), bounds.contains(live) else { return false }
+                    targetFailure = "current-state"
+                    guard current() else { return false }
+                    targetFailure = "pid"
+                    guard runningPIDs() == [pid] else { return false }
+                    targetFailure = "frame"
+                    guard let live = frame(window, element), Self.valid(live) else { return false }
+                    targetFailure = "placement"
+                    guard bounds.contains(live) else { return false }
+                    targetFailure = "current-state"
                     return current()
                 }
-                guard targetIsCurrent() else { return current() ? .failed : .refused }
-                guard raise(element) else { return .failed }
-                guard targetIsCurrent() else { return current() ? .failed : .refused }
+                guard targetIsCurrent() else { return current() ? failed(targetFailure) : .refused }
+                guard raise(element) else { return failed("raise") }
+                guard targetIsCurrent() else { return current() ? failed(targetFailure) : .refused }
                 makeKey(element)
-                guard targetIsCurrent() else { return current() ? .failed : .refused }
-                guard activate(pid) else { return .failed }
+                guard targetIsCurrent() else { return current() ? failed(targetFailure) : .refused }
+                guard activate(pid) else { return failed("activate") }
                 for _ in 0..<6 {
-                    guard targetIsCurrent() else { return current() ? .failed : .refused }
+                    guard targetIsCurrent() else { return current() ? failed(targetFailure) : .refused }
                     if focused(element, pid), targetIsCurrent() { return .activated }
                     await pause()
                 }
-                return current() ? .failed : .refused
+                return current() ? failed("focus-timeout") : .refused
             }
-            if !launched { return .failed }
+            if !launched { return failed("no-target-window") }
             if attempt < 15 { await pause() }
         }
-        return .failed
+        return failed("no-target-window")
     }
 }

@@ -11,7 +11,9 @@ parser.add_argument('--output', required=True, type=Path)
 parser.add_argument('--sdk-output', required=True, type=Path)
 parser.add_argument('--protocol-output', type=Path)
 parser.add_argument('--activation-only', action='store_true')
+parser.add_argument('--diagnostics-only', action='store_true')
 args = parser.parse_args()
+assert not args.diagnostics_only or args.activation_only
 out = args.output.resolve()
 base = Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/display-scoped-activation-20261210')
 assert base in out.parents or (args.activation_only and Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/host247-activation-failure-20261211') in out.parents)
@@ -35,13 +37,18 @@ def run(name, command):
         raise SystemExit(p.returncode)
 helper = ROOT / 'Sources/SillHost/DisplayScopedApplicationActivation.swift'
 run('helper-compile', flags + link + [str(helper), str(ROOT / 'Tests/checks/app-activation/DisplayScopedChecks.swift'), '-o', str(out / 'helper')])
-run('helper', [str(out / 'helper')])
+run('helper', [str(out / 'helper')] + (['--diagnostics-only'] if args.diagnostics_only else []))
 native = (ROOT / 'Sources/SillHost/NativeDisplayApplicationActivation.swift').read_text()
 native = '\n'.join(line for line in native.splitlines() if not line.startswith('import ')).replace('CGWindowListCopyWindowInfo(', 'inertCGWindowListCopyWindowInfo(')
 fixture = (ROOT / 'Tests/checks/app-activation/NativeDisplayFixture.swift').read_text().replace('__PRODUCTION_NATIVE__', native)
 (out / 'native.swift').write_text(fixture)
 run('native-compile', flags + link + [str(helper), str(out / 'native.swift'), '-o', str(out / 'native')])
-run('native', [str(out / 'native')])
+run('native', [str(out / 'native')] + (['--diagnostics-only'] if args.diagnostics_only else []))
+if args.diagnostics_only:
+    lines = [line for line in (out / 'native.log').read_text().splitlines() if line.startswith('[AppActivation]')]
+    expected = ['no-target-window', 'resolve', 'frame', 'no-target-window']
+    assert lines == ['[AppActivation] requestID=00000000-0000-0000-0000-000000000247 reason=' + code + ' scope=app displayScoped=true' for code in expected] + ['[AppActivation] requestID=00000000-0000-0000-0000-000000000247 reason=no-target-window scope=window displayScoped=false']
+    print('native-fixed-log-contract 0', flush=True)
 if args.activation_only:
     # Compile current production files against the real macOS SDK without running native APIs.
     support = out / 'sdk-support.swift'

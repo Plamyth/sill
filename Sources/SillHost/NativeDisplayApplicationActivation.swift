@@ -112,7 +112,9 @@ final class NativeDisplayApplicationActivation {
         raise: { WindowSizer.raise($0) }, makeKey: { WindowSizer.makeKey($0) }, activate: { pid in
             guard let app = self.application, !app.isTerminated, app.processIdentifier == pid else { return false }
             return app.activate(options: [])
-        }, focused: { WindowSizer.hasKeyboardFocus($0, pid: $1) }, pause: { try? await Task.sleep(for: .milliseconds(100)) })
+        }, focused: { WindowSizer.hasKeyboardFocus($0, pid: $1) }, pause: { try? await Task.sleep(for: .milliseconds(100)) }, reportFailure: { reason in
+            print("[AppActivation] requestID=\(request.requestID.uuidString) reason=\(reason) scope=\(request.windowID == nil ? "app" : "window") displayScoped=\(request.displayID != nil && request.displayInventoryID != nil)")
+        })
         return await operation.perform(windowID: request.windowID, bounds: bounds, current: current)
     }
 }

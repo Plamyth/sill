@@ -13,19 +13,21 @@ import StreamProtocol
         var focusOK = true, moveOK = true, raiseOK = true, activateOK = true, resolveOK = true
         var launchPID: Int32? = 51, onLaunch: (() -> Void)?, onRead: (() -> Void)?, onFrame: (() -> Void)?
         var onMove: (() -> Void)?, onRaise: (() -> Void)?, onKey: (() -> Void)?, onActivate: (() -> Void)?, onPause: (() -> Void)?
+        var snapshotOK = true, frameOK = true
+        var failures: [String] = []
         var axCount: Int? = nil
         var ignoreMove = false, replaceElement = false
         let target = CGRect(x: -1000, y: 0, width: 1000, height: 800)
         func operation() -> Operation {
             Operation(runningPIDs: { self.pids }, windows: {
-                self.reads += 1; self.onRead?(); return self.windows
+                self.reads += 1; self.onRead?(); return self.snapshotOK ? self.windows : nil
             }, axWindowCount: { _ in self.axCount }, launch: {
                 self.effects.append("launch"); self.onLaunch?()
                 if let pid = self.launchPID { self.pids = [pid] }
                 return self.launchPID
             }, resolve: { self.resolveOK ? Int($0.id) : nil }, frame: { window, token in
                 self.onFrame?()
-                guard !self.replaceElement, self.windows.contains(where: { $0.id == window.id && $0.pid == window.pid }), token == Int(window.id) else { return nil }
+                guard self.frameOK, !self.replaceElement, self.windows.contains(where: { $0.id == window.id && $0.pid == window.pid }), token == Int(window.id) else { return nil }
                 return self.live[window.id] ?? self.windows.first(where: { $0.id == window.id })?.frame
             }, move: { token, point in
                 self.effects.append("move:\(token)"); self.onMove?()
@@ -36,7 +38,7 @@ import StreamProtocol
             }, raise: { token in self.effects.append("raise:\(token)"); self.onRaise?(); return self.raiseOK },
             makeKey: { token in self.effects.append("key:\(token)"); self.onKey?() },
             activate: { pid in self.effects.append("activate:\(pid)"); self.onActivate?(); return self.activateOK },
-            focused: { _, _ in self.focusOK }, pause: { self.pauses += 1; self.onPause?(); await Task.yield() })
+            focused: { _, _ in self.focusOK }, pause: { self.pauses += 1; self.onPause?(); await Task.yield() }, reportFailure: { self.failures.append($0) })
         }
         func perform(_ id: UInt32? = nil) async -> ApplicationActivationResult.Status {
             await operation().perform(windowID: id, bounds: target, current: { self.allowed })
@@ -45,6 +47,33 @@ import StreamProtocol
     @MainActor static func main() async {
         var checks = 0
         func check(_ value: Bool, _ label: String) { checks += 1; precondition(value, label) }
+        let diagnosticsOnly = CommandLine.arguments.contains("--diagnostics-only")
+        if diagnosticsOnly {
+            for reason in ["sc-snapshot", "pid", "no-target-window", "resolve", "frame", "placement", "raise", "activate", "focus-timeout"] {
+                let d = Desktop()
+                switch reason {
+                case "sc-snapshot": d.snapshotOK = false
+                case "pid": d.pids = [42, 43]
+                case "no-target-window": d.windows.removeFirst()
+                case "resolve": d.resolveOK = false
+                case "frame": d.frameOK = false
+                case "placement": d.onFrame = { d.live[1] = CGRect(x: 20, y: 20, width: 400, height: 300) }
+                case "raise": d.raiseOK = false
+                case "activate": d.activateOK = false
+                case "focus-timeout": d.focusOK = false
+                default: preconditionFailure()
+                }
+                check(await d.perform() == .failed && d.failures == [reason], "one precise fixed failure code " + reason)
+            }
+            let success = Desktop()
+            check(await success.perform(1) == .activated && success.failures.isEmpty, "exact same-display success emits no failure")
+            let revoked = Desktop(); revoked.onRead = { revoked.allowed = false }
+            check(await revoked.perform(1) == .refused && revoked.failures.isEmpty && revoked.effects.isEmpty, "revocation preserves refused and zero diagnostic/effect")
+            let noop = Desktop(); noop.windows.removeFirst()
+            var operation = noop.operation(); operation.reportFailure = { _ in }
+            check(await operation.perform(windowID: 2, bounds: noop.target, current: { true }) == .failed, "noop callback does not change exact other-display rejection")
+        }
+        if !diagnosticsOnly {
         do {
             let d = Desktop(); let status = await d.perform()
             check(status == .activated && d.effects == ["raise:1", "key:1", "activate:42"], "same target window wins; no launch/move or foreign window effect")
@@ -108,6 +137,7 @@ import StreamProtocol
                 check(!d.effects.contains("raise:3"), "no focus before verified placement")
             }
         }
+        }
         for state in ["closed", "helper only", "helper reused ID", "AX unknown", "AX existing", "exact request", "hidden", "minimized", "other Space", "other monitor", "multiple PID", "wrong PID", "old ID", "no new window", "cancelled", "late window"] {
             let d = Desktop(); d.windows = [.init(id: 8, pid: 70, frame: .null, isVisible: false)]
             d.axCount = 0; d.launchPID = 42
@@ -140,6 +170,6 @@ import StreamProtocol
             let d = Desktop(); d.pids = []; d.windows = []
             check(await d.perform(1) == .failed && d.effects.isEmpty, "exact absent window does not launch replacement")
         }
-        print("PASS \(checks) production scoped helper checks; inert desktop adapter; OS/AX effects 0")
+        print("PASS \(checks) production scoped helper checks; diagnosticsOnly=\(diagnosticsOnly); inert desktop adapter; OS/AX effects 0")
     }
 }

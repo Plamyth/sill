@@ -6,13 +6,13 @@ typealias AXUIElement = Int
 func CFEqual(_ a: Int, _ b: Int) -> Bool { a == b }
 enum AXError { case success, failure }
 @MainActor enum NativeState {
-    static var trusted = true, screenGranted = true, focus = true
+    static var trusted = true, screenGranted = true, focus = true, resolveOK = true, frameOK = true
     static var windows: [SCWindow] = [], frames: [UInt32: CGRect] = [:], effects: [String] = []
     static var axCount: Int? = 0
     static var onSnapshot: (() -> Void)?, snapshotReads = 0
     static var onMove: (() -> Void)?
     static func reset(running: Bool = true) {
-        trusted = true; screenGranted = true; focus = true
+        trusted = true; screenGranted = true; focus = true; resolveOK = true; frameOK = true
         windows = []; frames = [:]; effects = []; onMove = nil; axCount = 0; onSnapshot = nil; snapshotReads = 0
         NSRunningApplication.apps = running ? [NSRunningApplication()] : []
         NSWorkspace.shared.opens = 0; NSWorkspace.shared.pending = []; NSWorkspace.shared.automatic = true; NSWorkspace.shared.createsWindow = true; NSWorkspace.shared.callbackPID = 42
@@ -90,9 +90,9 @@ struct SCContent { var windows: [SCWindow] }
     }
 }
 @MainActor final class WindowSizer {
-    func element(for window: SCWindow, input: Bool) -> Int? { precondition(input); return Int(window.windowID) }
+    func element(for window: SCWindow, input: Bool) -> Int? { precondition(input); return NativeState.resolveOK ? Int(window.windowID) : nil }
     static func liveBounds(of id: UInt32) -> CGRect? { NativeState.frames[id] }
-    static func frame(of element: Int) -> CGRect? { NativeState.frames[UInt32(element)] }
+    static func frame(of element: Int) -> CGRect? { NativeState.frameOK ? NativeState.frames[UInt32(element)] : nil }
     static func setPosition(_ element: Int, _ point: CGPoint) -> AXError {
         NativeState.effects.append("move")
         guard let frame = NativeState.frames[UInt32(element)] else { return .failure }
@@ -110,10 +110,29 @@ __PRODUCTION_NATIVE__
     @MainActor static func main() async {
         var checks = 0
         func check(_ b: Bool, _ label: String) { checks += 1; precondition(b, label) }
-        let request = ActivateApplication(requestID: UUID(), bundleID: "com.example.app", generation: "g", videoEpoch: UUID(), displayID: 1, displayInventoryID: UUID())
+        let request = ActivateApplication(requestID: UUID(uuidString: "00000000-0000-0000-0000-000000000247")!, bundleID: "com.example.app", generation: "g", videoEpoch: UUID(), displayID: 1, displayInventoryID: UUID())
         let target = CGRect(x: -1000, y: 0, width: 1000, height: 800)
         func run(current: @escaping @MainActor () -> Bool = { true }) async -> ApplicationActivationResult.Status {
             await NativeDisplayApplicationActivation(bundleID: request.bundleID, sizer: WindowSizer()).perform(request, bounds: target, current: current)
+        }
+        if CommandLine.arguments.contains("--diagnostics-only") {
+            NativeState.reset(); NativeState.window(x: 30)
+            check(await run() == .failed && NSWorkspace.shared.opens == 0 && NativeState.effects.isEmpty, "native no-target diagnostic preserves existing foreign window")
+            NativeState.reset(); NativeState.window(); NativeState.resolveOK = false
+            check(await run() == .failed && NativeState.effects.isEmpty, "native resolve diagnostic")
+            NativeState.reset(); NativeState.window(); NativeState.frameOK = false
+            check(await run() == .failed && NativeState.effects.isEmpty, "native frame diagnostic")
+            NativeState.reset()
+            check(await run() == .activated && NSWorkspace.shared.opens == 1 && NativeState.effects == ["move", "raise", "key", "activate"], "closed running reopen unchanged with diagnostics")
+            NativeState.reset(); NativeState.window(); NativeState.windows[0].isOnScreen = false
+            check(await run() == .failed && NSWorkspace.shared.opens == 0 && NativeState.effects.isEmpty, "hidden window protection unchanged")
+            NativeState.reset()
+            let exactDiagnostic = ActivateApplication(requestID: request.requestID, bundleID: request.bundleID, generation: "g", videoEpoch: request.videoEpoch, windowID: 1)
+            check(await NativeDisplayApplicationActivation(bundleID: request.bundleID, sizer: WindowSizer()).perform(exactDiagnostic, bounds: target, current: { true }) == .failed && NSWorkspace.shared.opens == 0, "window scope and unscoped diagnostic preserve exact missing-window failure")
+            NativeState.reset(); NativeState.window()
+            check(await run(current: { false }) == .refused && NativeState.effects.isEmpty, "native cancellation remains refused with no diagnostic")
+            print("PASS \(checks) extracted native diagnostic and closed-running checks; actual OS effects 0")
+            return
         }
         NativeState.reset(); NativeState.window()
         check(await run() == .activated && NativeState.effects == ["raise", "key", "activate"], "separate NSRunningApplication wrappers preserve same PID and launchDate")
