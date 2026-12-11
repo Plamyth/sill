@@ -10,7 +10,7 @@ parser = argparse.ArgumentParser()
 parser.add_argument('--output', type=Path, required=True)
 args = parser.parse_args()
 out = args.output.resolve()
-assert Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/host249-window-scope-20261211') in out.parents
+assert any((Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision') / name) in out.parents for name in ('host249-window-scope-20261211', 'host250-global-window-focus-20261211'))
 out.mkdir(parents=True, exist_ok=True)
 protocol = out.parent / 'protocol'
 env = dict(os.environ, DEVELOPER_DIR='/Applications/Xcode.app/Contents/Developer', PYTHONDONTWRITEBYTECODE='1')

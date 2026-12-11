@@ -44,9 +44,16 @@ final class Remote { var paired = true; func isPaired(_ fingerprint: Data) -> Bo
     }
 }
 struct Owner { var bundleIdentifier = "com.example.app"; var processID: pid_t = 42 }
-final class Window { var owningApplication: Owner? = Owner() }
+final class Window {
+    var owningApplication: Owner? = Owner()
+    var isOnScreen = true
+    var frame = CGRect(x: 700, y: 20, width: 400, height: 300)
+}
 final class AXUIElement {}
 @MainActor final class WindowSizer {
+    static var liveFrame: CGRect? = CGRect(x: 20, y: 20, width: 400, height: 300)
+    static var onLiveRead: (() -> Void)?
+    static func liveBounds(of id: UInt32) -> CGRect? { onLiveRead?(); return liveFrame }
     static var raised = 0, keyed = 0
     static var raiseSuccess = true
     static var onRaise: (() -> Void)?
@@ -68,20 +75,24 @@ struct ActivationDisplay { var frame = CGRect(x: 0, y: 0, width: 640, height: 48
 func CGDisplayBounds(_ id: UInt32) -> CGRect { CGRect(x: 0, y: 0, width: 640, height: 480) }
 @MainActor final class NativeDisplayApplicationActivation {
     static var calls = 0
+    static var result: ApplicationActivationResult.Status = .activated
+    static var lastBounds: CGRect?
     init(bundleID: String, sizer: WindowSizer, displayMembership: ((CGRect, CGRect) -> Bool)? = nil) {}
     func perform(_ request: ActivateApplication, bounds: CGRect, current: @escaping @MainActor () -> Bool) async -> ApplicationActivationResult.Status {
         guard current() else { return .refused }
         Self.calls += 1
-        return .activated
+        Self.lastBounds = bounds
+        return Self.result
     }
 }
 final class WindowCatalog {
     var displayInventory = ActivationInventory()
     var nativeDisplay: ActivationDisplay? = ActivationDisplay()
+    var physicalFrames: [UInt32: CGRect]? = [1: CGRect(x: 0, y: 0, width: 640, height: 480)]
     func display(id: UInt32) -> ActivationDisplay? { nativeDisplay }
     func activationDisplayFrames(inventoryID: UUID?) -> [UInt32: CGRect]? {
         guard inventoryID == displayInventory.revision, let nativeDisplay else { return nil }
-        return [1: nativeDisplay.frame]
+        return physicalFrames
     }
     static let ownPID: pid_t = 99
     var windows: [UInt32: Window] = [12: Window()]
@@ -159,11 +170,65 @@ final class Server {
             NSWorkspace.shared.callbacks = []; NSWorkspace.shared.opens = 0; NSWorkspace.shared.installed = true; NSWorkspace.shared.onLookup = nil
             NSRunningApplication.apps = [app]
             WindowSizer.raised = 0; WindowSizer.keyed = 0; WindowSizer.raiseSuccess = true; WindowSizer.onRaise = nil
+            WindowSizer.liveFrame = CGRect(x: 20, y: 20, width: 400, height: 300); WindowSizer.onLiveRead = nil
+            NativeDisplayApplicationActivation.calls = 0; NativeDisplayApplicationActivation.result = .activated
             return (host, connection, lane, ActivateApplication(requestID: UUID(), bundleID: "com.example.app", generation: lane.generation, videoEpoch: lane.epoch?.id), app)
         }
         func settle(_ app: NSRunningApplication?) async {
-            NSWorkspace.shared.callbacks.removeFirst()(app, nil)
+            if !NSWorkspace.shared.callbacks.isEmpty { NSWorkspace.shared.callbacks.removeFirst()(app, nil) }
             for _ in 0..<20 { await Task.yield() }
+        }
+        if CommandLine.arguments.contains("--global-window-focus") {
+            var checks = 0, failures = 0
+            func check(_ value: Bool, _ label: String) { checks += 1; if !value { failures += 1; print("FAIL " + label) } }
+            for status in [ApplicationActivationResult.Status.activated, .failed, .refused] {
+                let (host, connection, lane, original, app) = setup()
+                var request = original; request.windowID = 12
+                let epoch = lane.epoch, source = lane.source
+                NativeDisplayApplicationActivation.calls = 0; NativeDisplayApplicationActivation.result = status
+                host.send(request, connection: connection); await settle(app)
+                check(NativeDisplayApplicationActivation.calls == 1 && host.server.sent.last?.status == status, "exact global result comes from verified Native focus " + status.rawValue)
+                check(NSWorkspace.shared.opens == 0 && lane.epoch == epoch && lane.source == source && lane.displayID == 1, "exact global focus preserves capture and never reopens application")
+            }
+            for state in ["other physical display", "minimized known frame", "unknown frame", "off all displays", "tied displays", "inventory changed", "window moved display"] {
+                let (host, connection, lane, original, app) = setup()
+                var request = original; request.windowID = 12
+                let a = CGRect(x: 0, y: 0, width: 640, height: 480), b = CGRect(x: 640, y: 0, width: 640, height: 480)
+                host.catalog.physicalFrames = [1: a, 2: b]
+                WindowSizer.liveFrame = CGRect(x: 700, y: 20, width: 400, height: 300)
+                if state == "minimized known frame" { WindowSizer.liveFrame = nil; host.catalog.windows[12]?.isOnScreen = false }
+                if state == "unknown frame" { WindowSizer.liveFrame = nil }
+                if state == "off all displays" { WindowSizer.liveFrame = CGRect(x: 2000, y: 20, width: 100, height: 100) }
+                if state == "tied displays" { WindowSizer.liveFrame = CGRect(x: 590, y: 20, width: 100, height: 100) }
+                host.send(request, connection: connection)
+                if state == "inventory changed" { host.catalog.displayInventory.revision = UUID() }
+                if state == "window moved display" { WindowSizer.liveFrame = CGRect(x: 20, y: 20, width: 400, height: 300) }
+                await settle(app)
+                let success = state == "other physical display" || state == "minimized known frame"
+                check((host.server.sent.last?.status == .activated) == success && NativeDisplayApplicationActivation.calls == (success ? 1 : 0), "global physical target admission " + state)
+                if success { check(NativeDisplayApplicationActivation.lastBounds == b && lane.displayID == 1, "actual focus display differs from unchanged capture display") }
+                check(NSWorkspace.shared.opens == 0 && app.activations == 0 && lane.source == .desktop, "global target never reopens or changes capture " + state)
+            }
+            NativeDisplayApplicationActivation.result = .activated
+            for context in ["legacy", "window", "known virtual"] {
+                let (host, connection, lane, original, app) = setup(legacy: context == "legacy")
+                var request = original; request.windowID = 12
+                WindowSizer.liveFrame = nil
+                if context == "window" {
+                    lane.source = .window(77)
+                    lane.epoch = VideoEpoch(generation: lane.generation, source: lane.source, geometry: .init(x: 0, y: 0, width: 640, height: 480), width: 640, height: 480)
+                    request.videoEpoch = lane.epoch?.id
+                }
+                if context == "known virtual" {
+                    lane.state.display = .init(displayID: 1, inventoryID: host.catalog.displayInventory.revision!)
+                    host.catalog.displayInventory.infos[0].role = "ipadExtendedDesktop"
+                }
+                host.send(request, connection: connection); await settle(app)
+                check(host.server.sent.last?.status == .activated && NativeDisplayApplicationActivation.calls == 0 && app.activations == 1, "existing non-desktop/legacy/virtual focus behavior preserved " + context)
+            }
+            print("\(checks - failures) passed, \(failures) failed; exact global routing; inert adapters")
+            if failures > 0 { exit(1) }
+            return
         }
         for legacy in [false, true] {
             for idle in [false, true] {
@@ -215,7 +280,7 @@ final class Server {
         do {
             let (host, connection, _, original, app) = setup()
             host.applicationActivation = ApplicationActivationController<ObjectIdentifier>(timeout: .milliseconds(20))
-            host.sizer.onResolve = { Thread.sleep(forTimeInterval: 0.04) }
+            WindowSizer.onLiveRead = { Thread.sleep(forTimeInterval: 0.04) }
             var request = original; request.windowID = 12
             host.send(request, connection: connection); await settle(app)
             precondition(app.activations == 0 && WindowSizer.raised == 0 && WindowSizer.keyed == 0)

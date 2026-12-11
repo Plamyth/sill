@@ -143,15 +143,16 @@ __PRODUCTION_NATIVE__
         func run(current: @escaping @MainActor () -> Bool = { true }) async -> ApplicationActivationResult.Status {
             await NativeDisplayApplicationActivation(bundleID: request.bundleID, sizer: WindowSizer()).perform(request, bounds: target, current: current)
         }
-        if CommandLine.arguments.contains("--window-scope-only") {
+        let globalExactOnly = CommandLine.arguments.contains("--global-exact-only")
+        if CommandLine.arguments.contains("--window-scope-only") || globalExactOnly {
             let displays: [UInt32: CGRect] = [1: target, 2: CGRect(x: 0, y: 0, width: 1000, height: 800)]
             func scoped(_ exact: Bool, known: Bool = true) async -> ApplicationActivationResult.Status {
-                let r = ActivateApplication(requestID: request.requestID, bundleID: request.bundleID, generation: "g", videoEpoch: request.videoEpoch, windowID: exact ? 1 : nil, displayID: 1, displayInventoryID: request.displayInventoryID)
+                let r = ActivateApplication(requestID: request.requestID, bundleID: request.bundleID, generation: "g", videoEpoch: request.videoEpoch, windowID: exact ? 1 : nil, displayID: globalExactOnly ? nil : 1, displayInventoryID: globalExactOnly ? nil : request.displayInventoryID)
                 return await NativeDisplayApplicationActivation(bundleID: r.bundleID, sizer: WindowSizer(),
                     displayMembership: { frame, bounds in known && bounds == target && WindowDisplayScope.owner(of: frame, displays: displays) == 1 })
                     .perform(r, bounds: target, current: { true })
             }
-            for exact in [false, true] {
+            for exact in (globalExactOnly ? [true] : [false, true]) {
                 for minimized in [false, true] {
                     for (x, allowed) in [(Double(-396), true), (Double(30), false)] {
                         NativeState.reset(); NativeState.window(x: x)
