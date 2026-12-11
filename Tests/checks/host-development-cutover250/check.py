@@ -50,13 +50,16 @@ class UnconfiguredTests(unittest.TestCase):
         with self.assertRaisesRegex(m.Held, 'configuration-incomplete') as held:
             m.require_exact_configuration()
         missing = held.exception.details['missingPins']
-        self.assertEqual(len(missing), 11)
+        self.assertEqual(len(missing), 9)
         self.assertNotIn('EVIDENCE', missing)
         self.assertNotIn('CANDIDATE', missing)
         self.assertIsNone(m.PRODUCT_COMMIT)
         self.assertIsNone(m.PRODUCT_TREE)
         self.assertIsNone(m.OLD_CORE_VERIFIER)
-        self.assertTrue(all(value is None for value in m.EVIDENCE_PINS.values()))
+        for name in ('candidate250.json', 'candidate250-inventory.json'):
+            self.assertIsNone(m.EVIDENCE_PINS[name])
+        for name in ('rollback249-readback.json', 'rollback249-inventory.json'):
+            self.assertNotIn('EVIDENCE_PINS.' + name, missing)
 
     def test_default_slot_run_and_resume_are_held_before_effects(self):
         argv_cases = ([], ['--slot', '/fixture/missing', '--slot-sha256', '0' * 64],

@@ -15,12 +15,12 @@ Pstack Feature/architect의 관련 절차와 Ponytail 기존 구조 재사용을
 
 EVIDENCE는 `/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/host250-global-window-focus-20261211/final250`, CANDIDATE는 그 아래 candidate250.app으로 Root가 확정했다. 경로 확정은 해당 파일의 생성·서명·검수 완료를 의미하지 않는다.
 
-`PRODUCT_REPO`, `PRODUCT_COMMIT`, `PRODUCT_TREE`, `CANDIDATE_INVENTORY`, `OLD_CORE_VERIFIER`, `CANDIDATE_PINS.mainSHA256/mainCDHash`, 아래 네 `EVIDENCE_PINS`는 None이다. 총13개 구성 입력 중 경로2개만 확정됐고 미확정은11개다. Root가 전달한 개발 후보 e82279c1/tree7c35d9f2는 독립 검수·공식 통합·서명 전이므로 이 지원 상수에 채우지 않는다. OLD_CORE_VERIFIER도 Core 원담당의 실제 loaded 지원 자료를 받아 최종 확정한다.
+`PRODUCT_REPO`, `PRODUCT_COMMIT`, `PRODUCT_TREE`, `CANDIDATE_INVENTORY`, `OLD_CORE_VERIFIER`, `CANDIDATE_PINS.mainSHA256/mainCDHash`와 아래 두 `EVIDENCE_PINS`는 None이다. 총13개 구성 입력 중 경로2개와 원복 증거2개만 확정됐고 미확정은9개다. Root가 전달한 개발 후보 beaf3208/treeafe6406a와 PR124 공식 통합 f7c4c5b4는 최종250 source/서명 pin 확정과 구분하며 이 지원 상수에 채우지 않는다. OLD_CORE_VERIFIER도 Core 원담당의 실제 loaded 지원 자료를 받아 최종 확정한다.
 
 - candidate250.json
 - candidate250-inventory.json
-- rollback249-readback.json
-- rollback249-inventory.json
+
+원복249 증거 pin은 실제 파일 바이트를 읽어 대조했다. rollback249-readback.json SHA c7a3058089ab84e935396b28964e900ac587bbc4ac7c49a9ae19f4ebe9757042, rollback249-inventory.json SHA eef0242328925011d77530910f29dbf84d438e57152b618643d1be84c73e168c다. inventory792항목의 canonical digest는387b6790cd7d5ac1d456e14145d887a86b12eb7a4281497c2d0e2bf2f9151438이며 schema/source/양쪽서명·전체inventory동일/runtimeRollbackVerified=false를 보존한다. 이 지원 작업은 strict 서명 명령이나 현재 프로세스 조회를 재실행하지 않았다.
 
 `require_exact_configuration()`는 위13개 입력의 경로형식/핀형식을 먼저 검사하며 하나라도 미확정이면 `exact250-configuration-incomplete`와 missingPins를 반환한다. import 자체는 무효과다. CLI 기본/slot/run/resume, load_slot/validate_slot/static_artifacts/execute/_execute_locked는 같은 차단을 거친다. slot/영수증 읽기·APP lock·sourceguard·Native 명령 전에 거절한다. None을 문자열로 바꾸거나 환경변수/CLI로 핀을 주입해 우회하는 경로는 없다.
 
@@ -66,4 +66,4 @@ productSource와 supportSource의 HEAD/tree/clean/live sourceguard를 각각 요
 
 `python3 -B Tests/checks/host-development-cutover250/check.py STORAGE_ROUTED_OUTPUT`만 임시fixture 검사로 사용한다. output은 storage-route development-output CCR-Vision의 검증된 base 아래 host250-development-cutover-20261211이다. runner는 native subprocess.run/Popen, Native.command, os.kill을 차단한다. 임시flock도 같은Python내 별도fd만 사용하며 자식프로세스를 만들지 않는다. 실제운영 APP lock/intent/설정/프로세스/서명/GUI/Keychain/오디오/공유원장 쓰기는0이다. 새검사 통과는 전체독립검수 또는 실제환경 수용이 아니다.
 
-Root에 exact diff/3파일 SHA/미확정11입력/fixture실패와수정후로그를 반환한다. push/공식통합/실행은0으로 두며 최종exactpin입력뒤 Root가 검수·소스·서명상태를 확정한다.
+Root에 exact diff/3파일 SHA/미확정9입력/fixture실패와수정후로그를 반환한다. push/공식통합/실행은0으로 두며 최종exactpin입력뒤 Root가 검수·소스·서명상태를 확정한다.

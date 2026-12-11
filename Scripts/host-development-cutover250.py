@@ -55,8 +55,8 @@ CANDIDATE_INVENTORY = None
 EVIDENCE_PINS = {
     'candidate250.json': None,
     'candidate250-inventory.json': None,
-    'rollback249-readback.json': None,
-    'rollback249-inventory.json': None,
+    'rollback249-readback.json': 'c7a3058089ab84e935396b28964e900ac587bbc4ac7c49a9ae19f4ebe9757042',
+    'rollback249-inventory.json': 'eef0242328925011d77530910f29dbf84d438e57152b618643d1be84c73e168c',
 }
 PREFERENCE_KEYS = ('remoteAccess', 'remotePort', 'internetAccess', 'virtualDisplay',
                    'directWireless', 'remoteDevicesSeen', 'CCRHostAudioPrivacyJournal.v2',
