@@ -1,0 +1,666 @@
+#!/usr/bin/env python3
+"""Exact Host247 development cutover. Default: static validation, no commands.
+
+새 slot/proof의 입력 계약은 Tests/checks/host-development-cutover247/CONTRACT.md.
+실제 실행자는 Root이며 이 모듈의 import는 I/O를 수행하지 않는다.
+"""
+from pathlib import Path
+import argparse
+import datetime as dt
+import hashlib
+import json
+import os
+import plistlib
+import re
+import signal
+import stat
+import subprocess
+import sys
+import time
+
+APP = Path('/Applications/CCR Sill.app')
+MAIN = 'Contents/MacOS/Sill'
+HELPER = 'Contents/Helpers/ProviderPeerVerifier'
+NODE = 'Contents/Resources/LocalAudioRelay/runtime/node/bin/node'
+CORE = Path('/Users/ambrion/Documents/CARGO24_지식볼트/.obsidian/plugins/codex-control-room')
+OBSIDIAN = '/Applications/Obsidian.app/Contents/MacOS/Obsidian'
+EVIDENCE = Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/host247-pr119-signed-20261210')
+CANDIDATE = EVIDENCE / 'candidate247.app'
+ROLLBACK = EVIDENCE.parent / 'host-freshness246-root-release-20261106/candidate246.app'
+OUTPUT = EVIDENCE.parent / 'host247-development-cutover-20261211'
+UPDATES = Path('/Users/ambrion/Library/Application Support/CCR Sill Updates')
+PRODUCT_REPO = Path('/Users/ambrion/.codex/worktrees/host247-pr119-package-20261210/sill')
+SUPPORT_REPO = Path('/Users/ambrion/.codex/worktrees/host247-development-cutover-20261211/sill')
+SUPPORT_BRANCH = 'codex/host247-development-cutover-20261211'
+PRODUCT_COMMIT = '18a607788de08d6195e094cbfc72e576fafb2143'
+PRODUCT_TREE = 'cd715247815b07b2484b39304792b60fcbf658b5'
+TEAM = 'ZPTXHJ866D'
+BUNDLE = 'com.ambrion.sillcanvas.mac'
+CANDIDATE_PINS = {
+    'mainSHA256': '0d38d80ea93713b1b3d40fb92a6399521f7efe4e966abf55e230d8097cc4d578',
+    'mainCDHash': '55723468c8cdd6ecdccdd28da528f8817a8f7da6',
+    'helperSHA256': '1438149a8959b375ee28b3599e88f5ec619a3bbf2131588b2d75835d8fdc7e38',
+    'helperCDHash': '267031d70be5079a06fd2aa59d7a805f6530e909',
+}
+OLD_CDHASH = 'b99642014f0f36e2765cbd0be48d553924c70399'
+OLD_CORE_VERIFIER = '0715641acd2df86ca5cd3f2f3b900004d353a2a823d306510a29b13c893d8368'
+OLD_INVENTORY = '75835ca1b37fb5128080144e0301946aaec835e3a72f9c02cd1af08254ba5df7'
+EVIDENCE_PINS = {
+    'candidate247.json': '00cfb2a388da939db34756a0b4ba1fc1fb2d708378d803a7f83ecc601471553f',
+    'candidate247-inventory.json': '34e34495cdf366bfdd6ad3862133a075f9928770d73df5ee8dafda949b914b84',
+    'rollback246-readback.json': '6e59d322104188c9104a24cfa89a2c2d81153a81831d7a862b2160947fa39e3c',
+    'rollback-and-cutover-conditions.json': 'c4306587b28a9aeea2fb89960a37f96ff2d1351c2a28ec16590fd5b9e63b4c43',
+}
+PREFERENCE_KEYS = ('remoteAccess', 'remotePort', 'internetAccess', 'virtualDisplay',
+                   'directWireless', 'remoteDevicesSeen', 'CCRHostAudioPrivacyJournal.v2',
+                   'CCRHostSentryLatch.v1', 'CCRHostAudioPrivacyJournal.localReturnRecovery.v1')
+
+
+class Held(RuntimeError):
+    def __init__(self, code, details=None):
+        super().__init__(code)
+        self.details = details
+
+
+def need(condition, code):
+    if not condition:
+        raise Held(code)
+
+
+def utcnow():
+    return dt.datetime.now(dt.timezone.utc)
+
+
+def timestamp(value):
+    need(isinstance(value, str), 'timestamp-missing')
+    result = dt.datetime.fromisoformat(value)
+    need(result.tzinfo is not None, 'timestamp-timezone-required')
+    return result
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True, separators=(',', ':'),
+                                    allow_nan=False).encode()).hexdigest()
+
+
+def sha(path):
+    h = hashlib.sha256()
+    with Path(path).open('rb') as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b''):
+            h.update(block)
+    return h.hexdigest()
+
+
+def unique(pairs):
+    value = {}
+    for key, item in pairs:
+        need(key not in value, 'duplicate-json-key')
+        value[key] = item
+    return value
+
+
+def parse(raw):
+    return json.loads(raw, object_pairs_hook=unique,
+                      parse_constant=lambda _: need(False, 'nonfinite-json'))
+
+
+def regular(path):
+    path = Path(path)
+    need(path.is_absolute() and path.resolve() == path and path.is_file(), 'evidence-path-invalid')
+    return path
+
+
+def read_ref(ref):
+    need(isinstance(ref, dict) and set(ref) == {'path', 'sha256'}, 'evidence-reference-invalid')
+    path = regular(ref['path'])
+    data = path.read_bytes()
+    need(hashlib.sha256(data).hexdigest() == ref['sha256'], 'evidence-hash-mismatch')
+    return parse(data)
+
+
+def hash_text(value, length=64):
+    return isinstance(value, str) and re.fullmatch('[0-9a-f]{%d}' % length, value) is not None
+
+
+def fresh(proof, slot, now):
+    for key in ('slotID', 'startsAt', 'expiresAt'):
+        need(proof.get(key) == slot[key], 'proof-slot-mismatch')
+    observed = timestamp(proof.get('observedAtKST'))
+    need(timestamp(slot['startsAt']) <= observed <= now and
+         (now - observed).total_seconds() < 120, 'proof-stale')
+
+
+def validate_slot(slot, now=None):
+    now = now or utcnow()
+    need(slot.get('schema') == 'ccr.host247-development-slot.v1', 'new247-slot-required')
+    need(isinstance(slot.get('slotID'), str) and
+         re.fullmatch(r'host247-[A-Za-z0-9_-]{1,96}', slot['slotID']), 'slot-id-invalid')
+    need(slot.get('status') == 'granted' and slot.get('scope') == 'development-inplace-test',
+         'development-slot-not-granted')
+    start, end = timestamp(slot.get('startsAt')), timestamp(slot.get('expiresAt'))
+    need(start <= now and 90 < (end - now).total_seconds() and
+         0 < (end - start).total_seconds() <= 600, 'finite-current-slot-required')
+    owner_keys = ('ownerThread', 'CoreOwnerThread', 'iPadOwnerThread')
+    owners = [slot.get(key) for key in owner_keys]
+    need(all(isinstance(o, str) and o for o in owners) and len(set(owners)) == 3,
+         'three-current-owners-required')
+    decision = slot.get('userDecisionRef')
+    need(isinstance(decision, str) and bool(decision.strip()), 'current-user-decision-required')
+    for key in owner_keys:
+        confirmation = slot.get('confirmations', {}).get(key, {})
+        need(confirmation.get('ownerThread') == slot[key] and
+             confirmation.get('slotID') == slot['slotID'] and
+             confirmation.get('userDecisionRef') == decision and
+             confirmation.get('confirmed') is True and confirmation.get('confirmationRef'),
+             'current-owner-confirmation-required')
+    product, support = slot.get('productSource', {}), slot.get('supportSource', {})
+    need(product.get('repo') == str(PRODUCT_REPO) and product.get('commit') == PRODUCT_COMMIT and
+         product.get('tree') == PRODUCT_TREE, 'product-source-mismatch')
+    need(support.get('repo') == str(SUPPORT_REPO) and support.get('branch') == SUPPORT_BRANCH and
+         hash_text(support.get('commit'), 40) and hash_text(support.get('tree'), 40) and
+         support['commit'] != PRODUCT_COMMIT and support.get('scriptSHA256') == sha(Path(__file__).resolve()),
+         'support-source-mismatch')
+    candidate = slot.get('candidate', {})
+    need(candidate.get('path') == str(CANDIDATE) and
+         all(candidate.get(k) == v for k, v in CANDIDATE_PINS.items()) and
+         hash_text(candidate.get('inventorySHA256')), 'candidate-mismatch')
+    for key, path in (('current246', APP), ('rollback246', ROLLBACK)):
+        item = slot.get(key, {})
+        need(item.get('mainCDHash') == OLD_CDHASH and item.get('inventorySHA256') == OLD_INVENTORY,
+             'exact246-required')
+        if key == 'rollback246':
+            need(item.get('path') == str(path), 'rollback-path-mismatch')
+    identity(slot['current246'], str(APP / MAIN))
+    core = read_ref(slot.get('CoreReadbackReceipt'))
+    need(core.get('schema') == 'ccr.core-loaded247-slot-readback.v1', 'new247-loaded-core-required')
+    fresh(core, slot, now)
+    need(core.get('ownerThread') == slot['CoreOwnerThread'] and
+         core.get('recipientThread') == slot['ownerThread'] and core.get('confirmationRef'),
+         'core-owner-proof-required')
+    need(core.get('enabled') is True and type(core.get('leafCount')) is int and core['leafCount'] == 1 and
+         core.get('actualOfficialCLIReadOnly') is True and core.get('loadedVerifierConfirmed') is True and
+         core.get('scope') == 'operating-core', 'operating-loaded-core-required')
+    for proof_key, slot_key, size in (
+        ('runtimeSourceFingerprint', 'CoreRuntimeSourceFingerprint', 64),
+        ('mainSHA256', 'CoreMainSHA256', 64), ('verifierSHA256', 'CoreVerifierSHA256', 64),
+        ('CoreCommit', 'CoreCommit', 40), ('CoreTree', 'CoreTree', 40)):
+        need(hash_text(slot.get(slot_key), size) and core.get(proof_key) == slot[slot_key],
+             'core-source-proof-mismatch')
+    need(slot.get('CoreVerifierSHA256') != OLD_CORE_VERIFIER, 'host247-verifier-not-loaded')
+    pins = {k: CANDIDATE_PINS[k] for k in ('mainCDHash', 'helperSHA256', 'helperCDHash')}
+    need(core.get('activeVerifierPins') == pins and core.get('rollbackVerifierPins') ==
+         dict(pins, mainCDHash=OLD_CDHASH), 'loaded-dual-verifier-proof-required')
+    identity(core.get('obsidianProcess', {}), OBSIDIAN)
+    identity(core.get('rendererProcess', {}))
+    for key in ('productSource', 'supportSource'):
+        read_ref(slot[key].get('receipt'))
+    preservation = read_ref(slot.get('preservationReceipt'))
+    recovery = read_ref(slot.get('recoveryReceipt'))
+    for proof, schema in ((preservation, 'ccr.host247-preservation.v1'),
+                          (recovery, 'ccr.host247-recovery.v1')):
+        need(proof.get('schema') == schema and proof.get('ownerThread') == slot['ownerThread'],
+             'preservation-or-recovery-proof-required')
+        fresh(proof, slot, now)
+    for key in ('singleWriterConfirmed', 'mediaLeaseKnown', 'inputOwnerKnown',
+                'focusPreservationVerified', 'remotePreservationVerified',
+                'voicePreservationVerified', 'pairingPreservationVerified'):
+        need(preservation.get(key) is True, 'preservation-state-unknown')
+    need(hash_text(preservation.get('stateDigest')), 'preservation-state-digest-required')
+    need(recovery.get('independentRecoveryVerified') is True and recovery.get('recoveryRef') and
+         recovery.get('rollbackArtifactVerified') is True, 'independent-recovery-required')
+    return core
+
+
+def identity(row, executable=None):
+    need(isinstance(row, dict) and type(row.get('pid')) is int and row['pid'] > 1 and
+         type(row.get('ppid')) is int and row['ppid'] >= 1 and
+         isinstance(row.get('started'), str) and row['started'] and
+         isinstance(row.get('executable'), str) and row['executable'].startswith('/'),
+         'process-identity-required')
+    need(executable is None or row['executable'] == executable, 'process-executable-mismatch')
+
+
+def same_process(actual, expected):
+    need(actual is not None and all(actual[k] == expected[k] for k in
+         ('pid', 'started', 'executable')) and actual['ppid'] in {expected['ppid'], 1},
+         'process-identity-changed')
+
+
+def inventory(root):
+    root = Path(root)
+    need(root.is_dir() and root.resolve() == root, 'bundle-root-invalid')
+    rows = {}
+    for item in sorted(root.rglob('*')):
+        mode = item.lstat().st_mode
+        need(stat.S_ISREG(mode) or stat.S_ISDIR(mode) or stat.S_ISLNK(mode), 'bundle-special-file')
+        if stat.S_ISLNK(mode):
+            need(item.resolve().is_relative_to(root), 'bundle-link-escapes')
+        rows[str(item.relative_to(root))] = {
+            'mode': mode, 'size': item.lstat().st_size if stat.S_ISREG(mode) else None,
+            'link': os.readlink(item) if stat.S_ISLNK(mode) else None,
+            'sha256': sha(item) if stat.S_ISREG(mode) else None}
+    return rows
+
+
+def preference_hashes(raw):
+    values = plistlib.loads(raw)
+    result = {}
+    for key in PREFERENCE_KEYS:
+        value = {'present': key in values}
+        if key in values:
+            value['value'] = values[key]
+        if key.startswith('CCRHost') and isinstance(values.get(key), bytes):
+            value['value'] = parse(values[key])
+            result[key] = digest(value)
+        else:
+            result[key] = hashlib.sha256(plistlib.dumps(value, fmt=plistlib.FMT_BINARY,
+                                                       sort_keys=True)).hexdigest()
+    return result
+
+
+def inode(path):
+    value = path.stat()
+    return value.st_dev, value.st_ino
+
+
+class Native:
+    def command(self, *args, timeout=30):
+        try:
+            result = subprocess.run(args, capture_output=True, timeout=timeout, check=False)
+        except subprocess.TimeoutExpired as error:
+            raise Held('native-command-effect-unconfirmed', dict(program=args[0], timedOut=True,
+                       stderrSHA256=hashlib.sha256(error.stderr or b'').hexdigest())) from None
+        if result.returncode != 0:
+            raise Held('native-command-failed', dict(program=args[0], exitCode=result.returncode,
+                       stderrSHA256=hashlib.sha256(result.stderr).hexdigest()))
+        return result.stdout, result.stderr
+
+    def processes(self):
+        output, _ = self.command('/bin/ps', '-ww', '-ax', '-o', 'pid=,ppid=,comm=')
+        rows = []
+        for line in output.decode().splitlines():
+            parts = line.strip().split(None, 2)
+            if len(parts) == 3:
+                rows.append(dict(pid=int(parts[0]), ppid=int(parts[1]), executable=parts[2]))
+        return rows
+
+    def observe(self, pid):
+        rows = [r for r in self.processes() if r['pid'] == pid]
+        if not rows:
+            return None
+        need(len(rows) == 1, 'ambiguous-pid')
+        raw, _ = self.command('/bin/ps', '-p', str(pid), '-o', 'lstart=')
+        return dict(rows[0], started=raw.decode().strip())
+
+    def hosts(self):
+        return [self.observe(r['pid']) for r in self.processes() if r['executable'] == str(APP / MAIN)]
+
+    def children(self, host, allow_empty=False):
+        rows = [self.observe(r['pid']) for r in self.processes() if r['ppid'] == host['pid']]
+        need((allow_empty and not rows) or
+             (len(rows) == 1 and rows[0] is not None and rows[0]['executable'] == str(APP / NODE)),
+             'host-child-set-unknown')
+        return rows
+
+    def exact_stop(self, row):
+        actual = self.observe(row['pid'])
+        if actual is not None:
+            same_process(actual, row)
+            os.kill(row['pid'], signal.SIGTERM)
+
+    def wait_absent(self, rows):
+        deadline = time.monotonic() + 12
+        while time.monotonic() < deadline:
+            if all(self.observe(r['pid']) is None for r in rows):
+                return
+            time.sleep(0.2)
+        raise Held('owned-process-stop-unconfirmed')
+
+    def preferences(self):
+        raw, _ = self.command('/usr/bin/defaults', 'export', BUNDLE, '-')
+        return preference_hashes(raw)
+
+    def signature(self, app, expected, helper=False):
+        self.command('/usr/bin/codesign', '--verify', '--deep', '--strict', str(app))
+        out, err = self.command('/usr/bin/codesign', '-dv', '--verbose=4', '-r-', str(app))
+        text = (out + err).decode()
+        identifier = 'com.ambrion.sillcanvas.provider-peer-verifier' if helper else BUNDLE
+        requirement = (f'identifier "{identifier}" and anchor apple generic and '
+                       'certificate leaf[subject.CN] = "Apple Development: TAEWAN KANG (X6V8DN2VJ3)" and '
+                       'certificate 1[field.1.2.840.113635.100.6.2.1] /* exists */')
+        for pattern, value in ((r'^CDHash=(.*)$', expected), (r'^Identifier=(.*)$', identifier),
+                               (r'^TeamIdentifier=(.*)$', TEAM), (r'^designated => (.*)$', requirement)):
+            matches = re.findall(pattern, text, re.M)
+            need(matches == [value], 'strict-signature-mismatch')
+        need(re.search(r'^CodeDirectory .*flags=0x10000\(runtime\)', text, re.M), 'runtime-signature-required')
+
+    def core(self, slot, proof):
+        need(sha(CORE / 'main.js') == slot['CoreMainSHA256'] and
+             sha(CORE / 'provider-peer-verifier.js') == slot['CoreVerifierSHA256'], 'core-files-changed')
+        for key in ('obsidianProcess', 'rendererProcess'):
+            same_process(self.observe(proof[key]['pid']), proof[key])
+        code = ("(()=>{const p=app.plugins.plugins['codex-control-room'];return "
+                "{fingerprint:p?.runtimeSourceFingerprint,enabled:app.plugins.enabledPlugins.has('codex-control-room'),"
+                "leafCount:app.workspace.getLeavesOfType('codex-control-room').length,rendererPID:process.pid}})()")
+        raw, _ = self.command('/Applications/Obsidian.app/Contents/MacOS/obsidian-cli', 'eval',
+                              'vault=CARGO24_지식볼트', 'code=' + code)
+        raw = raw.decode()
+        marker = raw.rfind('=> ')
+        need(marker >= 0, 'official-core-readback-missing')
+        live = parse(raw[marker + 3:].strip())
+        need(live == dict(fingerprint=slot['CoreRuntimeSourceFingerprint'], enabled=True,
+                          leafCount=1, rendererPID=proof['rendererProcess']['pid']), 'loaded-core-changed')
+        rows = {r['pid']: r for r in self.processes()}
+        cursor = proof['rendererProcess']['pid']
+        seen = set()
+        while cursor != proof['obsidianProcess']['pid']:
+            need(cursor in rows and cursor not in seen, 'core-instance-lineage-mismatch')
+            seen.add(cursor)
+            cursor = rows[cursor]['ppid']
+        for key in ('obsidianProcess', 'rendererProcess'):
+            same_process(self.observe(proof[key]['pid']), proof[key])
+        need(sha(CORE / 'main.js') == slot['CoreMainSHA256'] and
+             sha(CORE / 'provider-peer-verifier.js') == slot['CoreVerifierSHA256'], 'core-files-changed')
+
+    def source(self, item, support=False):
+        repo = item['repo']
+        for ref, expected in (('HEAD', item['commit']), ('HEAD^{tree}', item['tree'])):
+            raw, _ = self.command('/usr/bin/git', '-C', repo, 'rev-parse', ref)
+            need(raw.decode().strip() == expected, 'source-head-mismatch')
+        raw, _ = self.command('/usr/bin/git', '-C', repo, 'status', '--porcelain=v1', '--untracked-files=all')
+        need(not raw.strip(), 'source-dirty')
+        if support:
+            need(Path(__file__).resolve() == SUPPORT_REPO / 'Scripts/host-development-cutover247.py',
+                 'support-script-path-mismatch')
+            raw, _ = self.command('/usr/bin/git', '-C', repo, 'branch', '--show-current')
+            need(raw.decode().strip() == SUPPORT_BRANCH and sha(Path(__file__).resolve()) ==
+                 item['scriptSHA256'], 'support-source-changed')
+        self.command('/Users/ambrion/.local/bin/codex-source-guard', 'verify', '--repo', repo,
+                     '--receipt', item['receipt']['path'], timeout=60)
+
+    def launch(self):
+        self.command('/usr/bin/open', '-g', '-a', str(APP))
+
+    def launched_identity(self):
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            hosts = self.hosts()
+            if len(hosts) == 1 and hosts[0] is not None:
+                return hosts[0]
+            need(len(hosts) <= 1, 'launched-host-set-ambiguous')
+            time.sleep(0.2)
+        raise Held('launched-process-identity-unconfirmed')
+
+    def ready(self, expected_inventory, build):
+        deadline = time.monotonic() + 25
+        while time.monotonic() < deadline:
+            hosts = self.hosts()
+            if len(hosts) == 1 and hosts[0] is not None:
+                host = hosts[0]
+                try:
+                    children = self.children(host)
+                    out, _ = self.command('/usr/sbin/lsof', '-nP', '-a', '-p', str(children[0]['pid']),
+                                          '-iTCP@127.0.0.1:17648', '-sTCP:LISTEN', '-Fp')
+                    need(re.fullmatch(r'p%d\nf[0-9]+\n?' % children[0]['pid'], out.decode()),
+                         'listener-identity-mismatch')
+                    info = plistlib.loads((APP / 'Contents/Info.plist').read_bytes())
+                    need(info['CFBundleVersion'] == build and inventory(APP) == expected_inventory,
+                         'runtime-source-mismatch')
+                    same_process(self.observe(host['pid']), host)
+                    same_process(self.observe(children[0]['pid']), children[0])
+                    return host, children
+                except Held:
+                    pass
+            time.sleep(0.25)
+        raise Held('startup-readiness-unconfirmed')
+
+    def copy_stage(self, source, target):
+        self.command('/usr/bin/ditto', str(source), str(target), timeout=120)
+
+    def verify_app(self, path, rows, build, cdhash):
+        need(inventory(path) == rows, 'whole-inventory-mismatch')
+        info = plistlib.loads((path / 'Contents/Info.plist').read_bytes())
+        need(info.get('CFBundleVersion') == build and info.get('CFBundleIdentifier') == BUNDLE,
+             'bundle-identity-mismatch')
+        if build == '247':
+            need(info.get('BTSourceCommit') == PRODUCT_COMMIT and info.get('BTSourceTree') == PRODUCT_TREE,
+                 'product-metadata-mismatch')
+        self.signature(path, cdhash)
+        self.signature(path / HELPER, CANDIDATE_PINS['helperCDHash'], helper=True)
+        need(sha(path / HELPER) == CANDIDATE_PINS['helperSHA256'], 'helper-bytes-mismatch')
+
+
+class Journal:
+    def __init__(self, directory, slot_sha):
+        directory.mkdir(parents=True, exist_ok=False)
+        self.path = directory / 'events.jsonl'
+        self.state = dict(schema='ccr.host247-development-cutover.v1', slotSHA256=slot_sha,
+                          installed=False, launched=False, physicalAccepted=False,
+                          fullProductAccepted=False, runtimeRollbackVerified=False,
+                          audioRouteCommandsSent=0, uiInputCommandsSent=0,
+                          keychainReset=False, permissionsReset=False)
+        self.event('intent-created')
+
+    def event(self, name, **values):
+        self.state.update(values)
+        data = dict(self.state, event=name, atUTC=utcnow().isoformat())
+        with self.path.open('ab') as stream:
+            stream.write((json.dumps(data, sort_keys=True, allow_nan=False) + '\n').encode())
+            stream.flush()
+            os.fsync(stream.fileno())
+        directory_fd = os.open(self.path.parent, os.O_RDONLY)
+        try:
+            os.fsync(directory_fd)
+        finally:
+            os.close(directory_fd)
+
+
+def load_slot(path, expected_sha):
+    value = read_ref({'path': str(path), 'sha256': expected_sha})
+    validate_slot(value)
+    return value
+
+
+def static_artifacts(slot):
+    for name, expected in EVIDENCE_PINS.items():
+        need(sha(regular(EVIDENCE / name)) == expected, 'recorded-artifact-proof-changed')
+    candidate = parse((EVIDENCE / 'candidate247.json').read_bytes())
+    need(candidate['commit'] == PRODUCT_COMMIT and candidate['tree'] == PRODUCT_TREE and
+         all(candidate[k] == v for k, v in CANDIDATE_PINS.items()), 'recorded-candidate-mismatch')
+    new = parse((EVIDENCE / 'candidate247-inventory.json').read_bytes())
+    old = inventory(ROLLBACK)
+    need(digest(new) == slot['candidate']['inventorySHA256'] and digest(old) == OLD_INVENTORY,
+         'artifact-inventory-digest-mismatch')
+    need(inventory(CANDIDATE) == new, 'candidate-artifact-changed')
+    return new, old
+
+
+def run_transaction(native, slot, refresh, new, old, journal, stage, backup):
+    """Fixed native backend in CLI; tests supply only a temporary in-memory backend."""
+    old_host = native.observe(slot['current246']['pid'])
+    same_process(old_host, slot['current246'])
+    need(native.hosts() == [old_host], 'host-set-changed')
+    old_children = native.children(old_host)
+    before = native.preferences()
+    need(set(before) == set(PREFERENCE_KEYS), 'preference-observation-incomplete')
+    need(not stage.exists() and not backup.exists(), 'own-staging-already-exists')
+    native.verify_app(APP, old, '246', OLD_CDHASH)
+    native.verify_app(ROLLBACK, old, '246', OLD_CDHASH)
+    native.verify_app(CANDIDATE, new, '247', CANDIDATE_PINS['mainCDHash'])
+    refresh()
+    stage.parent.mkdir(parents=True, exist_ok=False)
+    native.copy_stage(CANDIDATE, stage)
+    native.verify_app(stage, new, '247', CANDIDATE_PINS['mainCDHash'])
+    need(APP.stat().st_dev == stage.stat().st_dev, 'staging-volume-mismatch')
+    original_inode, staged_inode = inode(APP), inode(stage)
+    journal.event('staged-and-verified', preferencesBefore=before, oldProcessIdentity=old_host,
+                  oldRelayIdentities=old_children, originalInode=original_inode, stagedInode=staged_inode,
+                  stagePath=str(stage), backupPath=str(backup), oldInventorySHA256=digest(old),
+                  candidateInventorySHA256=digest(new))
+    refresh()
+    native.verify_app(APP, old, '246', OLD_CDHASH)
+    native.verify_app(stage, new, '247', CANDIDATE_PINS['mainCDHash'])
+    need(native.preferences() == before and native.children(old_host) == old_children,
+         'preservation-or-children-changed')
+    refresh()
+    same_process(native.observe(old_host['pid']), old_host)
+    attempted = False
+    new_host = None
+    new_children = []
+    failure = None
+    rollback_failure = None
+    failure_details = rollback_details = None
+    try:
+        journal.event('stop-intent')
+        attempted = True
+        native.exact_stop(old_host)
+        native.wait_absent([old_host, *old_children])
+        journal.event('old-processes-stopped')
+        refresh()
+        need(inode(APP) == original_inode, 'original-bundle-identity-changed')
+        os.rename(APP, backup)
+        native.verify_app(backup, old, '246', OLD_CDHASH)
+        os.rename(stage, APP)
+        native.verify_app(APP, new, '247', CANDIDATE_PINS['mainCDHash'])
+        journal.event('candidate-installed', installed=True)
+        refresh()
+        need(not native.hosts(), 'host-appeared-before-launch')
+        journal.event('launch-intent')
+        native.launch()
+        new_host = native.launched_identity()
+        ready_host, new_children = native.ready(new, '247')
+        same_process(ready_host, new_host)
+        native.verify_app(APP, new, '247', CANDIDATE_PINS['mainCDHash'])
+        after = native.preferences()
+        need(after == before, 'preferences-changed')
+        refresh()
+        journal.event('development-startup-verified', launched=True, processIdentity=new_host,
+                      nodeIdentities=new_children, preferencesAfter=after, startupReadiness=True)
+        return
+    except BaseException as error:
+        failure = str(error) if isinstance(error, Held) else type(error).__name__
+        failure_details = getattr(error, 'details', None)
+        if attempted:
+            try:
+                if backup.exists():
+                    need(inode(backup) == original_inode, 'rollback-original-identity-changed')
+                    native.verify_app(backup, old, '246', OLD_CDHASH)
+                    if APP.exists():
+                        need(inode(APP) == staged_inode, 'rollback-candidate-identity-changed')
+                        hosts = native.hosts()
+                        need(len(hosts) <= 1, 'rollback-host-set-ambiguous')
+                        if hosts:
+                            need(new_host is not None, 'launched-process-identity-unconfirmed')
+                            same_process(hosts[0], new_host)
+                            new_children = native.children(new_host, allow_empty=True)
+                            for row in [*new_children, new_host]:
+                                native.exact_stop(row)
+                            native.wait_absent([new_host, *new_children])
+                        need(not stage.exists(), 'rollback-stage-occupied')
+                        os.rename(APP, stage)
+                    os.rename(backup, APP)
+                else:
+                    observed = native.observe(old_host['pid'])
+                    if observed is not None:
+                        same_process(observed, old_host)
+                    need(inode(APP) == original_inode, 'rollback-original-identity-changed')
+                    native.verify_app(APP, old, '246', OLD_CDHASH)
+                    for row in old_children:
+                        native.exact_stop(row)
+                    native.wait_absent([old_host, *old_children])
+                native.verify_app(APP, old, '246', OLD_CDHASH)
+                need(not native.hosts(), 'rollback-host-appeared-before-launch')
+                native.launch()
+                restored, relay = native.ready(old, '246')
+                native.verify_app(APP, old, '246', OLD_CDHASH)
+                need(native.preferences() == before, 'rollback-preferences-reconciliation-required')
+                journal.event('original246-runtime-restored', installed=False, launched=False,
+                              runtimeRollbackVerified=True, rollbackIdentity=restored,
+                              rollbackRelayIdentities=relay)
+            except BaseException as error:
+                rollback_failure = str(error) if isinstance(error, Held) else type(error).__name__
+                rollback_details = getattr(error, 'details', None)
+        try:
+            journal.event('cutover-failed', failureType=failure,
+                          reconciliationRequired=rollback_failure is not None,
+                          rollbackFailureType=rollback_failure, commandFailure=failure_details,
+                          rollbackCommandFailure=rollback_details)
+        except BaseException:
+            print('held: receipt-write-failed; intent와 journal 보존, 재실행 금지.', file=sys.stderr)
+        raise Held('cutover-failed-reconciliation-required' if rollback_failure else 'cutover-failed') from None
+
+
+def execute(slot_path, slot_sha):
+    slot = load_slot(slot_path, slot_sha)
+    native = Native()
+
+    def refresh():
+        current = load_slot(slot_path, slot_sha)
+        need(current == slot, 'slot-changed')
+        proof = validate_slot(current)
+        native.source(current['productSource'])
+        native.source(current['supportSource'], support=True)
+        native.core(current, proof)
+        need(load_slot(slot_path, slot_sha) == slot, 'slot-changed')
+
+    refresh()
+    new, old = static_artifacts(slot)
+    routed, _ = native.command('/Users/ambrion/.local/bin/storage-route', 'path', 'development-output',
+                               '--project', 'CCR-Vision', '--filename', 'host247-development-cutover-20261211')
+    need(parse(routed)['path'] == str(OUTPUT) and OUTPUT.resolve() == OUTPUT, 'output-route-mismatch')
+    OUTPUT.mkdir(parents=True, exist_ok=True)
+    journal = Journal(OUTPUT / slot['slotID'], slot_sha)
+    work = UPDATES / slot['slotID']
+    try:
+        journal.event('source-and-slot-bound', slotID=slot['slotID'], slotPath=str(slot_path),
+                      ownerThread=slot['ownerThread'], CoreOwnerThread=slot['CoreOwnerThread'],
+                      iPadOwnerThread=slot['iPadOwnerThread'], productSource=slot['productSource'],
+                      supportSource=slot['supportSource'], candidate=slot['candidate'],
+                      CoreProofSHA256=slot['CoreReadbackReceipt']['sha256'],
+                      preservationProofSHA256=slot['preservationReceipt']['sha256'],
+                      recoveryProofSHA256=slot['recoveryReceipt']['sha256'])
+        need(UPDATES.is_dir() and UPDATES.resolve() == UPDATES and not work.exists(), 'own-workspace-unavailable')
+        run_transaction(native, slot, refresh, new, old, journal,
+                        work / 'candidate/CCR Sill.app', work / 'original246.app')
+    except BaseException as error:
+        reason = str(error) if isinstance(error, Held) else type(error).__name__
+        try:
+            journal.event('execution-held', reason=reason, commandFailure=getattr(error, 'details', None))
+        except BaseException:
+            print('held: intent 보존, receipt 쓰기 실패, 재실행 금지.', file=sys.stderr)
+        raise Held(reason) from None
+    return journal.state
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description='Host247 개발 후보 전환. 기본 동작은 무효과 검증입니다.')
+    parser.add_argument('--slot', type=Path)
+    parser.add_argument('--slot-sha256')
+    parser.add_argument('--run', action='store_true')
+    args = parser.parse_args(argv)
+    try:
+        need(bool(args.slot) == bool(args.slot_sha256), 'slot-and-hash-pair-required')
+        if args.run:
+            need(args.slot is not None, 'fresh-slot-required')
+            result = execute(args.slot, args.slot_sha256)
+        elif args.slot:
+            slot = load_slot(args.slot, args.slot_sha256)
+            static_artifacts(slot)
+            result = dict(status='static-validated', effects=0, nativeChecksRun=False,
+                          runEligible=False, slotID=slot['slotID'])
+        else:
+            result = dict(status='held', reason='fresh-jointSlot247-and-operating-loaded-core-proof-required',
+                          effects=0, runEligible=False, productCommit=PRODUCT_COMMIT,
+                          productTree=PRODUCT_TREE, supportScriptSHA256=sha(Path(__file__).resolve()),
+                          contract='Tests/checks/host-development-cutover247/CONTRACT.md')
+        print(json.dumps(result, sort_keys=True))
+        return 0
+    except (Held, OSError, ValueError, KeyError, TypeError) as error:
+        reason = str(error) if isinstance(error, Held) else type(error).__name__
+        print(json.dumps(dict(status='held', reason=reason, runEligible=False,
+                              commandFailure=getattr(error, 'details', None))), file=sys.stderr)
+        return 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())
