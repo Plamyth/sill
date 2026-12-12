@@ -176,11 +176,11 @@ final class WindowSizer {
     /// The AX element of a window known only by its ScreenCaptureKit description, for `raise` and
     /// `makeKey`. Matched once for both: each match (see `axWindow`) is synchronous IPC into the
     /// app, a second when it hangs. Nil if Accessibility is off or no window matches.
-    func element(for window: SCWindow, input: Bool = false) -> AXUIElement? {
+    func element(for window: SCWindow, input: Bool = false, allowTitleMismatch: Bool = false) -> AXUIElement? {
         guard AXIsProcessTrusted(), let pid = window.owningApplication?.processID else { return nil }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, input ? 0.05 : 1.0)
-        return Self.axWindow(matching: window, in: app, input: input)
+        return Self.axWindow(matching: window, in: app, input: input, allowTitleMismatch: allowTitleMismatch)
     }
 
     /// A minimized window has no CG IncludingWindow entry. Use its SC frame only on this path,
@@ -315,7 +315,8 @@ final class WindowSizer {
     ///    pick the one whose origin and size are within a few points of the window's live bounds,
     ///    among the title matches if there were any, else among all of the app's windows.
     /// 3. Otherwise nil: resizing the wrong window is worse than not resizing.
-    private static func axWindow(matching window: SCWindow, in app: AXUIElement, input: Bool = false) -> AXUIElement? {
+    private static func axWindow(matching window: SCWindow, in app: AXUIElement, input: Bool = false,
+                                 allowTitleMismatch: Bool = false) -> AXUIElement? {
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
               let candidates = value as? [AXUIElement], !candidates.isEmpty else { return nil }
@@ -327,7 +328,8 @@ final class WindowSizer {
         let titled = title.isEmpty ? [] : candidates.filter { string(of: $0, kAXTitleAttribute) == title }
         if input {
             guard let bounds = liveBounds(of: window.windowID) else { return nil }
-            let matches = (title.isEmpty ? candidates : titled).filter { candidate in
+            let pool = title.isEmpty || (titled.isEmpty && allowTitleMismatch) ? candidates : titled
+            let matches = pool.filter { candidate in
                 guard let f = frame(of: candidate) else { return false }
                 return abs(f.minX - bounds.minX) <= frameTolerance && abs(f.minY - bounds.minY) <= frameTolerance
                     && abs(f.width - bounds.width) <= frameTolerance && abs(f.height - bounds.height) <= frameTolerance

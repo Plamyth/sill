@@ -7,6 +7,7 @@ func CFEqual(_ a: Int, _ b: Int) -> Bool { a == b }
 enum AXError { case success, failure }
 @MainActor enum NativeState {
     static var trusted = true, screenGranted = true, focus = true, resolveOK = true, frameOK = true
+    static var resolveNeedsTitleMismatch = false
     static var windows: [SCWindow] = [], frames: [UInt32: CGRect] = [:], effects: [String] = []
     static var minimized: [UInt32: Bool] = [:], restoredIDs: [UInt32] = []
     static var restoreVisible = true, restoreOK = true
@@ -20,7 +21,7 @@ enum AXError { case success, failure }
     static var onRegistryRead: (() -> Void)?
     static var onMove: (() -> Void)?
     static func reset(running: Bool = true) {
-        activateOK = true; frontmostOK = true; onRegistryRead = nil; NSRunningApplication.hiddenRegistryReads = 0
+        activateOK = true; frontmostOK = true; resolveNeedsTitleMismatch = false; onRegistryRead = nil; NSRunningApplication.hiddenRegistryReads = 0
         trusted = true; screenGranted = true; focus = true; resolveOK = true; frameOK = true
         windows = []; frames = [:]; effects = []; onMove = nil; onOpen = nil; axCount = 0; onSnapshot = nil; snapshotReads = 0
         minimized = [:]; restoredIDs = []; restoreVisible = true; restoreOK = true; minimizedToken = nil; onRestore = nil; onFrame = nil; frameReads = 0
@@ -135,7 +136,7 @@ struct SCContent { var windows: [SCWindow] }
     }
 }
 @MainActor final class WindowSizer {
-    func element(for window: SCWindow, input: Bool) -> Int? { precondition(input); return NativeState.resolveOK ? Int(window.windowID) : nil }
+    func element(for window: SCWindow, input: Bool, allowTitleMismatch: Bool = false) -> Int? { precondition(input); return NativeState.resolveOK && (!NativeState.resolveNeedsTitleMismatch || allowTitleMismatch) ? Int(window.windowID) : nil }
     func minimizedElement(for window: SCWindow) -> Int? {
         guard NativeState.resolveOK, NativeState.minimized[window.windowID] == true else { return nil }
         return NativeState.minimizedToken ?? Int(window.windowID)
@@ -187,6 +188,9 @@ __PRODUCTION_NATIVE__
                 await NativeDisplayApplicationActivation(bundleID: request.bundleID, sizer: WindowSizer())
                     .perform(exact, bounds: target, current: { true })
             }
+            NativeState.reset(); NativeState.window(); NativeState.resolveNeedsTitleMismatch = true
+            check(await runExact() == .activated && NativeState.effects == ["raise", "key", "activate"],
+                  "exact activation opts into unique-frame stale-title matching for resolve and live frame")
             for stage in ["snapshot", "after-activate"] {
                 NativeState.reset(); NativeState.window()
                 if stage == "snapshot" {
