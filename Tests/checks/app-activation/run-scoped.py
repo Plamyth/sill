@@ -17,6 +17,7 @@ parser.add_argument('--restore-settle-checks', action='store_true')
 parser.add_argument('--post-effect-checks', action='store_true')
 parser.add_argument('--window-scope-checks', action='store_true')
 parser.add_argument('--global-focus-checks', action='store_true')
+parser.add_argument('--dock-boundary-checks', action='store_true')
 args = parser.parse_args()
 assert not args.diagnostics_only or args.activation_only
 assert not args.minimized_checks or args.activation_only
@@ -24,9 +25,10 @@ assert not args.restore_settle_checks or args.activation_only
 assert not args.post_effect_checks or args.activation_only
 assert not args.window_scope_checks or args.activation_only
 assert not args.global_focus_checks or args.activation_only
+assert not args.dock_boundary_checks or args.activation_only
 out = args.output.resolve()
 base = Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/display-scoped-activation-20261210')
-extra = [Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision') / name for name in ('host247-activation-failure-20261211', 'host249-window-scope-20261211', 'host250-global-window-focus-20261211')]
+extra = [Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision') / name for name in ('host247-activation-failure-20261211', 'host249-window-scope-20261211', 'host250-global-window-focus-20261211', 'host251-dock-front-20261212')]
 assert base in out.parents or (args.activation_only and any(path in out.parents for path in extra))
 out.mkdir(parents=True, exist_ok=True)
 sdk = args.sdk_output.resolve()
@@ -57,6 +59,8 @@ fixture = (ROOT / 'Tests/checks/app-activation/NativeDisplayFixture.swift').read
 (out / 'native.swift').write_text(fixture)
 run('native-compile', flags + link + [str(ROOT / 'Sources/SillHost/WindowDisplayScope.swift'), str(helper), str(out / 'native.swift'), '-o', str(out / 'native')])
 run('native', [str(out / 'native')] + (['--diagnostics-only'] if args.diagnostics_only else []))
+if args.dock_boundary_checks:
+    run('native-dock-boundaries', [str(out / 'native'), '--dock-boundaries-only'])
 if args.global_focus_checks:
     run('native-global-exact', [str(out / 'native'), '--global-exact-only'])
 if args.window_scope_checks:

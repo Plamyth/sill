@@ -29,7 +29,7 @@
             case "raise failed": IntegrationEffects.raiseOK = false
             case "activate failed": IntegrationEffects.activateOK = false
             case "focus failed": NativeState.focus = false
-            case "PID replaced": IntegrationEffects.resolve = { NSRunningApplication.apps[0].launchDate = Date(timeIntervalSince1970: 200) }
+            case "PID replaced": IntegrationEffects.resolve = { NSRunningApplication.apps[0].instanceIdentity = UUID(); NSRunningApplication.apps[0].launchDate = Date(timeIntervalSince1970: 200) }
             case "capture revoked": IntegrationEffects.raise = { lane.epoch = nil }
             case "inventory revoked": IntegrationEffects.raise = { host.catalog.displayInventory.revision = UUID() }
             default: break

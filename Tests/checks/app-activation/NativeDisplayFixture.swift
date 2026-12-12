@@ -16,13 +16,16 @@ enum AXError { case success, failure }
     static var axCount: Int? = 0
     static var onSnapshot: (() -> Void)?, snapshotReads = 0
     static var onOpen: (() -> Void)?
+    static var activateOK = true, frontmostOK = true
+    static var onRegistryRead: (() -> Void)?
     static var onMove: (() -> Void)?
     static func reset(running: Bool = true) {
+        activateOK = true; frontmostOK = true; onRegistryRead = nil; NSRunningApplication.hiddenRegistryReads = 0
         trusted = true; screenGranted = true; focus = true; resolveOK = true; frameOK = true
         windows = []; frames = [:]; effects = []; onMove = nil; onOpen = nil; axCount = 0; onSnapshot = nil; snapshotReads = 0
         minimized = [:]; restoredIDs = []; restoreVisible = true; restoreOK = true; minimizedToken = nil; onRestore = nil; onFrame = nil; frameReads = 0
         NSRunningApplication.apps = running ? [NSRunningApplication()] : []
-        NSWorkspace.shared.opens = 0; NSWorkspace.shared.pending = []; NSWorkspace.shared.automatic = true; NSWorkspace.shared.createsWindow = true; NSWorkspace.shared.callbackPID = 42
+        NSWorkspace.shared.opens = 0; NSWorkspace.shared.pending = []; NSWorkspace.shared.automatic = true; NSWorkspace.shared.createsWindow = true; NSWorkspace.shared.callbackPID = 42; NSWorkspace.shared.registryReadDelay = 0
     }
     static func window(_ id: UInt32 = 1, pid: Int32 = 42, x: Double = -800) {
         windows.append(SCWindow(id: id, pid: pid))
@@ -32,6 +35,12 @@ enum AXError { case success, failure }
 @MainActor func AXIsProcessTrusted() -> Bool { NativeState.trusted }
 @MainActor func CGPreflightScreenCaptureAccess() -> Bool { NativeState.screenGranted }
 let kAXWindowsAttribute = "AXWindows"
+let kAXFrontmostAttribute = "AXFrontmost"
+@MainActor func AXUIElementSetAttributeValue(_ app: Int, _ attribute: CFString, _ value: CFTypeRef) -> AXError {
+    precondition(attribute as String == kAXFrontmostAttribute && app == 42)
+    NativeState.effects.append("activate")
+    return NativeState.frontmostOK ? .success : .failure
+}
 @MainActor func AXUIElementCreateApplication(_ pid: Int32) -> Int { Int(pid) }
 func AXUIElementSetMessagingTimeout(_ app: Int, _ seconds: Float) {}
 @MainActor func AXUIElementCopyAttributeValue(_ app: Int, _ attribute: CFString, _ value: UnsafeMutablePointer<CFTypeRef?>) -> AXError {
@@ -48,14 +57,26 @@ func AXUIElementSetMessagingTimeout(_ app: Int, _ seconds: Float) {}
 }
 @MainActor final class NSRunningApplication {
     static var apps: [NSRunningApplication] = []
+    static var hiddenRegistryReads = 0
+    var instanceIdentity = UUID()
     var processIdentifier: Int32 = 42
     var bundleIdentifier: String? = "com.example.app"
     var launchDate: Date? = Date(timeIntervalSince1970: 100)
     var isTerminated = false, isHidden = false
-    func activate(options: [Int]) -> Bool { NativeState.effects.append("activate"); return true }
+    func isEqual(_ other: Any?) -> Bool {
+        guard let other = other as? NSRunningApplication else { return false }
+        return instanceIdentity == other.instanceIdentity && processIdentifier == other.processIdentifier
+    }
+    func activate(options: [Int]) -> Bool {
+        if !NativeState.activateOK { NativeState.effects.append("activate-refused"); return false }
+        NativeState.effects.append("activate"); return true
+    }
     static func runningApplications(withBundleIdentifier id: String) -> [NSRunningApplication] {
-        apps.filter { $0.bundleIdentifier == id }.map {
+        NativeState.onRegistryRead?()
+        if hiddenRegistryReads > 0 { hiddenRegistryReads -= 1; return [] }
+        return apps.filter { $0.bundleIdentifier == id }.map {
             let copy = NSRunningApplication()
+            copy.instanceIdentity = $0.instanceIdentity
             copy.processIdentifier = $0.processIdentifier; copy.launchDate = $0.launchDate
             copy.bundleIdentifier = $0.bundleIdentifier; copy.isTerminated = $0.isTerminated; copy.isHidden = $0.isHidden
             return copy
@@ -67,6 +88,7 @@ func AXUIElementSetMessagingTimeout(_ app: Int, _ seconds: Float) {}
     static let shared = NSWorkspace()
     var opens = 0, automatic = true, createsWindow = true
     var callbackPID: Int32 = 42
+    var registryReadDelay = 0
     var pending: [(NSRunningApplication?, Error?) -> Void] = []
     func urlForApplication(withBundleIdentifier id: String) -> URL? { URL(fileURLWithPath: "/inert/app") }
     func openApplication(at url: URL, configuration: OpenConfiguration, completionHandler: @escaping (NSRunningApplication?, Error?) -> Void) {
@@ -74,8 +96,12 @@ func AXUIElementSetMessagingTimeout(_ app: Int, _ seconds: Float) {}
         opens += 1
         NativeState.onOpen?()
         if automatic {
-            let app = NSRunningApplication(); app.processIdentifier = callbackPID; NSRunningApplication.apps = [app]
+            let original = NSRunningApplication.apps.first { $0.processIdentifier == callbackPID }
+            let app = NSRunningApplication(); app.processIdentifier = callbackPID
+            if let original { app.instanceIdentity = original.instanceIdentity; app.launchDate = original.launchDate }
+            NSRunningApplication.apps = [app]
             if createsWindow { NativeState.window(3, pid: callbackPID, x: 30) }
+            NSRunningApplication.hiddenRegistryReads = registryReadDelay
             completionHandler(app, nil)
         } else { pending.append(completionHandler) }
     }
@@ -199,7 +225,7 @@ __PRODUCTION_NATIVE__
                         precondition(NativeState.effects == ["restore"], "no focus before fresh stable matching")
                         if !state.hasPrefix("persistent") { NativeState.resolveOK = true; NativeState.frameOK = true }
                         if state == "cancelled" { allowed = false }
-                        if state == "PID replaced" { NSRunningApplication.apps[0].launchDate = Date(timeIntervalSince1970: 200) }
+                        if state == "PID replaced" { NSRunningApplication.apps[0].instanceIdentity = UUID(); NSRunningApplication.apps[0].launchDate = Date(timeIntervalSince1970: 200) }
                         if state == "ID disappeared" { NativeState.windows.removeAll(); NativeState.window(2) }
                         if state == "outside target" { NativeState.frames[1] = CGRect(x: 30, y: 30, width: 400, height: 300) }
                     }
@@ -300,6 +326,39 @@ __PRODUCTION_NATIVE__
             print("PASS \(checks) extracted native diagnostic and closed-running checks; actual OS effects 0")
             return
         }
+        if CommandLine.arguments.contains("--dock-boundaries-only") {
+            var failures = 0
+            func expect(_ ok: Bool, _ label: String) {
+                checks += 1
+                print("\(ok ? "PASS" : "FAIL") " + label)
+                if !ok { failures += 1 }
+            }
+            NativeState.reset(running: false); NSWorkspace.shared.registryReadDelay = 2
+            expect(await run() == .activated && NSWorkspace.shared.opens == 1, "cold callback waits for same application registry instance")
+            NativeState.reset(); NativeState.window(); NSRunningApplication.apps[0].launchDate = nil
+            expect(await run() == .activated && NSWorkspace.shared.opens == 0, "same instance remains valid without optional launchDate")
+            NativeState.reset(); NativeState.window(); NativeState.activateOK = false
+            expect(await run() == .activated && NativeState.effects == ["raise", "key", "activate"], "Dock uses existing Host AX frontmost without AppKit activation")
+            NativeState.reset(); NativeState.window(); NativeState.activateOK = false; NativeState.frontmostOK = false
+            expect(await run() == .failed && NativeState.effects.last == "activate", "AX refusal is failure without reopen or success fallback")
+            NativeState.reset(); NativeState.window(); NativeState.activateOK = false; NativeState.focus = false
+            expect(await run() == .failed && NSWorkspace.shared.opens == 0, "AX request success requires exact keyboard focus")
+            NativeState.reset(running: false); NSWorkspace.shared.registryReadDelay = 100
+            expect(await run() == .failed && NativeState.effects.isEmpty && NSWorkspace.shared.opens == 1, "registry wait is bounded and never repeats open")
+            for screenPermission in [false, true] {
+                NativeState.reset(running: false); NSWorkspace.shared.registryReadDelay = 2
+                NativeState.onRegistryRead = {
+                    if NSWorkspace.shared.opens == 1 && NSRunningApplication.hiddenRegistryReads > 0 {
+                        if screenPermission { NativeState.screenGranted = false } else { NativeState.trusted = false }
+                    }
+                }
+                expect(await run() != .activated && NativeState.effects.isEmpty && NSWorkspace.shared.opens == 1,
+                       "permission revoked during cold registry wait prevents later window effects " + String(screenPermission))
+            }
+            print("RESULT \(checks) checks \(failures) failures; actual native effects 0")
+            if failures > 0 { exit(1) }
+            return
+        }
         NativeState.reset(); NativeState.window()
         check(await run() == .activated && NativeState.effects == ["raise", "key", "activate"], "separate NSRunningApplication wrappers preserve same PID and launchDate")
         for granted in [false, true] {
@@ -343,7 +402,7 @@ __PRODUCTION_NATIVE__
         NativeState.reset(); NativeState.window(); NSRunningApplication.apps[0].processIdentifier = 99
         check(await run() == .failed && NativeState.effects.isEmpty, "own Host PID never activated by adapter")
         NativeState.reset(); NativeState.window(); NSRunningApplication.apps[0].launchDate = nil
-        check(await run() == .failed && NSWorkspace.shared.opens == 0 && NativeState.effects.isEmpty, "unknown process birth never becomes not-running launch")
+        check(await run() == .activated && NSWorkspace.shared.opens == 0 && NativeState.effects == ["raise", "key", "activate"], "documented instance identity does not require optional launchDate")
         for running in [false, true] {
         NativeState.reset(running: running); NSWorkspace.shared.automatic = false
         var current = true
