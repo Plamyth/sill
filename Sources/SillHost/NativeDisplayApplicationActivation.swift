@@ -26,8 +26,17 @@ final class NativeDisplayApplicationActivation {
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).filter { !$0.isTerminated }
         guard apps.allSatisfy({ $0.processIdentifier > 0 && $0.processIdentifier != WindowCatalog.ownPID }) else { return nil }
         if let application {
-            guard !application.isTerminated,
-                  apps.contains(where: { application.isEqual($0) }) else { return nil }
+            guard !application.isTerminated else { return nil }
+            if apps.isEmpty {
+                let pid = application.processIdentifier
+                guard pid > 0, pid != WindowCatalog.ownPID,
+                      application.bundleIdentifier == bundleID,
+                      let live = NSRunningApplication(processIdentifier: pid), !live.isTerminated,
+                      live.processIdentifier == pid, live.bundleIdentifier == bundleID,
+                      application.isEqual(live) else { return nil }
+                return [pid]
+            }
+            guard apps.contains(where: { application.isEqual($0) }) else { return nil }
         }
         return apps.map(\.processIdentifier).sorted()
     }
@@ -82,7 +91,7 @@ final class NativeDisplayApplicationActivation {
               (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value == window.pid,
               (info[kCGWindowIsOnscreen as String] as? Bool) == true,
               (info[kCGWindowLayer as String] as? Int) == 0,
-              let matched = sizer.element(for: sc, input: true), CFEqual(matched, element),
+              let matched = sizer.element(for: sc, input: true, allowTitleMismatch: true), CFEqual(matched, element),
               let frame = WindowSizer.frame(of: element) else { return nil }
         return frame
     }
@@ -151,7 +160,7 @@ final class NativeDisplayApplicationActivation {
             return nil
         }, resolve: { window in
             guard let sc = self.windowsByID[window.id], sc.owningApplication?.processID == window.pid else { return nil }
-            return self.sizer.element(for: sc, input: true)
+            return self.sizer.element(for: sc, input: true, allowTitleMismatch: true)
         }, frame: { self.liveFrame($0, $1) }, move: { WindowSizer.setPosition($0, $1) == .success },
         raise: { WindowSizer.raise($0) }, makeKey: { WindowSizer.makeKey($0) }, activate: { pid in
             guard let app = self.application, !app.isTerminated, app.processIdentifier == pid else { return false }

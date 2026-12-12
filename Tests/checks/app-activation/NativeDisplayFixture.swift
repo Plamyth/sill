@@ -7,6 +7,7 @@ func CFEqual(_ a: Int, _ b: Int) -> Bool { a == b }
 enum AXError { case success, failure }
 @MainActor enum NativeState {
     static var trusted = true, screenGranted = true, focus = true, resolveOK = true, frameOK = true
+    static var resolveNeedsTitleMismatch = false
     static var windows: [SCWindow] = [], frames: [UInt32: CGRect] = [:], effects: [String] = []
     static var minimized: [UInt32: Bool] = [:], restoredIDs: [UInt32] = []
     static var restoreVisible = true, restoreOK = true
@@ -20,7 +21,7 @@ enum AXError { case success, failure }
     static var onRegistryRead: (() -> Void)?
     static var onMove: (() -> Void)?
     static func reset(running: Bool = true) {
-        activateOK = true; frontmostOK = true; onRegistryRead = nil; NSRunningApplication.hiddenRegistryReads = 0
+        activateOK = true; frontmostOK = true; resolveNeedsTitleMismatch = false; onRegistryRead = nil; NSRunningApplication.hiddenRegistryReads = 0
         trusted = true; screenGranted = true; focus = true; resolveOK = true; frameOK = true
         windows = []; frames = [:]; effects = []; onMove = nil; onOpen = nil; axCount = 0; onSnapshot = nil; snapshotReads = 0
         minimized = [:]; restoredIDs = []; restoreVisible = true; restoreOK = true; minimizedToken = nil; onRestore = nil; onFrame = nil; frameReads = 0
@@ -63,6 +64,16 @@ func AXUIElementSetMessagingTimeout(_ app: Int, _ seconds: Float) {}
     var bundleIdentifier: String? = "com.example.app"
     var launchDate: Date? = Date(timeIntervalSince1970: 100)
     var isTerminated = false, isHidden = false
+    init() {}
+    convenience init?(processIdentifier pid: Int32) {
+        let current = Self.apps.filter { $0.processIdentifier == pid && !$0.isTerminated }
+        guard current.count == 1 else { return nil }
+        self.init()
+        let app = current[0]
+        instanceIdentity = app.instanceIdentity; processIdentifier = app.processIdentifier
+        bundleIdentifier = app.bundleIdentifier; launchDate = app.launchDate
+        isTerminated = app.isTerminated; isHidden = app.isHidden
+    }
     func isEqual(_ other: Any?) -> Bool {
         guard let other = other as? NSRunningApplication else { return false }
         return instanceIdentity == other.instanceIdentity && processIdentifier == other.processIdentifier
@@ -125,7 +136,7 @@ struct SCContent { var windows: [SCWindow] }
     }
 }
 @MainActor final class WindowSizer {
-    func element(for window: SCWindow, input: Bool) -> Int? { precondition(input); return NativeState.resolveOK ? Int(window.windowID) : nil }
+    func element(for window: SCWindow, input: Bool, allowTitleMismatch: Bool = false) -> Int? { precondition(input); return NativeState.resolveOK && (!NativeState.resolveNeedsTitleMismatch || allowTitleMismatch) ? Int(window.windowID) : nil }
     func minimizedElement(for window: SCWindow) -> Int? {
         guard NativeState.resolveOK, NativeState.minimized[window.windowID] == true else { return nil }
         return NativeState.minimizedToken ?? Int(window.windowID)
@@ -168,6 +179,51 @@ __PRODUCTION_NATIVE__
         let target = CGRect(x: -1000, y: 0, width: 1000, height: 800)
         func run(current: @escaping @MainActor () -> Bool = { true }) async -> ApplicationActivationResult.Status {
             await NativeDisplayApplicationActivation(bundleID: request.bundleID, sizer: WindowSizer()).perform(request, bounds: target, current: current)
+        }
+        if CommandLine.arguments.contains("--top-window-boundaries-only") {
+            let exact = ActivateApplication(requestID: request.requestID, bundleID: request.bundleID,
+                generation: request.generation, videoEpoch: request.videoEpoch, windowID: 1,
+                displayID: 1, displayInventoryID: request.displayInventoryID)
+            func runExact() async -> ApplicationActivationResult.Status {
+                await NativeDisplayApplicationActivation(bundleID: request.bundleID, sizer: WindowSizer())
+                    .perform(exact, bounds: target, current: { true })
+            }
+            NativeState.reset(); NativeState.window(); NativeState.resolveNeedsTitleMismatch = true
+            check(await runExact() == .activated && NativeState.effects == ["raise", "key", "activate"],
+                  "exact activation opts into unique-frame stale-title matching for resolve and live frame")
+            for stage in ["snapshot", "after-activate"] {
+                NativeState.reset(); NativeState.window()
+                if stage == "snapshot" {
+                    NativeState.onSnapshot = { NSRunningApplication.hiddenRegistryReads = 100 }
+                } else {
+                    NativeState.onRegistryRead = {
+                        if NativeState.effects.contains("activate") { NSRunningApplication.hiddenRegistryReads = 1 }
+                    }
+                }
+                check(await runExact() == .activated && NativeState.effects == ["raise", "key", "activate"] && NSWorkspace.shared.opens == 0,
+                      "same live process instance survives transient empty bundle registry at \(stage)")
+            }
+            for change in ["gone", "replaced", "wrong-bundle", "terminated", "other-pid", "duplicate"] {
+                NativeState.reset(); NativeState.window()
+                NativeState.onSnapshot = {
+                    guard NativeState.snapshotReads == 1 else { return }
+                    NSRunningApplication.hiddenRegistryReads = 100
+                    if change == "gone" { NSRunningApplication.apps = [] }
+                    if change == "replaced" { NSRunningApplication.apps = [NSRunningApplication()] }
+                    if change == "wrong-bundle" { NSRunningApplication.apps[0].bundleIdentifier = "other.app" }
+                    if change == "terminated" { NSRunningApplication.apps[0].isTerminated = true }
+                    if change == "other-pid" { NSRunningApplication.apps[0].processIdentifier = 43 }
+                    if change == "duplicate" { NSRunningApplication.hiddenRegistryReads = 0; NSRunningApplication.apps.append(NSRunningApplication()) }
+                }
+                check(await runExact() != .activated && NativeState.effects.isEmpty,
+                      "empty registry cannot hide \(change) process identity")
+            }
+            NativeState.reset(); NativeState.window(); NativeState.focus = false
+            NativeState.onRegistryRead = { if NativeState.effects.contains("activate") { NSRunningApplication.hiddenRegistryReads = 1 } }
+            check(await runExact() == .failed && NativeState.effects == ["raise", "key", "activate"],
+                  "independent exact keyboard focus remains required after PID cross-check")
+            print("PASS \(checks) top-window native boundaries; inert OS adapters; actual effects 0")
+            return
         }
         let globalExactOnly = CommandLine.arguments.contains("--global-exact-only")
         if CommandLine.arguments.contains("--window-scope-only") || globalExactOnly {
