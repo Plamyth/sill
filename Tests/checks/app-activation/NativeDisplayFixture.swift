@@ -17,9 +17,10 @@ enum AXError { case success, failure }
     static var onSnapshot: (() -> Void)?, snapshotReads = 0
     static var onOpen: (() -> Void)?
     static var activateOK = true, frontmostOK = true
+    static var onRegistryRead: (() -> Void)?
     static var onMove: (() -> Void)?
     static func reset(running: Bool = true) {
-        activateOK = true; frontmostOK = true; NSRunningApplication.hiddenRegistryReads = 0
+        activateOK = true; frontmostOK = true; onRegistryRead = nil; NSRunningApplication.hiddenRegistryReads = 0
         trusted = true; screenGranted = true; focus = true; resolveOK = true; frameOK = true
         windows = []; frames = [:]; effects = []; onMove = nil; onOpen = nil; axCount = 0; onSnapshot = nil; snapshotReads = 0
         minimized = [:]; restoredIDs = []; restoreVisible = true; restoreOK = true; minimizedToken = nil; onRestore = nil; onFrame = nil; frameReads = 0
@@ -71,6 +72,7 @@ func AXUIElementSetMessagingTimeout(_ app: Int, _ seconds: Float) {}
         NativeState.effects.append("activate"); return true
     }
     static func runningApplications(withBundleIdentifier id: String) -> [NSRunningApplication] {
+        NativeState.onRegistryRead?()
         if hiddenRegistryReads > 0 { hiddenRegistryReads -= 1; return [] }
         return apps.filter { $0.bundleIdentifier == id }.map {
             let copy = NSRunningApplication()
@@ -343,6 +345,16 @@ __PRODUCTION_NATIVE__
             expect(await run() == .failed && NSWorkspace.shared.opens == 0, "AX request success requires exact keyboard focus")
             NativeState.reset(running: false); NSWorkspace.shared.registryReadDelay = 100
             expect(await run() == .failed && NativeState.effects.isEmpty && NSWorkspace.shared.opens == 1, "registry wait is bounded and never repeats open")
+            for screenPermission in [false, true] {
+                NativeState.reset(running: false); NSWorkspace.shared.registryReadDelay = 2
+                NativeState.onRegistryRead = {
+                    if NSWorkspace.shared.opens == 1 && NSRunningApplication.hiddenRegistryReads > 0 {
+                        if screenPermission { NativeState.screenGranted = false } else { NativeState.trusted = false }
+                    }
+                }
+                expect(await run() != .activated && NativeState.effects.isEmpty && NSWorkspace.shared.opens == 1,
+                       "permission revoked during cold registry wait prevents later window effects " + String(screenPermission))
+            }
             print("RESULT \(checks) checks \(failures) failures; actual native effects 0")
             if failures > 0 { exit(1) }
             return
