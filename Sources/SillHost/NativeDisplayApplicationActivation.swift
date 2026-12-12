@@ -88,8 +88,11 @@ final class NativeDisplayApplicationActivation {
     }
 
     func perform(_ request: ActivateApplication, bounds: CGRect,
-                 current: @escaping @MainActor () -> Bool) async -> ApplicationActivationResult.Status {
-        guard AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(), current() else { return .refused }
+                 current isCurrent: @escaping @MainActor () -> Bool) async -> ApplicationActivationResult.Status {
+        let current: @MainActor () -> Bool = {
+            isCurrent() && AXIsProcessTrusted() && CGPreflightScreenCaptureAccess()
+        }
+        guard current() else { return .refused }
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).filter { !$0.isTerminated }
         if apps.count == 1 { application = apps[0] }
         var observedPreDispatchIDs: Set<UInt32> = []
