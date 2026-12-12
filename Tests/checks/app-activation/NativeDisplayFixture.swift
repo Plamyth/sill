@@ -37,7 +37,7 @@ let kAXWindowsAttribute = "AXWindows"
 let kAXFrontmostAttribute = "AXFrontmost"
 @MainActor func AXUIElementSetAttributeValue(_ app: Int, _ attribute: CFString, _ value: CFTypeRef) -> AXError {
     precondition(attribute as String == kAXFrontmostAttribute && app == 42)
-    NativeState.effects.append("activateAX")
+    NativeState.effects.append("activate")
     return NativeState.frontmostOK ? .success : .failure
 }
 @MainActor func AXUIElementCreateApplication(_ pid: Int32) -> Int { Int(pid) }
@@ -336,9 +336,9 @@ __PRODUCTION_NATIVE__
             NativeState.reset(); NativeState.window(); NSRunningApplication.apps[0].launchDate = nil
             expect(await run() == .activated && NSWorkspace.shared.opens == 0, "same instance remains valid without optional launchDate")
             NativeState.reset(); NativeState.window(); NativeState.activateOK = false
-            expect(await run() == .activated && NativeState.effects == ["raise", "key", "activate-refused", "activateAX"], "refused AppKit request uses existing Host AX frontmost path")
+            expect(await run() == .activated && NativeState.effects == ["raise", "key", "activate"], "Dock uses existing Host AX frontmost without AppKit activation")
             NativeState.reset(); NativeState.window(); NativeState.activateOK = false; NativeState.frontmostOK = false
-            expect(await run() == .failed && NativeState.effects.last == "activateAX", "AX refusal is failure without reopen or success fallback")
+            expect(await run() == .failed && NativeState.effects.last == "activate", "AX refusal is failure without reopen or success fallback")
             NativeState.reset(); NativeState.window(); NativeState.activateOK = false; NativeState.focus = false
             expect(await run() == .failed && NSWorkspace.shared.opens == 0, "AX request success requires exact keyboard focus")
             NativeState.reset(running: false); NSWorkspace.shared.registryReadDelay = 100

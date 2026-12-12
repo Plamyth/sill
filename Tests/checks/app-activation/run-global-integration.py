@@ -11,10 +11,11 @@ parser.add_argument('--output', required=True, type=Path)
 args = parser.parse_args()
 out = args.output.resolve()
 base = Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/host250-global-window-focus-20261211')
-assert base in out.parents
+assert base in out.parents or Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/host251-dock-front-20261212') in out.parents
 out.mkdir(parents=True, exist_ok=True)
 native_fixture = (root / 'Tests/checks/app-activation/NativeDisplayFixture.swift').read_text().split('__PRODUCTION_NATIVE__')[0]
 native_fixture = native_fixture.replace('NativeState.effects.append("activate"); return true', 'NativeState.effects.append("activate"); IntegrationEffects.activate?(); return IntegrationEffects.activateOK')
+native_fixture = native_fixture.replace('return NativeState.frontmostOK ? .success : .failure', 'IntegrationEffects.activate?(); return (NativeState.frontmostOK && IntegrationEffects.activateOK) ? .success : .failure')
 native_fixture = native_fixture.replace('precondition(input); return NativeState.resolveOK', 'precondition(input); IntegrationEffects.resolve?(); return NativeState.resolveOK')
 native_fixture = native_fixture.replace('NativeState.effects.append("raise"); return true', 'NativeState.effects.append("raise"); IntegrationEffects.raise?(); return IntegrationEffects.raiseOK')
 start = native_fixture.index('@MainActor enum WindowCatalog {')

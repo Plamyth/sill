@@ -26,8 +26,8 @@ final class NativeDisplayApplicationActivation {
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).filter { !$0.isTerminated }
         guard apps.allSatisfy({ $0.processIdentifier > 0 && $0.processIdentifier != WindowCatalog.ownPID }) else { return nil }
         if let application {
-            guard !application.isTerminated, let launched = application.launchDate,
-                  apps.contains(where: { $0.processIdentifier == application.processIdentifier && $0.launchDate == launched }) else { return nil }
+            guard !application.isTerminated,
+                  apps.contains(where: { application.isEqual($0) }) else { return nil }
         }
         return apps.map(\.processIdentifier).sorted()
     }
@@ -106,8 +106,8 @@ final class NativeDisplayApplicationActivation {
             let options = NSWorkspace.OpenConfiguration()
             options.activates = false
             options.createsNewApplicationInstance = false
-            return await withCheckedContinuation { continuation in
-                var pending: CheckedContinuation<Int32?, Never>? = continuation
+            let opened: NSRunningApplication? = await withCheckedContinuation { continuation in
+                var pending: CheckedContinuation<NSRunningApplication?, Never>? = continuation
                 let timer = Task { @MainActor in
                     try? await Task.sleep(for: .seconds(3))
                     let reply = pending; pending = nil
@@ -121,23 +121,41 @@ final class NativeDisplayApplicationActivation {
                         guard let reply = pending else { return }
                         pending = nil; timer.cancel()
                         guard let self, current(), error == nil, let app, !app.isTerminated,
-                              app.bundleIdentifier == self.bundleID, app.processIdentifier != WindowCatalog.ownPID,
+                              app.bundleIdentifier == self.bundleID, app.processIdentifier > 0,
+                              app.processIdentifier != WindowCatalog.ownPID,
                               expected.isEmpty || (self.runningPIDs() == expected && app.processIdentifier == expected.first &&
-                                                   app.launchDate == self.application?.launchDate) else {
+                                                   self.application?.isEqual(app) == true) else {
                             reply.resume(returning: nil); return
                         }
-                        self.application = app
-                        reply.resume(returning: app.processIdentifier)
+                        reply.resume(returning: app)
                     }
                 }
             }
+            guard let opened else { return nil }
+            for attempt in 0..<8 {
+                guard current(), !opened.isTerminated else { return nil }
+                let observed = self.runningPIDs()
+                if observed == [opened.processIdentifier] {
+                    let matches = NSRunningApplication.runningApplications(withBundleIdentifier: self.bundleID)
+                        .filter { !$0.isTerminated }
+                    guard matches.count == 1, opened.isEqual(matches[0]), current() else { return nil }
+                    self.application = matches[0]
+                    return opened.processIdentifier
+                }
+                guard expected.isEmpty, observed == [], attempt < 7 else { return nil }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            return nil
         }, resolve: { window in
             guard let sc = self.windowsByID[window.id], sc.owningApplication?.processID == window.pid else { return nil }
             return self.sizer.element(for: sc, input: true)
         }, frame: { self.liveFrame($0, $1) }, move: { WindowSizer.setPosition($0, $1) == .success },
         raise: { WindowSizer.raise($0) }, makeKey: { WindowSizer.makeKey($0) }, activate: { pid in
             guard let app = self.application, !app.isTerminated, app.processIdentifier == pid else { return false }
-            return app.activate(options: [])
+            guard current(), AXIsProcessTrusted(), self.runningPIDs() == [pid] else { return false }
+            let element = AXUIElementCreateApplication(pid)
+            AXUIElementSetMessagingTimeout(element, 0.05)
+            return AXUIElementSetAttributeValue(element, kAXFrontmostAttribute as CFString, kCFBooleanTrue) == .success
         }, focused: { WindowSizer.hasKeyboardFocus($0, pid: $1) }, pause: { try? await Task.sleep(for: .milliseconds(100)) }, reportFailure: { reason in
             print("[AppActivation] requestID=\(request.requestID.uuidString) reason=\(reason) scope=\(request.windowID == nil ? "app" : "window") displayScoped=\(request.displayID != nil && request.displayInventoryID != nil) windowID=\(request.windowID.map(String.init) ?? "-") displayID=\(request.displayID.map(String.init) ?? "-")")
         }, preDispatchWindowIDs: { observedPreDispatchIDs }, restore: { window in
