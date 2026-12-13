@@ -20,7 +20,12 @@ enum AXError { case success, failure }
     static var activateOK = true, frontmostOK = true
     static var onRegistryRead: (() -> Void)?
     static var onMove: (() -> Void)?
+    static var onResize: (() -> Void)?, frontOrder: [UInt32]? = nil
+    static var moveOK = true, resizeOK = true, ignoreResize = false, allCGAvailable = true
+    static var allCGExtraIDs: [UInt32] = []
+    static var globalCGReads = 0
     static func reset(running: Bool = true) {
+        globalCGReads = 0; onResize = nil; frontOrder = nil; allCGAvailable = true; allCGExtraIDs = []; moveOK = true; resizeOK = true; ignoreResize = false
         activateOK = true; frontmostOK = true; resolveNeedsTitleMismatch = false; onRegistryRead = nil; NSRunningApplication.hiddenRegistryReads = 0
         trusted = true; screenGranted = true; focus = true; resolveOK = true; frameOK = true
         windows = []; frames = [:]; effects = []; onMove = nil; onOpen = nil; axCount = 0; onSnapshot = nil; snapshotReads = 0
@@ -51,6 +56,31 @@ func AXUIElementSetMessagingTimeout(_ app: Int, _ seconds: Float) {}
 }
 
 @MainActor func inertCGWindowListCopyWindowInfo(_ options: CGWindowListOption, _ id: UInt32) -> Any? {
+    if options.contains(.excludeDesktopElements) && !options.contains(.optionOnScreenOnly) {
+        NativeState.globalCGReads += 1
+        guard NativeState.allCGAvailable else { return nil }
+        let values: [[String: Any]] = NativeState.windows.map { window in
+            [kCGWindowNumber as String: NSNumber(value: window.windowID), kCGWindowOwnerPID as String: NSNumber(value: window.owningApplication!.processID),
+             kCGWindowIsOnscreen as String: window.isOnScreen, kCGWindowLayer as String: window.windowLayer]
+        }
+        return values + NativeState.allCGExtraIDs.map { id in
+            [kCGWindowNumber as String: NSNumber(value: id), kCGWindowOwnerPID as String: NSNumber(value: 42),
+             kCGWindowIsOnscreen as String: true, kCGWindowLayer as String: 0]
+        }
+    }
+    if options.contains(.optionOnScreenOnly) {
+        NativeState.globalCGReads += 1
+        guard let order = NativeState.frontOrder else { return nil }
+        return order.compactMap { id -> [String: Any]? in
+            if id == 999 || id == 998 {
+                return [kCGWindowNumber as String: NSNumber(value: id), kCGWindowOwnerPID as String: NSNumber(value: id == 999 ? 42 : 70),
+                        kCGWindowIsOnscreen as String: true, kCGWindowLayer as String: 0]
+            }
+            guard let window = NativeState.windows.first(where: { $0.windowID == id }) else { return nil }
+            return [kCGWindowNumber as String: NSNumber(value: id), kCGWindowOwnerPID as String: NSNumber(value: window.owningApplication!.processID),
+                    kCGWindowIsOnscreen as String: window.isOnScreen, kCGWindowLayer as String: window.windowLayer]
+        }
+    }
     guard let window = NativeState.windows.first(where: { $0.windowID == id }) else { return nil }
     return [[kCGWindowNumber as String: NSNumber(value: id),
              kCGWindowOwnerPID as String: NSNumber(value: window.owningApplication!.processID),
@@ -158,9 +188,16 @@ struct SCContent { var windows: [SCWindow] }
         NativeState.frameReads += 1; NativeState.onFrame?()
         return NativeState.frameOK ? NativeState.frames[UInt32(element)] : nil
     }
+    static func setSize(_ element: Int, _ size: CGSize) -> AXError {
+        NativeState.effects.append("resize")
+        guard NativeState.resizeOK, let frame = NativeState.frames[UInt32(element)] else { return .failure }
+        if !NativeState.ignoreResize { NativeState.frames[UInt32(element)] = CGRect(origin: frame.origin, size: size) }
+        NativeState.onResize?()
+        return .success
+    }
     static func setPosition(_ element: Int, _ point: CGPoint) -> AXError {
         NativeState.effects.append("move")
-        guard let frame = NativeState.frames[UInt32(element)] else { return .failure }
+        guard NativeState.moveOK, let frame = NativeState.frames[UInt32(element)] else { return .failure }
         NativeState.frames[UInt32(element)] = CGRect(origin: point, size: frame.size)
         NativeState.onMove?()
         return .success
@@ -177,6 +214,65 @@ __PRODUCTION_NATIVE__
         func check(_ b: Bool, _ label: String) { checks += 1; precondition(b, label) }
         let request = ActivateApplication(requestID: UUID(uuidString: "00000000-0000-0000-0000-000000000247")!, bundleID: "com.example.app", generation: "g", videoEpoch: UUID(), displayID: 1, displayInventoryID: UUID())
         let target = CGRect(x: -1000, y: 0, width: 1000, height: 800)
+        if CommandLine.arguments.contains("--selected-display-move-only") {
+            for scenario in ["unique", "cold", "running closed", "exact", "rank", "missing rank", "duplicate rank", "unknown CG front", "exact unknown CG front", "different PID CG front", "unproved unique", "CG unique disproved", "CG all unavailable", "local unknown CG front", "same display", "minimized", "large", "minimum size", "resize refused", "move refused", "source changed", "target changed", "selection changed", "AX revoked", "screen revoked", "PID instance replaced", "move revoked", "external move", "nil", "false", "global"] {
+                NativeState.reset(); NativeState.window(9, x: 30); NativeState.axCount = 1
+                let other = CGRect(x: 0, y: 0, width: 1600, height: 1000)
+                var frames: [UInt32: CGRect] = [1: target, 2: other], allowed = true
+                var r = request; r.moveWindowToSelectedDisplay = true
+                if scenario == "exact" || scenario == "minimized" { r.windowID = 9 }
+                if ["rank", "missing rank", "duplicate rank"].contains(scenario) {
+                    NativeState.window(1, x: 600)
+                    NativeState.frontOrder = scenario == "missing rank" ? nil : (scenario == "duplicate rank" ? [9, 9, 1] : [9, 1])
+                }
+                if scenario == "unknown CG front" || scenario == "exact unknown CG front" { NativeState.frontOrder = [999, 9] }
+                if scenario == "exact unknown CG front" { r.windowID = 9 }
+                if scenario == "different PID CG front" { NativeState.frontOrder = [998, 9] }
+                if scenario == "unproved unique" { NativeState.axCount = nil }
+                if scenario == "CG unique disproved" { NativeState.allCGExtraIDs = [999] }
+                if scenario == "CG all unavailable" { NativeState.allCGAvailable = false }
+                if scenario == "same display" { NativeState.frames[9]!.origin.x = -800 }
+                if scenario == "minimized" { NativeState.windows[0].isOnScreen = false; NativeState.minimized[9] = true }
+                if ["large", "minimum size", "resize refused"].contains(scenario) { NativeState.frames[9]!.size = CGSize(width: 1300, height: 900) }
+                if scenario == "minimum size" { NativeState.ignoreResize = true }
+                if scenario == "resize refused" { NativeState.resizeOK = false }
+                if scenario == "move refused" { NativeState.moveOK = false }
+                if scenario == "source changed" { NativeState.onSnapshot = { if NativeState.snapshotReads == 2 { frames[2]!.origin.x += 1 } } }
+                if scenario == "target changed" { NativeState.onSnapshot = { if NativeState.snapshotReads == 2 { frames[1]!.size.width += 1 } } }
+                if scenario == "selection changed" { NativeState.onSnapshot = { allowed = false } }
+                if scenario == "AX revoked" { NativeState.onMove = { NativeState.trusted = false } }
+                if scenario == "screen revoked" { NativeState.onMove = { NativeState.screenGranted = false } }
+                if scenario == "PID instance replaced" { NativeState.onMove = { NSRunningApplication.apps[0].instanceIdentity = UUID() } }
+                if scenario == "move revoked" { NativeState.onMove = { allowed = false } }
+                if scenario == "external move" { NativeState.onMove = { NativeState.frames[9]!.origin.y += 1 } }
+                if scenario == "nil" { r.moveWindowToSelectedDisplay = nil }
+                if scenario == "false" { r.moveWindowToSelectedDisplay = false }
+                if scenario == "global" { r.moveWindowToSelectedDisplay = nil; r.windowID = 9; r.displayID = nil; r.displayInventoryID = nil }
+                if scenario == "cold" || scenario == "running closed" {
+                    NativeState.windows = []; NativeState.frames = [:]; NativeState.axCount = 0
+                    if scenario == "cold" { NSRunningApplication.apps = [] }
+                    NativeState.onSnapshot = { if NativeState.windows.contains(where: { $0.windowID == 3 }) { NativeState.axCount = 1 } }
+                }
+                if scenario == "local unknown CG front" { NativeState.frontOrder = [999, 9]; NativeState.frames[9]!.origin.x = -800 }
+                let destination = scenario == "global" ? other : target
+                let result = await NativeDisplayApplicationActivation(bundleID: r.bundleID, sizer: WindowSizer(),
+                    displayMembership: { frame, _ in WindowDisplayScope.owner(of: frame, displays: frames) == (scenario == "global" ? 2 : 1) },
+                    displayFrames: { frames }).perform(r, bounds: destination, current: { allowed })
+                let success = ["unique", "cold", "running closed", "exact", "rank", "same display", "minimized", "large", "global", "exact unknown CG front", "different PID CG front"].contains(scenario)
+                check((result == .activated) == success, "native move " + scenario)
+                check(NSWorkspace.shared.opens == (["cold", "running closed"].contains(scenario) ? 1 : 0), "one cold open or no reopen " + scenario)
+                if r.windowID != nil || r.moveWindowToSelectedDisplay != true { check(NativeState.globalCGReads == 0, "exact and legacy never need global rank query " + scenario) }
+                if success { check(destination.contains(NativeState.frames[["cold", "running closed"].contains(scenario) ? 3 : 9]!), "final exact target frame " + scenario) }
+                if ["nil", "false", "global", "same display", "missing rank", "duplicate rank", "source changed", "target changed", "selection changed"].contains(scenario) {
+                    check(!NativeState.effects.contains("move") && !NativeState.effects.contains("resize"), "no placement effects " + scenario)
+                }
+                if ["AX revoked", "screen revoked", "PID instance replaced", "move revoked", "external move"].contains(scenario) {
+                    check(NativeState.effects == ["move"], "no later native effect " + scenario)
+                }
+            }
+            print("PASS \(checks) extracted native selected display move checks; real OS effects 0")
+            return
+        }
         func run(current: @escaping @MainActor () -> Bool = { true }) async -> ApplicationActivationResult.Status {
             await NativeDisplayApplicationActivation(bundleID: request.bundleID, sizer: WindowSizer()).perform(request, bounds: target, current: current)
         }

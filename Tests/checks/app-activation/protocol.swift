@@ -59,3 +59,44 @@ for dropID in [false, true] {
 let oldKeys = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(idle)) as! [String: Any]
 precondition(oldKeys["displayID"] == nil && oldKeys["displayInventoryID"] == nil)
 print("PASS encode refuses partial pair; old nil/nil wire omits scoped keys")
+
+var moveJSON = try! JSONSerialization.jsonObject(with: Wire.encode(scoped)) as! [String: Any]
+moveJSON["moveWindowToSelectedDisplay"] = true
+moveJSON.removeValue(forKey: "videoEpoch")
+precondition(Wire.decode(ActivateApplication.self, from: try! JSONSerialization.data(withJSONObject: moveJSON)) == nil, "opt-in move requires epoch")
+print("PASS move opt-in rejects missing epoch")
+
+for option in [nil, false, true] as [Bool?] {
+    var r = scoped; r.moveWindowToSelectedDisplay = option
+    precondition(Wire.decode(ActivateApplication.self, from: try! JSONEncoder().encode(r)) == r)
+    let fields = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(r)) as! [String: Any]
+    precondition((fields["moveWindowToSelectedDisplay"] == nil) == (option == nil))
+}
+for epoch in [false, true] {
+    for pair in [0, 1, 2, 3] {
+        var r = scoped; r.moveWindowToSelectedDisplay = true
+        if !epoch { r.videoEpoch = nil }
+        if pair & 1 == 0 { r.displayID = nil }
+        if pair & 2 == 0 { r.displayInventoryID = nil }
+        let valid = epoch && pair == 3
+        precondition(r.hasValidDisplayScope == valid)
+        do { _ = try JSONEncoder().encode(r); precondition(valid) } catch { precondition(!valid) }
+        var j = try! JSONSerialization.jsonObject(with: Wire.encode(scoped)) as! [String: Any]
+        j["moveWindowToSelectedDisplay"] = true
+        if !epoch { j.removeValue(forKey: "videoEpoch") }
+        if pair & 1 == 0 { j.removeValue(forKey: "displayID") }
+        if pair & 2 == 0 { j.removeValue(forKey: "displayInventoryID") }
+        precondition((Wire.decode(ActivateApplication.self, from: try! JSONSerialization.data(withJSONObject: j)) != nil) == valid)
+    }
+}
+var legacyFalse = idle; legacyFalse.moveWindowToSelectedDisplay = false
+precondition(Wire.decode(ActivateApplication.self, from: Wire.encode(legacyFalse)) == legacyFalse)
+advertised.moveWindowToSelectedDisplay = 1
+precondition(Wire.decode(WindowList.self, from: Wire.encode(advertised))?.moveWindowToSelectedDisplay == 1)
+precondition(Wire.decode(WindowList.self, from: Wire.encode(catalog))?.moveWindowToSelectedDisplay == nil)
+for invalid: Any in [1, "true", []] {
+    var j = try! JSONSerialization.jsonObject(with: Wire.encode(scoped)) as! [String: Any]
+    j["moveWindowToSelectedDisplay"] = invalid
+    precondition(Wire.decode(ActivateApplication.self, from: try! JSONSerialization.data(withJSONObject: j)) == nil)
+}
+print("PASS nil/false legacy, explicit true pair+epoch both directions, optional capability, invalid move type")

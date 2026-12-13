@@ -67,6 +67,7 @@ public enum StreamMessageKind: UInt8 {
     case gesture = 28        // device → host: JSON TrackpadGesture — a three- or four-finger gesture the device
                              // recognized, which the Mac turns into its own shortcut (Mission Control, a Space,
                              // Apps…). Only to a host whose window list says `gestures` 1 or more
+    case keyframeRequest = 44
     case audio = 33          // host → device: AudioPacket; only after this device explicitly subscribes
     case remoteAudioControl = 200 // device → host: RemoteAudioSubscription; fork-specific and opt-in
     case remoteAudioState = 201   // host → device: RemoteAudioState; echoes requestID and fences playback
@@ -119,6 +120,7 @@ public struct StreamMessage {
 
     public static func clientPayloadLimit(for kind: StreamMessageKind) -> Int {
         switch kind {
+        case .keyframeRequest: return 0
         case .activateApplication: return 4096
         case .applicationActivationResult: return -1
         case .microphoneControl: return 2048
@@ -137,6 +139,7 @@ public struct StreamMessage {
 
     public static func hostPayloadLimit(for kind: StreamMessageKind) -> Int {
         switch kind {
+        case .keyframeRequest: return -1
         case .applicationActivationResult: return 4096
         case .activateApplication: return -1
         case .microphoneState, .microphoneReceipt, .sentryState: return 4096

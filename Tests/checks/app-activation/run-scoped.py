@@ -19,6 +19,7 @@ parser.add_argument('--window-scope-checks', action='store_true')
 parser.add_argument('--global-focus-checks', action='store_true')
 parser.add_argument('--dock-boundary-checks', action='store_true')
 parser.add_argument('--top-window-boundary-checks', action='store_true')
+parser.add_argument('--selected-display-move-checks', action='store_true')
 args = parser.parse_args()
 assert not args.diagnostics_only or args.activation_only
 assert not args.minimized_checks or args.activation_only
@@ -30,11 +31,11 @@ assert not args.dock_boundary_checks or args.activation_only
 assert not args.top_window_boundary_checks or args.activation_only
 out = args.output.resolve()
 base = Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/display-scoped-activation-20261210')
-extra = [Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision') / name for name in ('host247-activation-failure-20261211', 'host249-window-scope-20261211', 'host250-global-window-focus-20261211', 'host251-dock-front-20261212', 'host252-top-window-20261212')]
+extra = [Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision') / name for name in ('host247-activation-failure-20261211', 'host249-window-scope-20261211', 'host250-global-window-focus-20261211', 'host251-dock-front-20261212', 'host252-top-window-20261212', 'selected-display-window-move-20261213')]
 assert base in out.parents or (args.activation_only and any(path in out.parents for path in extra))
 out.mkdir(parents=True, exist_ok=True)
 sdk = args.sdk_output.resolve()
-assert base in sdk.parents
+assert base in sdk.parents or Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/selected-display-window-move-20261213') in sdk.parents
 protocol = args.protocol_output.resolve() if args.protocol_output else sdk
 assert base in protocol.parents or (args.activation_only and any(path in protocol.parents for path in extra))
 flags = ['xcrun', 'swiftc', '-parse-as-library', '-module-cache-path', str((out if args.activation_only else sdk) / 'module-cache')]
@@ -61,6 +62,8 @@ fixture = (ROOT / 'Tests/checks/app-activation/NativeDisplayFixture.swift').read
 (out / 'native.swift').write_text(fixture)
 run('native-compile', flags + link + [str(ROOT / 'Sources/SillHost/WindowDisplayScope.swift'), str(helper), str(out / 'native.swift'), '-o', str(out / 'native')])
 run('native', [str(out / 'native')] + (['--diagnostics-only'] if args.diagnostics_only else []))
+if args.selected_display_move_checks:
+    run('native-selected-display-move', [str(out / 'native'), '--selected-display-move-only'])
 if args.top_window_boundary_checks:
     run('native-top-window-boundaries', [str(out / 'native'), '--top-window-boundaries-only'])
 if args.dock_boundary_checks:
@@ -97,7 +100,7 @@ import ScreenCaptureKit
     static func shareableContent(excludingDesktopWindows: Bool, onScreenWindowsOnly: Bool, timeout: TimeInterval) async -> SCShareableContent? { nil }
 }
 """)
-    production = [str(helper), str(ROOT / 'Sources/SillHost/NativeDisplayApplicationActivation.swift'), str(ROOT / 'Sources/SillHost/WindowSizer.swift')]
+    production = [str(helper), str(ROOT / 'Sources/SillHost/NativeDisplayApplicationActivation.swift'), str(ROOT / 'Sources/SillHost/WindowSizer.swift'), str(ROOT / 'Sources/SillHost/WindowDisplayScope.swift')]
     run('source-parse', ['xcrun', 'swiftc', '-frontend', '-parse', *production])
     run('native-sdk-typecheck', flags + ['-typecheck', '-I', str(protocol), *production, str(support)])
     receipt = {'records': records, 'sourceSHA256': {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in [helper, ROOT / 'Sources/SillHost/NativeDisplayApplicationActivation.swift', ROOT / 'Tests/checks/app-activation/DisplayScopedChecks.swift', ROOT / 'Tests/checks/app-activation/NativeDisplayFixture.swift', ROOT / 'Sources/SillHost/WindowSizer.swift', ROOT / 'Tests/checks/app-activation/MinimizedMatcherFixture.swift', Path(__file__)]}, 'actualNativeEffects': 0, 'deviceOrHostInstall': 0, 'physicalAcceptance': False}

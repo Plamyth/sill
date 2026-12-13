@@ -8,11 +8,12 @@ import subprocess
 root = Path(__file__).resolve().parents[3]
 parser = argparse.ArgumentParser()
 parser.add_argument('--output', type=Path, required=True)
+parser.add_argument('--protocol-output', type=Path)
 args = parser.parse_args()
 out = args.output.resolve()
-assert any((Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision') / name) in out.parents for name in ('host249-window-scope-20261211', 'host250-global-window-focus-20261211'))
+assert any((Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision') / name) in out.parents for name in ('host249-window-scope-20261211', 'host250-global-window-focus-20261211', 'selected-display-window-move-20261213'))
 out.mkdir(parents=True, exist_ok=True)
-protocol = out.parent / 'protocol'
+protocol = args.protocol_output.resolve() if args.protocol_output else out.parent / 'protocol'
 env = dict(os.environ, DEVELOPER_DIR='/Applications/Xcode.app/Contents/Developer', PYTHONDONTWRITEBYTECODE='1')
 
 def function(source, signature):

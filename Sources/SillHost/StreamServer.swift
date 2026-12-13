@@ -1865,15 +1865,41 @@ final class StreamServer {
         return client.peerVideo.admission == .stopped && list.videoEpoch == nil && list.active == .none
     }
 
-    private func requestKeyframe(for client: Client) {
+    private func requestKeyframe(for client: Client, beforeRequest: (() -> Void)? = nil) {
         switch client.videoLane {
         case .unassigned: break
-        case .legacy: onKeyframeNeeded?()
+        case .legacy:
+            beforeRequest?()
+            onKeyframeNeeded?()
         case .peer:
             client.peerVideo.publication?.publish {
                 guard client.peerVideo.admission.current != nil else { return }
+                beforeRequest?()
                 onPeerKeyframeNeeded?(client.connection)
             }
+        }
+    }
+
+    private func receiveKeyframeRequest(_ payload: Data, from client: Client) {
+        let connection = client.connection
+        guard payload.isEmpty, client.role.isViewer, admissionIsCurrent(client),
+              clients[ObjectIdentifier(connection)] === client, connection.state == .ready,
+              client.catalogSent,
+              let epoch = currentVideoAdmission(for: client).current else { return }
+        let now = Date().timeIntervalSince1970
+        guard remoteKeyframeDue(now, for: client) else { return }
+        switch client.videoLane {
+        case .unassigned: break
+        case .legacy:
+            guard streaming else { return }
+            client.catalogAdmission?.publish {
+                guard videoAdmission.current == epoch else { return }
+                requestKeyframe(for: client, beforeRequest: { self.noteKeyframeRequest(now, for: client) })
+            }
+        case .peer:
+            guard client.peerVideo.streaming, let publication = client.peerVideo.publication,
+                  client.catalogAdmission === publication else { return }
+            requestKeyframe(for: client, beforeRequest: { self.noteKeyframeRequest(now, for: client) })
         }
     }
 
@@ -2038,6 +2064,11 @@ final class StreamServer {
             }
             let deliver = { (payload: Data) in
                 guard self.admissionIsCurrent(client) else { return }
+                if header.kind == .keyframeRequest {
+                    self.receiveKeyframeRequest(payload, from: client)
+                    self.receiveLoop(client)
+                    return
+                }
                 if header.kind == .configuredCraftActionControl {
                     self.receiveConfiguredCraft(payload, from: client)
                     self.receiveLoop(client)
@@ -2550,7 +2581,10 @@ final class StreamServer {
             catalog.presentationInput = 1
             let current = currentVideoAdmission(for: client).current
             catalog.videoEpoch = catalog.videoEpoch == current ? current : nil
-            if catalog.videoEpoch == nil { catalog.activationWindowIDs = nil }
+            if catalog.videoEpoch == nil {
+                catalog.activationWindowIDs = nil
+                catalog.moveWindowToSelectedDisplay = nil
+            }
             raw = StreamMessage(kind: .windowList, timestamp: header.timestamp, isKeyframe: header.isKeyframe,
                                 payload: Wire.encode(catalog)).serialized()
         }
