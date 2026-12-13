@@ -2918,6 +2918,7 @@ final class StreamClient: ObservableObject {
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             #if os(iOS)
             self?.endBackgroundReturnTask()
+            self?.displayView.resumeFromAppBackground()
             if self?.appInBackground == true {
                 self?.resetLiveness()
                 self?.cameForward()
@@ -2948,6 +2949,7 @@ final class StreamClient: ObservableObject {
             self?.setAppPresentationForeground(false)
             #if os(iOS)
             self?.displayView.prepareForAppBackground()
+            self?.limitBackgroundReturnTask()
             #endif
             self?.wentToBackground()
         }
@@ -2967,7 +2969,10 @@ final class StreamClient: ObservableObject {
         backgroundReturnTask = UIApplication.shared.beginBackgroundTask(withName: "Finish remote window transition") {
             self.endBackgroundReturnTask()
         }
-        guard backgroundReturnTask != .invalid else { return }
+    }
+
+    private func limitBackgroundReturnTask() {
+        guard backgroundReturnTask != .invalid, backgroundReturnDeadline == nil else { return }
         let deadline = DispatchWorkItem { [weak self] in self?.endBackgroundReturnTask() }
         backgroundReturnDeadline = deadline
         DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: deadline)

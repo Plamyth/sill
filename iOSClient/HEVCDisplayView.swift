@@ -25,7 +25,9 @@ final class HEVCDisplayView: UIView {
     /// PiP가 시작할 때 승인된 epoch·peer만 백그라운드 영상에 사용한다. 입력 승인이 아니다.
     private var pictureInPictureBinding: NativeBinding?
     private var inputPresentation: VisionPresentation.Ticket?
+    private var appIsBackgrounded = false
     private var waitingForForegroundIDR = false
+    private var pendingLiveIDR: Data?
 
     private var canRenderNativeMedia: Bool {
         (presentationVisible && window != nil) || rendersInPictureInPicture
@@ -715,14 +717,21 @@ final class HEVCDisplayView: UIView {
     }
 
     func prepareForAppBackground() {
+        appIsBackgrounded = true
         guard case .epoch = nativeBinding, !rendersInPictureInPicture else { return }
         awaitLiveKeyframe()
     }
 
-    private func awaitLiveKeyframe() {
+    func resumeFromAppBackground() {
+        appIsBackgrounded = false
+        requestForegroundIDRIfReady()
+    }
+
+    private func awaitLiveKeyframe(_ idr: Data? = nil) {
         nativeRecovery.reset()
         mayReplayNativeGOP = false
         waitingForForegroundIDR = true
+        pendingLiveIDR = idr
         let binding = nativeBinding
         invalidateNativeMedia(preservingRecovery: true)
         guard nativeBinding == binding else { return }
@@ -731,9 +740,17 @@ final class HEVCDisplayView: UIView {
     }
 
     private func requestForegroundIDRIfReady() {
-        guard waitingForForegroundIDR, presentationForeground || rendersInPictureInPicture,
+        guard waitingForForegroundIDR, !appIsBackgrounded || rendersInPictureInPicture,
+              presentationForeground || rendersInPictureInPicture,
               canRenderNativeMedia, nativeLayer != nil else { return }
         waitingForForegroundIDR = false
+        let idr = pendingLiveIDR
+        pendingLiveIDR = nil
+        if let idr, let ps = pendingNativePS, case .epoch(let epoch, let peer) = nativeBinding,
+           PresentationMedia.validFrame(idr, nalLength: ps.nalUnitHeaderLength, keyframe: true) {
+            receiveFrame(idr, keyframe: true, epoch: epoch.id, peer: peer)
+            return
+        }
         onNeedsKeyframe?()
     }
 
@@ -791,16 +808,22 @@ final class HEVCDisplayView: UIView {
 
     func receiveFrame(_ data: Data, keyframe: Bool, epoch: UUID, peer: ObjectIdentifier) {
         guard case .epoch(let binding, let expected) = nativeBinding, binding.id == epoch, expected == peer,
-              !waitingForForegroundIDR, let ps = pendingNativePS else { return }
+              !appIsBackgrounded || rendersInPictureInPicture, let ps = pendingNativePS else { return }
         guard data.count <= StreamMessage.maxFramePayload,
               PresentationMedia.validFrame(data, nalLength: ps.nalUnitHeaderLength, keyframe: keyframe) else {
+            pendingLiveIDR = nil
             if !nativeRecovery.hasGap { loseNativeContinuity() }
+            return
+        }
+        if waitingForForegroundIDR {
+            // Without the intervening deltas, only an unbroken live IDR can seed the replacement layer.
+            pendingLiveIDR = keyframe ? data : nil
             return
         }
         // 복구 tail의 표시 확인 전에 더 새 패킷이 오면 과거 tail로 입력을 열지 않는다.
         if recoveredDisplay != nil {
             // Another replay would race the next delta again. Recover from a live IDR after the flush.
-            awaitLiveKeyframe()
+            awaitLiveKeyframe(keyframe ? data : nil)
             return
         }
         let hadGOP = !nativeRecovery.hasGap
@@ -853,7 +876,8 @@ final class HEVCDisplayView: UIView {
         waitingForKeyframe = true
         recoveredDisplay = nil
         if !preservingRecovery {
-            waitingForForegroundIDR = false
+            waitingForForegroundIDR = appIsBackgrounded && !rendersInPictureInPicture
+            pendingLiveIDR = nil
             pendingNativePS = nil
             pendingNativeIDR = nil
             nativeRecovery.reset()
