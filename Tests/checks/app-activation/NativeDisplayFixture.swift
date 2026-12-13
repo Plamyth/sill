@@ -167,6 +167,10 @@ struct SCContent { var windows: [SCWindow] }
 }
 @MainActor final class WindowSizer {
     func element(for window: SCWindow, input: Bool, allowTitleMismatch: Bool = false) -> Int? { precondition(input); return NativeState.resolveOK && (!NativeState.resolveNeedsTitleMismatch || allowTitleMismatch) ? Int(window.windowID) : nil }
+    func minimizedState(for window: SCWindow) -> Bool? {
+        guard NativeState.axCount != nil else { return nil }
+        return NativeState.minimized[window.windowID] ?? false
+    }
     func minimizedElement(for window: SCWindow) -> Int? {
         guard NativeState.resolveOK, NativeState.minimized[window.windowID] == true else { return nil }
         return NativeState.minimizedToken ?? Int(window.windowID)
@@ -214,6 +218,37 @@ __PRODUCTION_NATIVE__
         func check(_ b: Bool, _ label: String) { checks += 1; precondition(b, label) }
         let request = ActivateApplication(requestID: UUID(uuidString: "00000000-0000-0000-0000-000000000247")!, bundleID: "com.example.app", generation: "g", videoEpoch: UUID(), displayID: 1, displayInventoryID: UUID())
         let target = CGRect(x: -1000, y: 0, width: 1000, height: 800)
+        if CommandLine.arguments.contains("--hidden-window-classification-only") {
+            var failures = 0
+            func verify(_ b: Bool, _ label: String) { checks += 1; if !b { failures += 1; print("FAIL " + label) } }
+            for state in ["not minimized", "minimized", "unknown AX"] {
+                NativeState.reset(); NativeState.window(10914, x:30); NativeState.window(10869, x:-800)
+                NativeState.windows[1].isOnScreen = false
+                NativeState.minimized[10869] = state == "minimized"
+                NativeState.axCount = state == "unknown AX" ? nil : 2
+                NativeState.frontOrder = [10914]
+                var r = request; r.moveWindowToSelectedDisplay = true
+                let other = CGRect(x:0,y:0,width:1600,height:1000)
+                let result = await NativeDisplayApplicationActivation(bundleID:r.bundleID,sizer:WindowSizer(),
+                    displayMembership:{f,b in WindowDisplayScope.owner(of:f,displays:[1:target,2:other]) == 1},
+                    displayFrames:{[1:target,2:other]}).perform(r,bounds:target,current:{true})
+                print("TRACE hidden=\(state) status=\(result.rawValue) restores=\(NativeState.restoredIDs) effects=\(NativeState.effects)")
+                switch state {
+                case "not minimized":
+                    verify(result == .activated, "offscreen non-minimized entry cannot block visible window")
+                    verify(NativeState.restoredIDs.isEmpty && NativeState.effects == ["move","raise","key","activate"], "same visible window moved once")
+                    verify(target.contains(NativeState.frames[10914]!) && NativeState.frames[10869]!.minX == -800, "no hidden window effects")
+                case "minimized":
+                    verify(result == .activated && NativeState.restoredIDs == [10869], "verified local minimized remains preferred")
+                    verify(NativeState.frames[10914]!.minX == 30 && !NativeState.effects.contains("move"), "remote visible unchanged for verified local minimized")
+                default:
+                    verify(result != .activated && NativeState.effects.isEmpty && NativeState.restoredIDs.isEmpty, "unknown AX evidence cannot authorize fallback")
+                }
+            }
+            print("HIDDEN_CLASSIFICATION checks=\(checks) failures=\(failures); inert OS callbacks only")
+            if failures > 0 { exit(1) }
+            return
+        }
         if CommandLine.arguments.contains("--selected-display-move-only") {
             for scenario in ["unique", "cold", "running closed", "exact", "rank", "missing rank", "duplicate rank", "unknown CG front", "exact unknown CG front", "different PID CG front", "unproved unique", "CG unique disproved", "CG all unavailable", "local unknown CG front", "same display", "minimized", "large", "minimum size", "resize refused", "move refused", "source changed", "target changed", "selection changed", "AX revoked", "screen revoked", "PID instance replaced", "move revoked", "external move", "nil", "false", "global"] {
                 NativeState.reset(); NativeState.window(9, x: 30); NativeState.axCount = 1
