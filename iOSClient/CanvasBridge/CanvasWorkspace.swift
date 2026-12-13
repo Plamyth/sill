@@ -466,6 +466,7 @@ struct CanvasWorkspace: View {
             quickTools(compact:true, grouped:grouped)
             if showModeAndHistory { inkHistoryButtons.labelStyle(.iconOnly) }
             toolsMenu(compact:true, includeHistory:!showModeAndHistory)
+            if showModeAndHistory { inboxLabel }
             sendButton(compact:true)
         }
     }
@@ -527,8 +528,37 @@ struct CanvasWorkspace: View {
                 cardTools(compact:compact)
             }
         case .eraser:
-            EmptyView()
+            Menu {
+                eraserStylePicker.pickerStyle(.inline)
+                eraserSizePicker
+            } label: {
+                toolbarLabel(store.eraserStyle.rawValue,
+                             icon:store.eraserStyle == .partial ? "circle.dotted" : "scribble",
+                             compact:compact)
+            }
+            .accessibilityLabel("지우개 설정")
+            .accessibilityValue(store.eraserStyle == .partial
+                ? store.eraserStyle.rawValue + ", " + store.eraserSize.label
+                : store.eraserStyle.rawValue)
         }
+    }
+
+    private var eraserStylePicker: some View {
+        Picker("지우기 방식", selection: $store.eraserStyle) {
+            ForEach(CanvasEraserStyle.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }
+    }
+
+    private var eraserSizePicker: some View {
+        Picker("부분 지우개 크기 · CCR 포인트", selection: $store.eraserSize) {
+            ForEach(CanvasEraserSize.allCases, id: \.self) { size in
+                Text(size.label).frame(minWidth:44,minHeight:44).tag(size)
+            }
+        }
+        .disabled(store.eraserStyle != .partial)
+        .accessibilityValue(store.eraserStyle == .partial ? store.eraserSize.label : "획 전체 지우기에서는 적용되지 않음")
+        .accessibilityHint("CCR에서 정한 캔버스 포인트 단위이며 확대 비율에 따라 표시 크기가 달라집니다.")
+        .accessibilityIdentifier("canvasPartialEraserSize")
     }
 
     private var inkSelectionToolsDisabled: Bool {
@@ -630,18 +660,8 @@ struct CanvasWorkspace: View {
             Toggle("자", isOn: $store.rulerEnabled)
                 .accessibilityHint("그리기 화면에서만 표시합니다. 자를 끄면 손가락으로 캔버스를 이동하고 확대할 수 있습니다.")
                 .accessibilityIdentifier("canvasRuler")
-            Picker("지우기 방식", selection: $store.eraserStyle) {
-                ForEach(CanvasEraserStyle.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }
-            Picker("부분 지우개 크기 · CCR 포인트", selection: $store.eraserSize) {
-                ForEach(CanvasEraserSize.allCases, id: \.self) { size in
-                    Text(size.label).frame(minWidth:44,minHeight:44).tag(size)
-                }
-            }
-            .disabled(store.eraserStyle != .partial)
-            .accessibilityValue(store.eraserStyle == .partial ? store.eraserSize.label : "획 전체 지우기에서는 적용되지 않음")
-            .accessibilityHint("CCR에서 정한 캔버스 포인트 단위이며 확대 비율에 따라 표시 크기가 달라집니다.")
-            .accessibilityIdentifier("canvasPartialEraserSize")
+            eraserStylePicker
+            eraserSizePicker
             Button("손글씨 찾기",systemImage:"magnifyingglass") {
                 store.cancelHandwritingSearch()
                 handwritingSearchOwner = store.captureHandwritingSearchOwner()
@@ -883,7 +903,7 @@ struct CanvasWorkspace: View {
             penColorPicker(scene:scene)
             penWidthPicker(scene:scene)
         } label: {
-            if compact { toolbarLabel("다음 획의 펜 설정", icon:"pencil.tip", compact:true) }
+            if compact { toolbarLabel("다음 획의 펜 설정", icon:"paintpalette", compact:true) }
             else { Text("다음 획의 펜 설정") }
         }
         .disabled(penSettingsDisabled)
