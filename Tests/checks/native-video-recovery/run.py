@@ -186,6 +186,7 @@ final class HEVCRegression: ViewBase {
     var pictureVisible: Bool { presentationShield.isHidden }
     var recoveryCoverVisible: Bool { !presentationShield.isHidden && presentationShield.contents != nil }
     var returnStatusVisible: Bool { !backgroundReturnLabel.isHidden }
+    var returnShieldIsNeutral: Bool { presentationShield.backgroundColor == UIColor(white: 0.14, alpha: 1).cgColor }
     func expireCoverClock() { backgroundReturnDeadline = 0 }
 
     override init() {
@@ -555,6 +556,28 @@ do {
 }
 do {
     let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
+    v.setPresentation(epoch: e, peer: ObjectIdentifier(p), modern: true)
+    v.receiveParameters(ParameterSets(), epoch: e.id, peer: ObjectIdentifier(p))
+    v.setPresentationForeground(false); v.prepareForAppBackground(); finishFlushes()
+    check("표시 확인이 끊긴 장면도 복귀 애니메이션에서는 중립 배경", v.returnShieldIsNeutral && !v.returnStatusVisible && v.proof == nil)
+    v.resumeFromAppBackground(); v.setPresentationForeground(true); finishFlushes()
+    check("첫 화면 확인 없는 복귀에서 상태만 표시", v.returnShieldIsNeutral && v.returnStatusVisible && !v.recoveryCoverVisible && v.proof == nil)
+}
+do {
+    let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
+    v.start(e, p, frame: frame(60))
+    v.captureBackgroundReturnPicture()
+    v.setPresentationForeground(false); v.prepareForAppBackground(); finishFlushes()
+    check("전경 전에 이전 그림 대신 중립 배경 유지", v.returnShieldIsNeutral && !v.recoveryCoverVisible && v.proof == nil)
+    v.receiveParameters(ParameterSets(tag: 2), epoch: e.id, peer: ObjectIdentifier(p))
+    v.resumeFromAppBackground(); v.setPresentationForeground(true); finishFlushes()
+    check("같은 epoch 형식 변경에서도 그림은 폐기하고 중립 복귀 표시 유지",
+          v.returnShieldIsNeutral && v.returnStatusVisible && !v.recoveryCoverVisible && v.proof == nil)
+    v.receiveFrame(frame(61), keyframe: true, epoch: e.id, peer: ObjectIdentifier(p))
+    check("새 형식의 실제 IDR 확인 뒤 복귀 표시를 해제", v.proof?.epoch == e && !v.returnStatusVisible)
+}
+do {
+    let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
     v.start(e, p, frame: frame(57)); v.captureBackgroundReturnPicture()
     v.setBackgroundReturnDeviceLocked(true)
     v.setPresentationForeground(false); v.prepareForAppBackground(); finishFlushes()
@@ -703,7 +726,7 @@ markers = ['private enum NativeBinding:', 'private var canRenderNativeMedia:', '
            'private func invalidateNativeMedia(', 'private func rebuildNativeLayer()', 'private func readPresentation(',
            'func checkLayer(', 'func blank()', 'func clear()', 'func setFrozen(',
            'private func loseNativeContinuity()', 'func captureBackgroundReturnPicture()',
-           'func setBackgroundReturnDeviceLocked(', 'private func clearBackgroundReturnPicture()', 'private func showActiveBackgroundReturn()', 'private func showBackgroundReturnPicture(', 'func prepareForAppBackground()', 'func resumeFromAppBackground()',
+           'func setBackgroundReturnDeviceLocked(', 'private func clearBackgroundReturnPicture()', 'private var hasActiveBackgroundReturn: Bool', 'private func showActiveBackgroundReturn()', 'private func showBackgroundReturnPicture(', 'func prepareForAppBackground()', 'func resumeFromAppBackground()',
            'private func awaitLiveKeyframe(',
            'private func requestForegroundIDRIfReady()',
            'private func suspendNativePresentation(', 'private func restoreNativePresentation(', 'private func replayPreservedKeyframe()']
@@ -730,7 +753,7 @@ result.update(source_sha256=source_sha, exit=run.returncode,
 print(f"현재 소스: {result['checks']}개 중 {len(result['failures'])}개 실패; SHA-256 {source_sha}")
 for failure in result['failures']:
     print('  실패: '+failure)
-if run.returncode != 0 or result['failures'] or result['checks'] != 77:
+if run.returncode != 0 or result['failures'] or result['checks'] != 82:
     raise SystemExit(run.returncode or 1)
 
 if args.avfoundation:

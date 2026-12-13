@@ -3036,8 +3036,11 @@ final class StreamClient: ObservableObject {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
                 guard let self, ours(note) else { return }
                 #if os(iOS)
-                if self.isSecondaryScene, note.name == UIScene.willDeactivateNotification {
-                    self.setSecondarySceneForeground(false, visible: !self.workspaceWindowsManaged || self.workspaceSceneVisible)
+                if note.name == UIScene.willDeactivateNotification {
+                    self.displayView.captureBackgroundReturnPicture()
+                    if self.isSecondaryScene {
+                        self.setSecondarySceneForeground(false, visible: !self.workspaceWindowsManaged || self.workspaceSceneVisible)
+                    }
                 }
                 #endif
                 self.revokeMenuRequests()
