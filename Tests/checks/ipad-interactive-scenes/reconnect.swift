@@ -97,6 +97,12 @@ import Foundation
         deliver(starting, restarted)
         check(picks(starting).first?.displayID == 71,
               "first completed inventory can restore after an early startup catalog")
+        let canceledDuringStart = acknowledged()
+        deliver(canceledDuringStart, notListedYet)
+        canceledDuringStart.select(.none)
+        deliver(canceledDuringStart, restarted)
+        check(picks(canceledDuringStart).isEmpty && canceledDuringStart.secondaryRecovery.choice == nil,
+              "explicit None cancels recovery even while Host inventory is pending")
         for fault in 0..<12 {
             let c = acknowledged(); var v = restarted
             switch fault {
