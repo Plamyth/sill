@@ -111,7 +111,7 @@ let AVAudioSessionInterruptionTypeKey = "type", AVAudioSessionInterruptionOption
     observer='''
 enum StreamSource { case desktop, none }
 enum Origin { case human, automatic }
-struct DisplayInfo { var id: UInt32; var role: String? = nil }
+struct DisplayInfo { var id: UInt32; var role: String? = nil; var stableIdentity: String? = nil }
 struct VideoEpoch: Equatable { var id: UUID; var generation: String; var source = StreamSource.desktop; var isValid = true }
 struct Binding { var isConfirmed: Bool; var epoch: VideoEpoch? }
 struct WindowList {
@@ -134,6 +134,7 @@ final class Observer {
     struct Session { var macID: String? = "fixture-a" }; var session: Session? = Session(); var allowed = true
     func authenticatedDisplayMacID() -> String? { currentMac }
     func secondaryPeerIsAllowed(_ peer: NWConnection, macID: String?) -> Bool { allowed }
+    func cancelSecondaryDisplayRecovery() { preconditionFailure("identity cancellation is covered by the reconnect fixture") }
 '''+ack+'\n}\n'
     native = block(ui, 'final class LifetimeView: UIView {')
     native_stub = """

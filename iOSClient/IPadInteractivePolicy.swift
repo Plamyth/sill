@@ -91,6 +91,7 @@ struct IPadSecondaryDisplayRecovery {
         let launchID: String
         let inventory: UUID
         let display: UInt32
+        var physicalUUID: UUID? = nil
     }
     private struct Attempt: Equatable {
         let peer: ObjectIdentifier
@@ -99,6 +100,11 @@ struct IPadSecondaryDisplayRecovery {
     }
     private(set) var choice: Choice?
     private var attempt: Attempt?
+
+    static func physicalUUID(_ identity: String?) -> UUID? {
+        guard let identity, identity.hasPrefix("cgdisplay:"), identity.utf8.count == 46 else { return nil }
+        return UUID(uuidString: String(identity.dropFirst(10)))
+    }
 
     mutating func remember(_ choice: Choice) {
         guard !choice.target.macID.isEmpty, choice.target.pin.count == 32, !choice.launchID.isEmpty else { cancel(); return }
@@ -110,7 +116,17 @@ struct IPadSecondaryDisplayRecovery {
         return target == choice.target && launchID == choice.launchID && inventory == choice.inventory &&
             physical.filter { $0 == choice.display }.count == 1
     }
-    mutating func resolve(target: IPadInteractiveTarget?, launchID: String?, inventory: UUID?, physical: [UInt32]) -> UInt32? {
+    mutating func resolve(target: IPadInteractiveTarget?, launchID: String?, inventory: UUID?, physical: [UInt32],
+                          identities: [(id: UInt32, uuid: UUID)] = []) -> UInt32? {
+        if let choice, let uuid = choice.physicalUUID {
+            let candidates = identities.filter { $0.uuid == uuid }
+            guard target == choice.target, let launchID, !launchID.isEmpty, let inventory,
+                  candidates.count == 1, let id = candidates.first?.id,
+                  physical.filter({ $0 == id }).count == 1 else { cancel(); return nil }
+            self.choice = Choice(target: choice.target, launchID: launchID, inventory: inventory,
+                                 display: id, physicalUUID: uuid)
+            return id
+        }
         guard matches(target: target, launchID: launchID, inventory: inventory, physical: physical) else { cancel(); return nil }
         return choice?.display
     }

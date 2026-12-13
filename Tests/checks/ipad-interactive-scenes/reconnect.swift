@@ -51,6 +51,93 @@ import Foundation
               "matching host ACK binds only the new peer")
         check(!restored.visionInputBinding.isConfirmed, "ACK is distinct from actual presentation proof")
 
+        let physicalUUID = UUID()
+        func identified(_ value: WindowList, id: UInt32 = 7, uuid: UUID? = nil) -> WindowList {
+            var raw = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as! [String: Any]
+            var screens = raw["displays"] as! [[String: Any]]
+            for i in screens.indices where screens[i]["id"] as? UInt32 == id {
+                screens[i]["stableIdentity"] = "cgdisplay:" + (uuid ?? physicalUUID).uuidString.lowercased()
+            }
+            raw["displays"] = screens
+            return try! JSONDecoder().decode(WindowList.self, from: JSONSerialization.data(withJSONObject: raw))
+        }
+        func acknowledged() -> Client {
+            let c = fresh()
+            deliver(c, identified(list()))
+            deliver(c, identified(ack))
+            check(c.pendingDisplaySelection == nil && c.secondarySelection?.display == 7, "old peer confirmed the physical choice")
+            c.connection = NWConnection()
+            c.secondaryRecovery.transportChanged()
+            c.secondarySelection = nil
+            c.beginAutomaticConnectionOpportunity(peer: c.connection!)
+            return c
+        }
+        var restarted = identified(list())
+        restarted.launchID = "restarted-host"
+        restarted.displayInventoryID = UUID()
+        restarted.displays![1].id = 71
+        restarted.selectionRevision = "fresh-restarted-idle"
+        let afterRestart = acknowledged()
+        deliver(afterRestart, restarted); deliver(afterRestart, restarted)
+        check(picks(afterRestart).count == 1 && picks(afterRestart)[0].displayID == 71,
+              "trusted Host restart resolves the same physical UUID to its fresh display ID")
+        check(picks(afterRestart)[0].inventoryID == restarted.displayInventoryID &&
+              picks(afterRestart)[0].selectionRevision == restarted.selectionRevision && picks(afterRestart)[0].origin == .automatic,
+              "recovery submits only fresh inventory and admission")
+        check(afterRestart.secondarySelection == nil && !afterRestart.visionInputBinding.isConfirmed,
+              "old peer ACK never grants new input authority")
+        check(afterRestart.remoteAudioControl.changes == 0 && afterRestart.microphoneChanges == 0,
+              "restart recovery preserves primary-owned audio")
+        for fault in 0..<12 {
+            let c = acknowledged(); var v = restarted
+            switch fault {
+            case 0: v.displays = [main, physical]
+            case 1: v.displays!.append(v.displays![1])
+            case 2: v = identified(v, id: 71, uuid: UUID())
+            case 3: v.displays![1].role = "ipadExtendedDesktop"
+            case 4: c.secondaryTarget = .init(macID: "other-mac", pin: target.pin)
+            case 5: c.secondaryTarget = .init(macID: target.macID, pin: Data(repeating: 2, count: 32))
+            case 6: v.launchID = nil
+            case 7: v.launchID = ""
+            case 8: v.displayInventoryID = nil
+            case 9: v.displays![1].stableIdentity = "unrecognized:" + physicalUUID.uuidString
+            case 10: v.displays![1].stableIdentity = "cgdisplay:not-a-uuid"
+            default: v.displays![0].id = 71
+            }
+            deliver(c, v)
+            check(picks(c).isEmpty && c.secondaryRecovery.choice == nil,
+                  "ambiguous, absent, virtual or differently trusted physical identity cannot restore \(fault)")
+        }
+        let renumbered = acknowledged()
+        var sameLaunch = restarted; sameLaunch.launchID = "same-boot"
+        deliver(renumbered, sameLaunch)
+        check(picks(renumbered).first?.displayID == 71, "same launch inventory refresh resolves the physical UUID too")
+        let recycled = acknowledged()
+        deliver(recycled, identified(list(), uuid: UUID()))
+        check(picks(recycled).isEmpty && recycled.secondaryRecovery.choice == nil,
+              "recycled numeric ID never replaces a confirmed physical UUID")
+        var freshAck = restarted
+        freshAck.active = .desktop; freshAck.activeDisplayID = 71
+        freshAck.selectionRevision = "restarted-accepted"
+        freshAck.videoEpoch = VideoEpoch(generation: "new-peer-generation", source: .desktop,
+            geometry: .init(x: 1512, y: 0, width: 1920, height: 1080), width: 1920, height: 1080)
+        let wrongAck = acknowledged()
+        deliver(wrongAck, restarted)
+        deliver(wrongAck, identified(freshAck, id: 71, uuid: UUID()))
+        check(wrongAck.secondarySelection == nil && wrongAck.secondaryRecovery.choice == nil,
+              "automatic ACK must confirm the same physical UUID that authorized recovery")
+        deliver(afterRestart, freshAck)
+        check(afterRestart.secondarySelection?.display == 71 &&
+              afterRestart.secondarySelection?.peer == ObjectIdentifier(afterRestart.connection!) &&
+              !afterRestart.visionInputBinding.isConfirmed,
+              "fresh ACK rebinds selection while presentation remains separately unconfirmed")
+        struct LegacyDisplay: Decodable { let id: UInt32; let role: String? }
+        let encoded = try! JSONEncoder().encode(restarted.displays![1])
+        check((try! JSONDecoder().decode(LegacyDisplay.self, from: encoded)).id == 71,
+              "legacy clients ignore optional physical identity")
+        check(!(try! JSONSerialization.jsonObject(with: JSONEncoder().encode(physical)) as! [String: Any]).keys.contains("stableIdentity"),
+              "unknown physical identity is omitted on the wire")
+
         for fault in 0..<11 {
             let c = fresh(); var v = list()
             switch fault {
