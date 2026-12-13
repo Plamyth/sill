@@ -302,7 +302,7 @@ struct DisplayScopedApplicationActivation<Element> {
                 let restored = await restore(window)
                 guard current() else { return .refused }
                 guard runningPIDs() == [pid] else { return failed("pid") }
-                guard restored else { return .refused }
+                guard restored else { reportFailure("restore-unconfirmed"); return .refused }
             }
             if attempt < 15 { await pause() }
         }

@@ -188,23 +188,42 @@ final class WindowSizer {
     /// A minimized window has no CG IncludingWindow entry. Use its SC frame only on this path,
     /// requiring a unique title/frame match and an affirmative minimized attribute.
     func minimizedElement(for window: SCWindow) -> AXUIElement? {
-        guard AXIsProcessTrusted(), !window.isOnScreen, let pid = window.owningApplication?.processID else { return nil }
+        guard let element = minimizedCandidate(for: window).element,
+              Self.isMinimized(element) == true else { return nil }
+        return element
+    }
+
+    func minimizedState(for window: SCWindow) -> Bool? {
+        let candidate = minimizedCandidate(for: window)
+        guard candidate.complete else { return nil }
+        guard let element = candidate.element else { return false }
+        return Self.isMinimized(element)
+    }
+
+    private func minimizedCandidate(for window: SCWindow) -> (element: AXUIElement?, complete: Bool) {
+        guard AXIsProcessTrusted(), !window.isOnScreen, let pid = window.owningApplication?.processID else { return (nil, false) }
         let app = AXUIElementCreateApplication(pid)
         AXUIElementSetMessagingTimeout(app, 0.05)
         var value: CFTypeRef?
         guard AXUIElementCopyAttributeValue(app, kAXWindowsAttribute as CFString, &value) == .success,
-              let candidates = value as? [AXUIElement] else { return nil }
+              let candidates = value as? [AXUIElement] else { return (nil, false) }
         for c in candidates { AXUIElementSetMessagingTimeout(c, 0.05) }
+        if candidates.allSatisfy({ Self.isMinimized($0) == false }) { return (nil, true) }
         let title = window.title ?? ""
         let bounds = window.frame
-        let matches = candidates.filter { candidate in
-            guard title.isEmpty || Self.string(of: candidate, kAXTitleAttribute) == title,
-                  let f = Self.frame(of: candidate) else { return false }
-            return abs(f.minX - bounds.minX) <= Self.frameTolerance && abs(f.minY - bounds.minY) <= Self.frameTolerance
+        var matches: [AXUIElement] = [], complete = true
+        for candidate in candidates {
+            let titleMatches = title.isEmpty || Self.string(of: candidate, kAXTitleAttribute) == title
+            guard let f = Self.frame(of: candidate), f.minX.isFinite, f.minY.isFinite,
+                  f.width.isFinite, f.height.isFinite, f.width > 0, f.height > 0 else { complete = false; continue }
+            let frameMatches = abs(f.minX - bounds.minX) <= Self.frameTolerance && abs(f.minY - bounds.minY) <= Self.frameTolerance
                 && abs(f.width - bounds.width) <= Self.frameTolerance && abs(f.height - bounds.height) <= Self.frameTolerance
+            if frameMatches {
+                if titleMatches { matches.append(candidate) } else { complete = false }
+            }
         }
-        guard matches.count == 1, Self.isMinimized(matches[0]) == true else { return nil }
-        return matches[0]
+        guard matches.count <= 1 else { return (nil, false) }
+        return (matches.first, complete)
     }
 
     static func isMinimized(_ element: AXUIElement) -> Bool? {

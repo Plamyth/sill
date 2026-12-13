@@ -44,7 +44,7 @@ __PRODUCTION_MINIMIZED_MATCHER__
     @MainActor static func main() {
         var checks = 0
         func check(_ b: Bool, _ label: String) { checks += 1; precondition(b, label) }
-        for state in ["unique", "empty title", "duplicate", "duplicate mixed minimized", "unknown minimized", "not minimized", "wrong frame", "wrong title", "AX unavailable", "visible", "setter failed"] {
+        for state in ["unique", "empty title", "duplicate", "duplicate mixed minimized", "unknown minimized", "not minimized", "wrong frame", "wrong title", "AX unavailable", "visible", "setter failed", "missing frame", "unrelated unreadable frame", "absent AX entry", "stale title not minimized", "unreadable title not minimized", "duplicate not minimized"] {
             var window = SCWindow()
             AXState.windows = [11]; AXState.frames = [11: window.frame]; AXState.titles = [11: "fixture"]
             AXState.minimized = [11: true]; AXState.setters = []; AXState.setterOK = true; AXState.cgReads = 0
@@ -58,10 +58,19 @@ __PRODUCTION_MINIMIZED_MATCHER__
             case "AX unavailable": AXState.windows = nil
             case "visible": window.isOnScreen = true
             case "setter failed": AXState.setterOK = false
+            case "missing frame": AXState.frames = [:]
+            case "unrelated unreadable frame": AXState.windows = [11,12]
+            case "absent AX entry": AXState.windows = []
+            case "stale title not minimized": AXState.minimized[11] = false; AXState.titles[11] = "other"
+            case "unreadable title not minimized": AXState.minimized[11] = false; AXState.titles[11] = nil
+            case "duplicate not minimized": AXState.windows = [11,12]; AXState.frames[12] = window.frame; AXState.titles[12] = "other"; AXState.minimized = [11:false,12:false]
             default: break
             }
+            let observedState = WindowSizer().minimizedState(for: window)
+            let expectedStates: [String: Bool] = ["unique":true, "empty title":true, "setter failed":true, "not minimized":false, "wrong frame":false, "absent AX entry":false, "stale title not minimized":false, "unreadable title not minimized":false, "duplicate not minimized":false]
+            check(observedState == expectedStates[state], "minimized state distinguishes absent/false from unconfirmed " + state)
             let element = WindowSizer().minimizedElement(for: window)
-            let admitted = ["unique", "empty title", "setter failed"].contains(state)
+            let admitted = ["unique", "empty title", "setter failed", "unrelated unreadable frame"].contains(state)
             check((element == 11) == admitted, "unique affirmative minimized matcher " + state)
             check(AXState.cgReads == 0 && AXState.setters.isEmpty, "matching reads only SC/AX; no CG fallback or setter " + state)
             if let element {
