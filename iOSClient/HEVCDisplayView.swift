@@ -21,7 +21,7 @@ final class HEVCDisplayView: UIView {
     // A window can keep showing its picture during an iPadOS transition without accepting input.
     private var presentationForeground = true
     private var presentationVisible = true
-    private var retainingTransitionPicture = false
+    private var transitionPicture: UUID?
     /// PiP가 시작할 때 승인된 epoch·peer만 백그라운드 영상에 사용한다. 입력 승인이 아니다.
     private var pictureInPictureBinding: NativeBinding?
     private var inputPresentation: VisionPresentation.Ticket?
@@ -717,13 +717,21 @@ final class HEVCDisplayView: UIView {
         let visible = visible ?? foreground
         guard presentationForeground != foreground || presentationVisible != visible else { return }
         let becameVisible = visible && !presentationVisible
-        if !visible { retainingTransitionPicture = false }
-        else if !foreground { retainingTransitionPicture = true }
+        if !foreground { transitionPicture = visible ? UUID() : nil }
         presentationForeground = foreground
         presentationVisible = visible
         if !foreground { suspendNativePresentation(keepingVisiblePicture: visible && canRenderNativeMedia) }
         if canRenderNativeMedia && (foreground || becameVisible || rendersInPictureInPicture) {
             restoreNativePresentation(newActivation: foreground || becameVisible)
+        }
+        if foreground, let transition = transitionPicture {
+            // A still Mac may send nothing while AVFoundation is stuck in not-ready.
+            DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(500)) { [weak self] in
+                guard let self, self.transitionPicture == transition, self.presentationForeground,
+                      let ticket = self.presentation.ticket else { return }
+                self.transitionPicture = nil
+                self.readPresentation(ticket)
+            }
         }
     }
 
@@ -811,7 +819,7 @@ final class HEVCDisplayView: UIView {
         presentationObservers.forEach { NotificationCenter.default.removeObserver($0) }
         presentationObservers = []
         presentation.revoke()
-        retainingTransitionPicture = false
+        transitionPicture = nil
         inputPresentation = nil
         presentationShield.isHidden = false
         cursorLayer.isHidden = true
@@ -894,9 +902,9 @@ final class HEVCDisplayView: UIView {
         let healthy = child.status != .failed && !child.requiresFlushToResumeDecoding
         // Activation can arrive before the layer becomes ready again. Wait for its next ready signal
         // without opening input or replacing the already-admitted picture.
-        if retainingTransitionPicture, healthy, presentation.admitted == ticket {
+        if transitionPicture != nil, healthy, presentation.admitted == ticket {
             if !ready { return }
-            if presentationForeground { retainingTransitionPicture = false }
+            if presentationForeground { transitionPicture = nil }
         }
         presentation.observe(ticket, ready: ready, healthy: healthy,
                              attached: window != nil || rendersInPictureInPicture, foreground: canRenderNativeMedia)

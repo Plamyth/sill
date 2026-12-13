@@ -106,7 +106,7 @@ final class HEVCRegression: ViewBase {
     private var presentationObservers: [NSObjectProtocol] = []
     private var presentationForeground = true
     private var presentationVisible = true
-    private var retainingTransitionPicture = false
+    private var transitionPicture: UUID?
     private var pictureInPictureBinding: NativeBinding?
     private var inputPresentation: VisionPresentation.Ticket?
     private let presentationShield = AVSampleBufferDisplayLayer()
@@ -287,6 +287,17 @@ do {
     v.setPresentationForeground(false, visible: true)
     v.blank()
     check("비활성 창이어도 Mac 잠금은 이전 영상 제거", !v.pictureVisible && v.proof == nil)
+}
+do {
+    let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer(), idr = frame(67)
+    v.start(e, p, frame: idr)
+    let oldLayer = v.layerID
+    v.setPresentationForeground(false, visible: true)
+    v.loseReadiness(); v.readReadiness()
+    v.setPresentationForeground(true)
+    RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.6))
+    finishFlushes()
+    check("활성 복귀 뒤 준비 신호가 없으면 정지 화면 복구", v.pictureVisible && v.proof != nil && v.layerID != oldLayer && v.lastPicture == idr)
 }
 do {
     let v = HEVCRegression(), p = Peer(), peer = ObjectIdentifier(p)
@@ -568,7 +579,7 @@ result.update(source_sha256=source_sha, exit=run.returncode,
 print(f"현재 소스: {result['checks']}개 중 {len(result['failures'])}개 실패; SHA-256 {source_sha}")
 for failure in result['failures']:
     print('  실패: '+failure)
-if run.returncode != 0 or result['failures'] or result['checks'] != 60:
+if run.returncode != 0 or result['failures'] or result['checks'] != 61:
     raise SystemExit(run.returncode or 1)
 
 if args.avfoundation:
