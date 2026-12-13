@@ -81,6 +81,8 @@ final class VisionInputDebt {
     private var left: CapturedVisionInput?
     private var right: CapturedVisionInput?
     private var scroll: CapturedVisionInput?
+    private var magnify: CapturedVisionInput?
+    private var rotate: CapturedVisionInput?
 
     func permits(_ input: CapturedVisionInput, on connection: NWConnection) -> Bool {
         func matches(_ held: CapturedVisionInput?) -> Bool {
@@ -91,6 +93,8 @@ final class VisionInputDebt {
         case .pointer(.leftUp, _, _): return matches(left)
         case .pointer(.rightUp, _, _): return matches(right)
         case .scrollGesture(.ended, _, _), .scrollGesture(.momentumEnded, _, _): return matches(scroll)
+        case .magnify(.changed, _, _, _), .magnify(.ended, _, _, _): return matches(magnify)
+        case .rotate(.changed, _, _, _), .rotate(.ended, _, _, _): return matches(rotate)
         default: return true
         }
     }
@@ -98,7 +102,7 @@ final class VisionInputDebt {
     func record(_ input: CapturedVisionInput, on connection: NWConnection) {
         if peer !== connection {
             peer = connection
-            keys = []; left = nil; right = nil; scroll = nil
+            keys = []; left = nil; right = nil; scroll = nil; magnify = nil; rotate = nil
         }
         switch input.event {
         case .key(let key, let down, let flags):
@@ -125,6 +129,10 @@ final class VisionInputDebt {
             }
         case .text:
             keys.removeAll { KeyModifiers.flag(forKey: $0.usage) != nil }
+        case .magnify(let phase, _, _, _):
+            magnify = phase == .ended ? nil : input
+        case .rotate(let phase, _, _, _):
+            rotate = phase == .ended ? nil : input
         case .scroll: break
         }
     }
@@ -141,11 +149,17 @@ final class VisionInputDebt {
         if let scroll, case .scrollGesture(_, let x, let y) = scroll.event {
             out.append(scroll.replacing(.scrollGesture(.ended, x: x, y: y)))
         }
+        if let magnify, case .magnify(_, let x, let y, _) = magnify.event {
+            out.append(magnify.replacing(.magnify(.ended, x: x, y: y, amount: 0)))
+        }
+        if let rotate, case .rotate(_, let x, let y, _) = rotate.event {
+            out.append(rotate.replacing(.rotate(.ended, x: x, y: y, degrees: 0)))
+        }
         while let key = keys.popLast() {
             let flags = keys.reduce(UInt64(0)) { $0 | (KeyModifiers.flag(forKey: $1.usage)?.rawValue ?? 0) }
             out.append(key.input.replacing(.key(hidUsage: key.usage, down: false, modifiers: flags)))
         }
-        peer = nil; left = nil; right = nil; scroll = nil
+        peer = nil; left = nil; right = nil; scroll = nil; magnify = nil; rotate = nil
         return out
     }
 }

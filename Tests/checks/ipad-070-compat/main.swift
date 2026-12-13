@@ -1,0 +1,48 @@
+import Foundation
+import StreamProtocol
+
+var count = 0
+func check(_ ok: Bool, _ what: String) {
+    precondition(ok, what)
+    count += 1
+}
+let epoch = UUID()
+let pen = PenInput(phase: "move", samples: [.init(x: 0.1, y: 0.7, p: 0.83, alt: 1, az: 0.7, t: 20)])
+let flat = SourcePenInput.payload(pen, generation: "retina", videoEpoch: epoch)
+let root = try JSONSerialization.jsonObject(with: flat) as! [String: Any]
+check(Set(root.keys) == ["phase","samples","generation","videoEpoch"], "flat kind 45")
+check(Wire.decode(PenInput.self, from: flat) == pen, "official stylus reader")
+check(Wire.decode(SourcePenInput.self, from: flat) == SourcePenInput(pen: pen, generation:"retina", videoEpoch:epoch), "scoped reader")
+let stock = SourcePenInput.payload(pen, generation: nil, videoEpoch: epoch)
+check(Wire.decode(PenInput.self, from: stock) == pen && Wire.decode(SourcePenInput.self, from: stock) == nil, "stock fallback")
+for event in [InputEvent.magnify(.began, x:0.2, y:0.7, amount:0.2), .rotate(.ended, x:0.1, y:0.8, degrees:10)] {
+    let scoped = Wire.decode(SourceInput.self, from: SourceInput.payload(event, generation:"gx",videoEpoch:epoch))
+    check(scoped?.videoEpoch == epoch && scoped?.generation == "gx" && scoped?.event == event,"scoped gesture")
+    check(Wire.decode(InputEvent.self, from: SourceInput.payload(event,generation:nil)) == event,"original gesture")
+}
+let hello = Hello(sourceInput:1,presentationInput:1,audio:["aac"],offConsoleView:1,files:1,audioTransport:"ccr")
+check(Wire.decode(Hello.self,from:Wire.encode(hello)) == hello, "hello")
+check(Wire.decode(Hello.self,from:Data("{}".utf8))?.files == nil, "old hello")
+var catalog = WindowList(macName:"Stub",windows:[],active:.desktop, gestures:1,remoteAudio:1, inputGeneration:"retina", presentationInput:1,clipboard:2, appActivation:1,displayScopedAppActivation:1,pencil:1)
+catalog.pinch = 1
+catalog.files = 1
+catalog.moveWindowToSelectedDisplay = 1
+let back = Wire.decode(WindowList.self,from:Wire.encode(catalog))!
+check(back.files == 1 && back.pencil == 1 && back.pinch == 1 && back.remoteAudio == 1 && back.moveWindowToSelectedDisplay == 1,"catalog")
+let viewport = Viewport(width:1024,height:700,scale:1,room:.init(width:1024,height:768),screen:.init(pixelWidth:2048,pixelHeight:1536,scale:2,phone:false),extendedDesktop:.init(width:1024,height:768),extendedDesktopIntent:.request)
+let v = Wire.decode(Viewport.self,from:Wire.encode(viewport))!
+check(v.screen == viewport.screen && v.room == viewport.room && v.extendedDesktopIntent == .request && v.extendedDesktop == viewport.extendedDesktop, "viewport")
+let c = FileChunk.pack(id:3,name:"",total:3,offset:0,bytes:Data([1,2,3]))
+check(FileChunk.unpack(c)?.bytes == Data([1,2,3]) && FileChunk.unpack(c.prefix(21)) == nil, "chunk")
+let offer = FileTransfer(op:"offer",transfer:3,files:[.init(id:3,name:"test.png",size:3)])
+check(Wire.decode(FileTransfer.self,from:Wire.encode(offer)) == offer, "file offer")
+let picture = Clipboard(image: Data(repeating: 0x40,count:Clipboard.maxImageBytes))
+check(Wire.encode(picture).count < StreamMessage.hostPayloadLimit(for:.clipboard), "large image limit")
+check(StreamMessage.maxClientPayload(for:.clipboard,clipboardImages:false) == 1<<20, "non subscriber")
+check(StreamMessage.hostPayloadLimit(for:.epochFrame) == 32<<20,"epoch frame")
+check(StreamMessage.hostPayloadLimit(for:.activateApplication) == -1, "no reverse app launch")
+check(StreamMessage.clientPayloadLimit(for:.activateApplication) == 4096,"CCR limit")
+for (kind,raw) in [(StreamMessageKind.audio,33),(.fileChunk,34),(.upstreamAudio,43),(.keyframeRequest,44),(.pen,45),(.nextDisplay,47),(.fileTransfer,49),(.cursorKind,50),(.activateApplication,227)] {
+    check(Int(kind.rawValue) == raw, "kind")
+}
+print("PASS",count)

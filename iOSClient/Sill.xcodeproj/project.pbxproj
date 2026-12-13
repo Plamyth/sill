@@ -7,6 +7,38 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		A1000001000000000000A1C1 /* AppIconCommunity.icon in Resources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F1C1 /* AppIconCommunity.icon */; };
+		A1000001000000000000A1C4 /* AppIconWindowsill.icon in Resources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F1C4 /* AppIconWindowsill.icon */; };
+		A1000001000000000000A1C5 /* AppIconCommunity2.icon in Resources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F1C5 /* AppIconCommunity2.icon */; };
+		A1000001000000000000A1C6 /* AppIconIPadDesktop.icon in Resources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F1C6 /* AppIconIPadDesktop.icon */; };
+		A1000001000000000000A1C7 /* AppIconLaptopFold.icon in Resources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F1C7 /* AppIconLaptopFold.icon */; };
+		A1000001000000000000A1C8 /* AppIconGlassPhone.icon in Resources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F1C8 /* AppIconGlassPhone.icon */; };
+		A1000001000000000000A1C9 /* AppIconRetroBlue.icon in Resources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F1C9 /* AppIconRetroBlue.icon */; };
+		A1000001000000000000A1CA /* AppIconRetroSunshine.icon in Resources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F1CA /* AppIconRetroSunshine.icon */; };
+		A1000001000000000000A1CB /* AppIconHouseplant.icon in Resources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F1CB /* AppIconHouseplant.icon */; };
+		A1000001000000000000A1CC /* AppIconPointAndTouch.icon in Resources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F1CC /* AppIconPointAndTouch.icon */; };
+		A1000001000000000000A1C2 /* AppIconChoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F1C2 /* AppIconChoice.swift */; };
+		A1000001000000000000A1C3 /* AppIconPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F1C3 /* AppIconPicker.swift */; };
+		A1000001000000000000A315 /* PhoneKeyRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F315 /* PhoneKeyRow.swift */; };
+		A1000001000000000000A0B0 /* PhoneKeyboardLift.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F0B0 /* PhoneKeyboardLift.swift */; };
+		A1000001000000000000AC12 /* PinchRouting.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000FC12 /* PinchRouting.swift */; };
+		A1000001000000000000AA05 /* SillAudio in Frameworks */ = {isa = PBXBuildFile; productRef = A1000001000000000000DA01 /* SillAudio */; };
+		A1000001000000000000AE90 /* StreamRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000FE90 /* StreamRecorder.swift */; };
+		A1000001000000000000A284 /* RecordingPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F284 /* RecordingPolicy.swift */; };
+		A1000001000000000000A285 /* RecordingClock.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F285 /* RecordingClock.swift */; };
+		A1000001000000000000A286 /* RecordedSound.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F286 /* RecordedSound.swift */; };
+		A1000001000000000000A289 /* SillDocuments.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F289 /* SillDocuments.swift */; };
+		A1000001000000000000A287 /* StreamClient+Recording.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F287 /* StreamClient+Recording.swift */; };
+		A1000001000000000000A288 /* RecordingLight.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F288 /* RecordingLight.swift */; };
+		A1000001000000000000A188 /* DeviceFiles.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F188 /* DeviceFiles.swift */; };
+		A1000001000000000000A189 /* FilesCopy+Device.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F189 /* FilesCopy+Device.swift */; };
+		A1000001000000000000A18A /* StreamClient+Files.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F18A /* StreamClient+Files.swift */; };
+		A1000001000000000000A18B /* FilePickers.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F18B /* FilePickers.swift */; };
+		A1000001000000000000A18C /* FileChip.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F18C /* FileChip.swift */; };
+		A1000001000000000000A18E /* PhotoSaver.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F18E /* PhotoSaver.swift */; };
+		A1000001000000000000A178 /* TouchHold.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F178 /* TouchHold.swift */; };
+		A1000001000000000000A5E1 /* SettingsPane.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F5E1 /* SettingsPane.swift */; };
+		A1000001000000000000A7F1 /* PictureFit.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F7F1 /* PictureFit.swift */; };
         FCCB0001000000000000A001 /* IPadCraftConnectedControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCCB0001000000000000F001 /* IPadCraftConnectedControl.swift */; };
         FCCB0001000000000000B001 /* IPadCraftConnectedControl.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCCB0001000000000000F001 /* IPadCraftConnectedControl.swift */; };
         FCCB0001000000000000A002 /* StreamClient+ConfiguredCraftAction.swift in Sources */ = {isa = PBXBuildFile; fileRef = FCCB0001000000000000F002 /* StreamClient+ConfiguredCraftAction.swift */; };
@@ -95,7 +127,6 @@
 		A1000001000000000000AA01 /* AudioDecoder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000FA01 /* AudioDecoder.swift */; };
 		A1000001000000000000AA02 /* AudioPlayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000FA02 /* AudioPlayout.swift */; };
 		A1000001000000000000AA03 /* AudioOutput.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000FA03 /* AudioOutput.swift */; };
-		A1000001000000000000AA04 /* StreamClient+Audio.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000FA04 /* StreamClient+Audio.swift */; };
 		A1000001000000000000A00B /* MockCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F00C /* MockCatalog.swift */; };
 		A1000001000000000000A006 /* StreamProtocol in Frameworks */ = {isa = PBXBuildFile; productRef = A1000001000000000000D001 /* StreamProtocol */; };
 		A1000001000000000000A010 /* DiagnosticsHUD.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F010 /* DiagnosticsHUD.swift */; };
@@ -283,6 +314,37 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		A1000001000000000000F1C1 /* AppIconCommunity.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; name = AppIconCommunity.icon; path = ../Packaging/AppIconCommunity.icon; sourceTree = SOURCE_ROOT; };
+		A1000001000000000000F1C4 /* AppIconWindowsill.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; name = AppIconWindowsill.icon; path = ../Packaging/AppIconWindowsill.icon; sourceTree = SOURCE_ROOT; };
+		A1000001000000000000F1C5 /* AppIconCommunity2.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; name = AppIconCommunity2.icon; path = ../Packaging/AppIconCommunity2.icon; sourceTree = SOURCE_ROOT; };
+		A1000001000000000000F1C6 /* AppIconIPadDesktop.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; name = AppIconIPadDesktop.icon; path = ../Packaging/AppIconIPadDesktop.icon; sourceTree = SOURCE_ROOT; };
+		A1000001000000000000F1C7 /* AppIconLaptopFold.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; name = AppIconLaptopFold.icon; path = ../Packaging/AppIconLaptopFold.icon; sourceTree = SOURCE_ROOT; };
+		A1000001000000000000F1C8 /* AppIconGlassPhone.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; name = AppIconGlassPhone.icon; path = ../Packaging/AppIconGlassPhone.icon; sourceTree = SOURCE_ROOT; };
+		A1000001000000000000F1C9 /* AppIconRetroBlue.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; name = AppIconRetroBlue.icon; path = ../Packaging/AppIconRetroBlue.icon; sourceTree = SOURCE_ROOT; };
+		A1000001000000000000F1CA /* AppIconRetroSunshine.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; name = AppIconRetroSunshine.icon; path = ../Packaging/AppIconRetroSunshine.icon; sourceTree = SOURCE_ROOT; };
+		A1000001000000000000F1CB /* AppIconHouseplant.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; name = AppIconHouseplant.icon; path = ../Packaging/AppIconHouseplant.icon; sourceTree = SOURCE_ROOT; };
+		A1000001000000000000F1CC /* AppIconPointAndTouch.icon */ = {isa = PBXFileReference; lastKnownFileType = folder.iconcomposer.icon; name = AppIconPointAndTouch.icon; path = ../Packaging/AppIconPointAndTouch.icon; sourceTree = SOURCE_ROOT; };
+		A1000001000000000000F1C2 /* AppIconChoice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppIconChoice.swift; sourceTree = "<group>"; };
+		A1000001000000000000F1C3 /* AppIconPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AppIconPicker.swift; sourceTree = "<group>"; };
+		A1000001000000000000F315 /* PhoneKeyRow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneKeyRow.swift; sourceTree = "<group>"; };
+		A1000001000000000000F0B0 /* PhoneKeyboardLift.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneKeyboardLift.swift; sourceTree = "<group>"; };
+		A1000001000000000000FC12 /* PinchRouting.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PinchRouting.swift; sourceTree = "<group>"; };
+		A1000001000000000000FE90 /* StreamRecorder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = StreamRecorder.swift; sourceTree = "<group>"; };
+		A1000001000000000000F284 /* RecordingPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingPolicy.swift; sourceTree = "<group>"; };
+		A1000001000000000000F285 /* RecordingClock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingClock.swift; sourceTree = "<group>"; };
+		A1000001000000000000F286 /* RecordedSound.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordedSound.swift; sourceTree = "<group>"; };
+		A1000001000000000000F289 /* SillDocuments.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SillDocuments.swift; sourceTree = "<group>"; };
+		A1000001000000000000F287 /* StreamClient+Recording.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "StreamClient+Recording.swift"; sourceTree = "<group>"; };
+		A1000001000000000000F288 /* RecordingLight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordingLight.swift; sourceTree = "<group>"; };
+		A1000001000000000000F188 /* DeviceFiles.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DeviceFiles.swift; sourceTree = "<group>"; };
+		A1000001000000000000F189 /* FilesCopy+Device.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "FilesCopy+Device.swift"; sourceTree = "<group>"; };
+		A1000001000000000000F18A /* StreamClient+Files.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "StreamClient+Files.swift"; sourceTree = "<group>"; };
+		A1000001000000000000F18B /* FilePickers.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilePickers.swift; sourceTree = "<group>"; };
+		A1000001000000000000F18C /* FileChip.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FileChip.swift; sourceTree = "<group>"; };
+		A1000001000000000000F18E /* PhotoSaver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhotoSaver.swift; sourceTree = "<group>"; };
+		A1000001000000000000F178 /* TouchHold.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TouchHold.swift; sourceTree = "<group>"; };
+		A1000001000000000000F5E1 /* SettingsPane.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingsPane.swift; sourceTree = "<group>"; };
+		A1000001000000000000F7F1 /* PictureFit.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PictureFit.swift; sourceTree = "<group>"; };
         FCCB0001000000000000F001 /* IPadCraftConnectedControl.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "IPadCraftConnectedControl.swift"; sourceTree = "<group>"; };
         FCCB0001000000000000F002 /* StreamClient+ConfiguredCraftAction.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "StreamClient+ConfiguredCraftAction.swift"; sourceTree = "<group>"; };
 		E9AB20261029000000000020 /* VaultEPUBReader.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = VaultEPUBReader.swift; sourceTree = "<group>"; };
@@ -352,7 +414,6 @@
 		A1000001000000000000FA01 /* AudioDecoder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioDecoder.swift; sourceTree = "<group>"; };
 		A1000001000000000000FA02 /* AudioPlayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioPlayout.swift; sourceTree = "<group>"; };
 		A1000001000000000000FA03 /* AudioOutput.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AudioOutput.swift; sourceTree = "<group>"; };
-		A1000001000000000000FA04 /* StreamClient+Audio.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "StreamClient+Audio.swift"; sourceTree = "<group>"; };
 		A1000001000000000000F00C /* MockCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MockCatalog.swift; sourceTree = "<group>"; };
 		A1000001000000000000F010 /* DiagnosticsHUD.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "DiagnosticsHUD.swift"; sourceTree = "<group>"; };
 		A1000001000000000000F011 /* StreamClient+Viewport.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "StreamClient+Viewport.swift"; sourceTree = "<group>"; };
@@ -440,6 +501,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				A1000001000000000000A006 /* StreamProtocol in Frameworks */,
+				A1000001000000000000AA05 /* SillAudio in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -483,6 +545,37 @@
 				A1000001000000000000F013 /* HostSettingsPanel.swift */,
 				A1000001000000000000FC64 /* StreamClient+Clipboard.swift */,
 				A1000001000000000000FD64 /* ClipboardChip.swift */,
+				A1000001000000000000F315 /* PhoneKeyRow.swift */,
+				A1000001000000000000F0B0 /* PhoneKeyboardLift.swift */,
+				A1000001000000000000FC12 /* PinchRouting.swift */,
+				A1000001000000000000FE90 /* StreamRecorder.swift */,
+				A1000001000000000000F284 /* RecordingPolicy.swift */,
+				A1000001000000000000F285 /* RecordingClock.swift */,
+				A1000001000000000000F286 /* RecordedSound.swift */,
+				A1000001000000000000F289 /* SillDocuments.swift */,
+				A1000001000000000000F287 /* StreamClient+Recording.swift */,
+				A1000001000000000000F288 /* RecordingLight.swift */,
+				A1000001000000000000F188 /* DeviceFiles.swift */,
+				A1000001000000000000F189 /* FilesCopy+Device.swift */,
+				A1000001000000000000F18A /* StreamClient+Files.swift */,
+				A1000001000000000000F18B /* FilePickers.swift */,
+				A1000001000000000000F18C /* FileChip.swift */,
+				A1000001000000000000F18E /* PhotoSaver.swift */,
+				A1000001000000000000F178 /* TouchHold.swift */,
+				A1000001000000000000F5E1 /* SettingsPane.swift */,
+				A1000001000000000000F1C2 /* AppIconChoice.swift */,
+				A1000001000000000000F1C3 /* AppIconPicker.swift */,
+				A1000001000000000000F7F1 /* PictureFit.swift */,
+				A1000001000000000000F1C1 /* AppIconCommunity.icon */,
+				A1000001000000000000F1C4 /* AppIconWindowsill.icon */,
+				A1000001000000000000F1C5 /* AppIconCommunity2.icon */,
+				A1000001000000000000F1C6 /* AppIconIPadDesktop.icon */,
+				A1000001000000000000F1C7 /* AppIconLaptopFold.icon */,
+				A1000001000000000000F1C8 /* AppIconGlassPhone.icon */,
+				A1000001000000000000F1C9 /* AppIconRetroBlue.icon */,
+				A1000001000000000000F1CA /* AppIconRetroSunshine.icon */,
+				A1000001000000000000F1CB /* AppIconHouseplant.icon */,
+				A1000001000000000000F1CC /* AppIconPointAndTouch.icon */,
 				A1000001000000000000FE65 /* StreamZoom.swift */,
 				A1000001000000000000F113 /* ThumbnailHold.swift */,
 				A1000001000000000000FE01 /* VersionLabel.swift */,
@@ -554,7 +647,6 @@
 				A1000001000000000000FA01 /* AudioDecoder.swift */,
 				A1000001000000000000FA02 /* AudioPlayout.swift */,
 				A1000001000000000000FA03 /* AudioOutput.swift */,
-				A1000001000000000000FA04 /* StreamClient+Audio.swift */,
 				A1000001000000000000F00C /* MockCatalog.swift */,
 				A1000001000000000000F01C /* PairingOverlay.swift */,
 				A1000001000000000000F01B /* AddMacCard.swift */,
@@ -653,6 +745,7 @@
 			name = Sill;
 			packageProductDependencies = (
 				A1000001000000000000D001 /* StreamProtocol */,
+				A1000001000000000000DA01 /* SillAudio */,
 			);
 			productName = Sill;
 			productReference = A1000001000000000000F007 /* Sill.app */;
@@ -725,6 +818,16 @@
 			buildActionMask = 2147483647;
 			files = (
 				A1000001000000000000A005 /* Assets.xcassets in Resources */,
+				A1000001000000000000A1C1 /* AppIconCommunity.icon in Resources */,
+				A1000001000000000000A1C4 /* AppIconWindowsill.icon in Resources */,
+				A1000001000000000000A1C5 /* AppIconCommunity2.icon in Resources */,
+				A1000001000000000000A1C6 /* AppIconIPadDesktop.icon in Resources */,
+				A1000001000000000000A1C7 /* AppIconLaptopFold.icon in Resources */,
+				A1000001000000000000A1C8 /* AppIconGlassPhone.icon in Resources */,
+				A1000001000000000000A1C9 /* AppIconRetroBlue.icon in Resources */,
+				A1000001000000000000A1CA /* AppIconRetroSunshine.icon in Resources */,
+				A1000001000000000000A1CB /* AppIconHouseplant.icon in Resources */,
+				A1000001000000000000A1CC /* AppIconPointAndTouch.icon in Resources */,
 				B2000001000000000000A014 /* Pele in Resources */,
 				A1000001000000000000A101 /* PrivacyInfo.xcprivacy in Resources */,
 				D4240001000000000000A004 /* IPadReleaseNotes.json in Resources */,
@@ -839,6 +942,27 @@
 				A1000001000000000000A013 /* HostSettingsPanel.swift in Sources */,
 				A1000001000000000000AC64 /* StreamClient+Clipboard.swift in Sources */,
 				A1000001000000000000AD64 /* ClipboardChip.swift in Sources */,
+				A1000001000000000000A315 /* PhoneKeyRow.swift in Sources */,
+				A1000001000000000000A0B0 /* PhoneKeyboardLift.swift in Sources */,
+				A1000001000000000000AC12 /* PinchRouting.swift in Sources */,
+				A1000001000000000000AE90 /* StreamRecorder.swift in Sources */,
+				A1000001000000000000A284 /* RecordingPolicy.swift in Sources */,
+				A1000001000000000000A285 /* RecordingClock.swift in Sources */,
+				A1000001000000000000A286 /* RecordedSound.swift in Sources */,
+				A1000001000000000000A289 /* SillDocuments.swift in Sources */,
+				A1000001000000000000A287 /* StreamClient+Recording.swift in Sources */,
+				A1000001000000000000A288 /* RecordingLight.swift in Sources */,
+				A1000001000000000000A188 /* DeviceFiles.swift in Sources */,
+				A1000001000000000000A189 /* FilesCopy+Device.swift in Sources */,
+				A1000001000000000000A18A /* StreamClient+Files.swift in Sources */,
+				A1000001000000000000A18B /* FilePickers.swift in Sources */,
+				A1000001000000000000A18C /* FileChip.swift in Sources */,
+				A1000001000000000000A18E /* PhotoSaver.swift in Sources */,
+				A1000001000000000000A178 /* TouchHold.swift in Sources */,
+				A1000001000000000000A5E1 /* SettingsPane.swift in Sources */,
+				A1000001000000000000A1C2 /* AppIconChoice.swift in Sources */,
+				A1000001000000000000A1C3 /* AppIconPicker.swift in Sources */,
+				A1000001000000000000A7F1 /* PictureFit.swift in Sources */,
 				A1000001000000000000AE65 /* StreamZoom.swift in Sources */,
 				A1000001000000000000A113 /* ThumbnailHold.swift in Sources */,
 				A1000001000000000000AE01 /* VersionLabel.swift in Sources */,
@@ -937,7 +1061,6 @@
 				A1000001000000000000AA01 /* AudioDecoder.swift in Sources */,
 				A1000001000000000000AA02 /* AudioPlayout.swift in Sources */,
 				A1000001000000000000AA03 /* AudioOutput.swift in Sources */,
-				A1000001000000000000AA04 /* StreamClient+Audio.swift in Sources */,
 				A1000001000000000000A00B /* MockCatalog.swift in Sources */,
 				A1000001000000000000A01C /* PairingOverlay.swift in Sources */,
 				A1000001000000000000A01B /* AddMacCard.swift in Sources */,
@@ -1217,9 +1340,10 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIconCommunity AppIconCommunity2 AppIconWindowsill AppIconIPadDesktop AppIconLaptopFold AppIconGlassPhone AppIconRetroBlue AppIconRetroSunshine AppIconHouseplant AppIconPointAndTouch";
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 107;
+				CURRENT_PROJECT_VERSION = 108;
 				DEVELOPMENT_ASSET_PATHS = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -1254,9 +1378,10 @@
 			isa = XCBuildConfiguration;
 			buildSettings = {
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				ASSETCATALOG_COMPILER_ALTERNATE_APPICON_NAMES = "AppIconCommunity AppIconCommunity2 AppIconWindowsill AppIconIPadDesktop AppIconLaptopFold AppIconGlassPhone AppIconRetroBlue AppIconRetroSunshine AppIconHouseplant AppIconPointAndTouch";
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 107;
+				CURRENT_PROJECT_VERSION = 108;
 				DEVELOPMENT_ASSET_PATHS = "";
 				ENABLE_PREVIEWS = YES;
 				GENERATE_INFOPLIST_FILE = YES;
@@ -1393,6 +1518,10 @@
 /* End XCLocalSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
+		A1000001000000000000DA01 /* SillAudio */ = {
+			isa = XCSwiftPackageProductDependency;
+			productName = SillAudio;
+		};
 		A1000001000000000000D001 /* StreamProtocol */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = StreamProtocol;

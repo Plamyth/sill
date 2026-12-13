@@ -45,5 +45,29 @@
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>말한 내용을 기기 내에서 캔버스 설명 문구로 변환합니다.</string>
 	<!-- The official app owns external sill:// links. The embedded scanner reads them directly. -->
+	<key>CFBundleDocumentTypes</key>
+	<array>
+		<dict>
+			<key>CFBundleTypeName</key>
+			<string>File</string>
+			<key>CFBundleTypeRole</key>
+			<string>Viewer</string>
+			<key>LSHandlerRank</key>
+			<string>Alternate</string>
+			<key>LSItemContentTypes</key>
+			<array>
+				<string>public.item</string>
+			</array>
+		</dict>
+	</array>
+	<key>LSSupportsOpeningDocumentsInPlace</key>
+	<true/>
+	<!-- Files from the Mac (docs/files-plan.md §8.4): Sill's Documents shows in the Files app as On My iPad › Sill,
+	     where they land in From ‹Mac› (SillDocuments); the recordings of #284 share this change. -->
+	<key>UIFileSharingEnabled</key>
+	<true/>
+	<!-- Save to Photos (PhotoSaver): add-only access, never read access, asked the first time. -->
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>Mac에서 받은 사진과 동영상을 사진 보관함에 저장합니다.</string>
 </dict>
 </plist>
