@@ -21,6 +21,7 @@ final class HEVCDisplayView: UIView {
     // A window can keep showing its picture during an iPadOS transition without accepting input.
     private var presentationForeground = true
     private var presentationVisible = true
+    private var retainingTransitionPicture = false
     /// PiP가 시작할 때 승인된 epoch·peer만 백그라운드 영상에 사용한다. 입력 승인이 아니다.
     private var pictureInPictureBinding: NativeBinding?
     private var inputPresentation: VisionPresentation.Ticket?
@@ -716,6 +717,8 @@ final class HEVCDisplayView: UIView {
         let visible = visible ?? foreground
         guard presentationForeground != foreground || presentationVisible != visible else { return }
         let becameVisible = visible && !presentationVisible
+        if !visible { retainingTransitionPicture = false }
+        else if !foreground { retainingTransitionPicture = true }
         presentationForeground = foreground
         presentationVisible = visible
         if !foreground { suspendNativePresentation(keepingVisiblePicture: visible && canRenderNativeMedia) }
@@ -808,6 +811,7 @@ final class HEVCDisplayView: UIView {
         presentationObservers.forEach { NotificationCenter.default.removeObserver($0) }
         presentationObservers = []
         presentation.revoke()
+        retainingTransitionPicture = false
         inputPresentation = nil
         presentationShield.isHidden = false
         cursorLayer.isHidden = true
@@ -888,8 +892,12 @@ final class HEVCDisplayView: UIView {
         if checkLayer("as presentation became ready") { return }
         let ready = child.isReadyForDisplay
         let healthy = child.status != .failed && !child.requiresFlushToResumeDecoding
-        // Keep the current layer through a transient readiness change while a visible window is inactive.
-        if presentationVisible, !presentationForeground, !ready, healthy, presentation.admitted == ticket { return }
+        // Activation can arrive before the layer becomes ready again. Wait for its next ready signal
+        // without opening input or replacing the already-admitted picture.
+        if retainingTransitionPicture, healthy, presentation.admitted == ticket {
+            if !ready { return }
+            if presentationForeground { retainingTransitionPicture = false }
+        }
         presentation.observe(ticket, ready: ready, healthy: healthy,
                              attached: window != nil || rendersInPictureInPicture, foreground: canRenderNativeMedia)
         guard presentation.ticket != nil else {

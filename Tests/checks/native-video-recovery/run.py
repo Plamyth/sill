@@ -106,6 +106,7 @@ final class HEVCRegression: ViewBase {
     private var presentationObservers: [NSObjectProtocol] = []
     private var presentationForeground = true
     private var presentationVisible = true
+    private var retainingTransitionPicture = false
     private var pictureInPictureBinding: NativeBinding?
     private var inputPresentation: VisionPresentation.Ticket?
     private let presentationShield = AVSampleBufferDisplayLayer()
@@ -264,6 +265,9 @@ do {
     check("그림이 보이는 비활성 창도 입력은 철회", v.proof == nil)
     v.loseReadiness(); v.readReadiness()
     check("비활성 창의 준비 상태 변동은 승인된 레이어를 유지", v.pictureVisible && v.layerID == oldLayer && v.proof == nil)
+    v.setPresentationForeground(true)
+    check("창이 먼저 활성화돼도 디코더 준비까지 기존 영상만 유지", v.pictureVisible && v.layerID == oldLayer && v.proof == nil)
+    v.setPresentationForeground(false, visible: true)
     let delta = frame(61, keyframe: false)
     v.receiveFrame(delta, keyframe: false, epoch: e.id, peer: ObjectIdentifier(p))
     check("창 전환 중 같은 영상 계속 수신", v.pictureVisible && v.lastPicture == delta && v.layerID == oldLayer && v.requests == 0 && v.proof == nil)
@@ -564,7 +568,7 @@ result.update(source_sha256=source_sha, exit=run.returncode,
 print(f"현재 소스: {result['checks']}개 중 {len(result['failures'])}개 실패; SHA-256 {source_sha}")
 for failure in result['failures']:
     print('  실패: '+failure)
-if run.returncode != 0 or result['failures'] or result['checks'] != 59:
+if run.returncode != 0 or result['failures'] or result['checks'] != 60:
     raise SystemExit(run.returncode or 1)
 
 if args.avfoundation:
