@@ -77,7 +77,7 @@ func CGDisplayBounds(_ id: UInt32) -> CGRect { CGRect(x: 0, y: 0, width: 640, he
     static var calls = 0
     static var result: ApplicationActivationResult.Status = .activated
     static var lastBounds: CGRect?
-    init(bundleID: String, sizer: WindowSizer, displayMembership: ((CGRect, CGRect) -> Bool)? = nil) {}
+    init(bundleID: String, sizer: WindowSizer, displayMembership: ((CGRect, CGRect) -> Bool)? = nil, displayFrames: (() -> [UInt32: CGRect]?)? = nil) {}
     func perform(_ request: ActivateApplication, bounds: CGRect, current: @escaping @MainActor () -> Bool) async -> ApplicationActivationResult.Status {
         guard current() else { return .refused }
         Self.calls += 1

@@ -1654,7 +1654,8 @@ package final class StreamCoordinator {
                 guard let self, let connection, operationIsCurrent(),
                       self.applicationActivationIsCurrent(request, connection: connection, participation: participation),
                       !WindowCatalog.isPrivateApplication(bundleID), let selection = self.applicationActivationDisplay(request),
-                      let bounds = self.catalog.activationDisplayFrames(inventoryID: selection.inventoryID)?[selection.displayID] else { completion(nil); return }
+                      let frames = self.catalog.activationDisplayFrames(inventoryID: selection.inventoryID),
+                      let bounds = frames[selection.displayID] else { completion(nil); return }
                 Task { @MainActor [weak self, weak connection] in
                     guard let self, let connection else { completion(nil); return }
                     let adapter = NativeDisplayApplicationActivation(bundleID: bundleID, sizer: self.sizer,
@@ -1662,12 +1663,15 @@ package final class StreamCoordinator {
                             guard let self, let frames = self.catalog.activationDisplayFrames(inventoryID: selection.inventoryID),
                                   frames[selection.displayID] == targetBounds else { return false }
                             return WindowDisplayScope.owner(of: frame, displays: frames) == selection.displayID
+                        }, displayFrames: { [weak self] in
+                            self?.catalog.activationDisplayFrames(inventoryID: selection.inventoryID)
                         })
                     let status = await adapter.perform(request, bounds: bounds, current: { [weak self, weak connection] in
                         guard let self, let connection else { return false }
                         return operationIsCurrent() && self.applicationActivationIsCurrent(request, connection: connection, participation: participation) &&
                             self.applicationActivationDisplay(request) == selection &&
-                            self.catalog.activationDisplayFrames(inventoryID: selection.inventoryID)?[selection.displayID] == bounds
+                            self.catalog.activationDisplayFrames(inventoryID: selection.inventoryID)?[selection.displayID] == bounds &&
+                            (request.moveWindowToSelectedDisplay != true || self.catalog.activationDisplayFrames(inventoryID: selection.inventoryID) == frames)
                     })
                     completion({ _ in status })
                 }
@@ -3350,10 +3354,16 @@ package final class StreamCoordinator {
 
     private func decorateActivationWindows(_ list: inout WindowList) {
         list.activationWindowIDs = nil
+        list.moveWindowToSelectedDisplay = nil
         guard !synthetic, list.active == .desktop, let epoch = list.videoEpoch, epoch.source == .desktop,
               epoch.generation == list.inputGeneration,
               let displayID = list.activeDisplayID, let revision = list.displayInventoryID else { return }
         list.activationWindowIDs = catalog.activationWindowIDs(for: displayID, inventoryID: revision)
+        if independentStreamsEnabled, let frames = catalog.activationDisplayFrames(inventoryID: revision), let bounds = frames[displayID],
+           epoch.geometry.x == bounds.minX, epoch.geometry.y == bounds.minY,
+           epoch.geometry.width == bounds.width, epoch.geometry.height == bounds.height {
+            list.moveWindowToSelectedDisplay = 1
+        }
     }
 
     /// Read only the current user's Dock app tiles; no Dock preference is changed.
@@ -3985,7 +3995,10 @@ extension StreamCoordinator {
         guard var list = Wire.decode(WindowList.self, from: message.payload) else { return message }
         lane.decorate(&list)
         decorateActivationWindows(&list)
-        if lane.state.display?.inventoryID != list.displayInventoryID { list.activationWindowIDs = nil }
+        if lane.state.display?.inventoryID != list.displayInventoryID {
+            list.activationWindowIDs = nil
+            list.moveWindowToSelectedDisplay = nil
+        }
         message.payload = Wire.encode(list)
         return message
     }

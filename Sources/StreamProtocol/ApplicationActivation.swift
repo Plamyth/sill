@@ -8,9 +8,10 @@ public struct ActivateApplication: Codable, Equatable, Sendable {
     public var windowID: UInt32?
     public var displayID: UInt32?
     public var displayInventoryID: UUID?
+    public var moveWindowToSelectedDisplay: Bool?
 
     public init(requestID: UUID, bundleID: String, generation: String, videoEpoch: UUID?, windowID: UInt32? = nil,
-                displayID: UInt32? = nil, displayInventoryID: UUID? = nil) {
+                displayID: UInt32? = nil, displayInventoryID: UUID? = nil, moveWindowToSelectedDisplay: Bool? = nil) {
         self.requestID = requestID
         self.bundleID = bundleID
         self.generation = generation
@@ -18,18 +19,20 @@ public struct ActivateApplication: Codable, Equatable, Sendable {
         self.windowID = windowID
         self.displayID = displayID
         self.displayInventoryID = displayInventoryID
+        self.moveWindowToSelectedDisplay = moveWindowToSelectedDisplay
     }
 
-    public var hasValidDisplayScope: Bool { (displayID == nil) == (displayInventoryID == nil) }
+    public var hasValidDisplayScope: Bool { (displayID == nil) == (displayInventoryID == nil) &&
+        (moveWindowToSelectedDisplay != true || (displayID != nil && videoEpoch != nil)) }
 
     private enum CodingKeys: String, CodingKey {
-        case requestID, bundleID, generation, videoEpoch, windowID, displayID, displayInventoryID
+        case requestID, bundleID, generation, videoEpoch, windowID, displayID, displayInventoryID, moveWindowToSelectedDisplay
     }
 
     public func encode(to encoder: Encoder) throws {
         guard hasValidDisplayScope else {
             throw EncodingError.invalidValue(self, .init(codingPath: encoder.codingPath,
-                debugDescription: "displayID and displayInventoryID must be provided together"))
+                debugDescription: "displayID and displayInventoryID must be provided together; window move also requires a video epoch"))
         }
         var values = encoder.container(keyedBy: CodingKeys.self)
         try values.encode(requestID, forKey: .requestID)
@@ -39,6 +42,7 @@ public struct ActivateApplication: Codable, Equatable, Sendable {
         try values.encodeIfPresent(windowID, forKey: .windowID)
         try values.encodeIfPresent(displayID, forKey: .displayID)
         try values.encodeIfPresent(displayInventoryID, forKey: .displayInventoryID)
+        try values.encodeIfPresent(moveWindowToSelectedDisplay, forKey: .moveWindowToSelectedDisplay)
     }
 
     public init(from decoder: Decoder) throws {
@@ -50,9 +54,10 @@ public struct ActivateApplication: Codable, Equatable, Sendable {
         windowID = try values.decodeIfPresent(UInt32.self, forKey: .windowID)
         displayID = try values.decodeIfPresent(UInt32.self, forKey: .displayID)
         displayInventoryID = try values.decodeIfPresent(UUID.self, forKey: .displayInventoryID)
+        moveWindowToSelectedDisplay = try values.decodeIfPresent(Bool.self, forKey: .moveWindowToSelectedDisplay)
         guard hasValidDisplayScope else {
             throw DecodingError.dataCorruptedError(forKey: .displayID, in: values,
-                debugDescription: "displayID and displayInventoryID must be provided together")
+                debugDescription: "displayID and displayInventoryID must be provided together; window move also requires a video epoch")
         }
     }
 

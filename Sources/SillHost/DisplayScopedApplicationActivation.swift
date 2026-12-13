@@ -4,12 +4,17 @@ import StreamProtocol
 
 @MainActor
 struct DisplayScopedApplicationActivation<Element> {
+    enum Placement { case preserve, moveToSelectedDisplay }
+
     struct Window {
         let id: UInt32
         let pid: Int32
         let frame: CGRect
         var isVisible = true
         var isApplicationWindow = true
+        var sourceBounds: CGRect? = nil
+        var frontRank: Int? = nil
+        var isFrontmostForApplication: Bool? = nil
     }
 
     var runningPIDs: () -> [Int32]?
@@ -28,13 +33,23 @@ struct DisplayScopedApplicationActivation<Element> {
     var preDispatchWindowIDs: () -> Set<UInt32> = { [] }
     var restore: (Window) async -> Bool = { _ in false }
     var frameInDisplay: ((CGRect) -> Bool)? = nil
+    var resize: (Element, CGSize) -> Bool = { _, _ in false }
 
     static func valid(_ frame: CGRect) -> Bool {
         frame.origin.x.isFinite && frame.origin.y.isFinite && frame.width.isFinite && frame.height.isFinite &&
             frame.width > 0 && frame.height > 0 && frame.maxX.isFinite && frame.maxY.isFinite
     }
 
-    func perform(windowID: UInt32?, bounds: CGRect,
+    static func placement(of frame: CGRect, from source: CGRect, to target: CGRect) -> CGRect? {
+        guard valid(frame), valid(source), valid(target) else { return nil }
+        let size = CGSize(width: min(frame.width, target.width), height: min(frame.height, target.height))
+        let x = min(max(target.minX + frame.minX - source.minX, target.minX), target.maxX - size.width)
+        let y = min(max(target.minY + frame.minY - source.minY, target.minY), target.maxY - size.height)
+        let result = CGRect(origin: CGPoint(x: x, y: y), size: size)
+        return valid(result) && target.contains(result) ? result : nil
+    }
+
+    func perform(windowID: UInt32?, bounds: CGRect, placement: Placement = .preserve,
                  current: @escaping @MainActor () -> Bool) async -> ApplicationActivationResult.Status {
         func failed(_ code: String) -> ApplicationActivationResult.Status {
             reportFailure(code)
@@ -77,22 +92,47 @@ struct DisplayScopedApplicationActivation<Element> {
         }
         var oldIDs = Set(before.map(\.id))
         if launched { oldIDs.formUnion(preDispatchWindowIDs()) }
+        let moving = placement == .moveToSelectedDisplay
         var restoringID: UInt32?
+        var restoringFrame: CGRect?
+        var restoringSource: CGRect?
         for attempt in 0..<16 {
             guard current() else { return .refused }
             guard runningPIDs() == [pid] else { return failed("pid") }
             guard let snapshot = await windows() else { return failed("sc-snapshot") }
             guard current() else { return .refused }
             let owned = snapshot.filter { $0.pid == pid && $0.isVisible && Self.valid($0.frame) }
-            let candidates = owned.filter { window in
-                if let restoringID { return window.id == restoringID && belongs(window.frame) }
-                if let windowID { return window.id == windowID && belongs(window.frame) }
-                return launched ? !oldIDs.contains(window.id) : belongs(window.frame)
-            }.sorted { a, b in
-                let aInside = bounds.contains(a.frame), bInside = bounds.contains(b.frame)
-                return aInside == bInside ? a.id < b.id : aInside
+            let localMinimized = snapshot.contains { $0.pid == pid && $0.isApplicationWindow && !$0.isVisible && belongs($0.frame) }
+            var candidates = owned.filter { window in
+                let eligible = belongs(window.frame) || (moving && window.sourceBounds.map(Self.valid) == true)
+                if let restoringID { return window.id == restoringID && eligible }
+                if let windowID { return window.id == windowID && eligible }
+                return launched ? !oldIDs.contains(window.id) : eligible
+            }
+            if moving, windowID == nil, restoringID == nil {
+                let local = candidates.filter { belongs($0.frame) }
+                if !local.isEmpty { candidates = local }
+                else if localMinimized { candidates = [] }
+                if candidates.count > 1 {
+                    guard candidates.allSatisfy({ $0.frontRank != nil }), Set(candidates.compactMap(\.frontRank)).count == candidates.count else { return failed("window-order-unconfirmed") }
+                    candidates.sort { $0.frontRank! < $1.frontRank! }
+                }
+                if let first = candidates.first {
+                    guard first.frontRank != nil || (first.isFrontmostForApplication == true && candidates.count == 1) else { return failed("window-order-unconfirmed") }
+                }
+                if let first = candidates.first, local.isEmpty {
+                    guard first.isFrontmostForApplication == true else { return failed("window-order-unconfirmed") }
+                }
+            } else {
+                candidates.sort { a, b in
+                    let aInside = bounds.contains(a.frame), bInside = bounds.contains(b.frame)
+                    return aInside == bInside ? a.id < b.id : aInside
+                }
             }
             if let window = candidates.first {
+                if moving, let restoringFrame {
+                    guard window.frame == restoringFrame, window.sourceBounds == restoringSource else { return failed("restore-frame-changed") }
+                }
                 guard let element = resolve(window) else {
                     guard restoringID == window.id else { return failed("resolve") }
                     guard current() else { return .refused }
@@ -110,7 +150,45 @@ struct DisplayScopedApplicationActivation<Element> {
                     return failed("restore-unconfirmed")
                 }
                 guard current() else { return .refused }
-                if launched && !bounds.contains(initial) {
+                var verifiedFrame: CGRect?
+                if moving {
+                    guard let source = window.sourceBounds, Self.valid(source), initial == window.frame,
+                          let desired = Self.placement(of: initial, from: belongs(initial) ? bounds : source, to: bounds) else { return failed("placement-source") }
+                    var expected = initial
+                    func unchanged() -> Bool {
+                        current() && runningPIDs() == [pid] && frame(window, element) == expected && current() && runningPIDs() == [pid]
+                    }
+                    if desired.size != initial.size {
+                        guard unchanged() else { return .refused }
+                        guard resize(element, desired.size) else { return failed("resize") }
+                        var settled: CGRect?
+                        for read in 0..<6 {
+                            guard current(), runningPIDs() == [pid] else { return .refused }
+                            guard let live = frame(window, element), Self.valid(live), current() else { return failed("resize-frame") }
+                            guard live.origin == initial.origin else { return failed("window-moved-during-resize") }
+                            if live.size == desired.size { settled = live; break }
+                            if read < 5 { await pause() }
+                        }
+                        guard let settled else { return failed("resize-unconfirmed") }
+                        expected = settled
+                    }
+                    if expected.origin != desired.origin {
+                        guard unchanged() else { return .refused }
+                        guard move(element, desired.origin) else { return failed("placement") }
+                        var settled = false
+                        for read in 0..<6 {
+                            guard current(), runningPIDs() == [pid] else { return .refused }
+                            guard let live = frame(window, element), Self.valid(live), current() else { return failed("placement-frame") }
+                            guard live == expected || live == desired else { return failed("window-moved-during-placement") }
+                            if live == desired { settled = true; break }
+                            if read < 5 { await pause() }
+                        }
+                        guard settled else { return failed("placement-unconfirmed") }
+                    }
+                    guard bounds.contains(desired) else { return failed("placement") }
+                    verifiedFrame = desired
+                }
+                if !moving && launched && !bounds.contains(initial) {
                     guard launched, !oldIDs.contains(window.id), initial.width <= bounds.width, initial.height <= bounds.height else { return failed("placement") }
                     let origin = CGPoint(x: bounds.midX - initial.width / 2, y: bounds.midY - initial.height / 2)
                     guard current(), runningPIDs() == [pid], frame(window, element) == initial, current() else { return .refused }
@@ -130,9 +208,9 @@ struct DisplayScopedApplicationActivation<Element> {
                     targetFailure = "frame"
                     guard let live = frame(window, element), Self.valid(live) else { return false }
                     targetFailure = "placement"
-                    guard belongs(live) else { return false }
+                    guard belongs(live), verifiedFrame.map({ live == $0 && bounds.contains(live) }) ?? true else { return false }
                     targetFailure = "current-state"
-                    return current()
+                    return current() && (!moving || runningPIDs() == [pid])
                 }
                 guard targetIsCurrent() else {
                     guard restoringID == window.id, targetFailure == "frame" else { return current() ? failed(targetFailure) : .refused }
@@ -176,10 +254,21 @@ struct DisplayScopedApplicationActivation<Element> {
                 return current() ? failed(focusFailure) : .refused
             }
             if !launched, restoringID == nil {
-                let minimized = snapshot.filter { window in
+                var minimized = snapshot.filter { window in
                     window.pid == pid && window.isApplicationWindow && !window.isVisible && Self.valid(window.frame) &&
-                        belongs(window.frame) && (windowID == nil || window.id == windowID)
+                        (belongs(window.frame) || (moving && window.sourceBounds.map(Self.valid) == true)) && (windowID == nil || window.id == windowID)
                 }.sorted { $0.id < $1.id }
+                if moving, windowID == nil {
+                    let local = minimized.filter { belongs($0.frame) }
+                    if !local.isEmpty { minimized = local }
+                    if local.isEmpty, let first = minimized.first {
+                        guard first.isFrontmostForApplication == true else { return failed("window-order-unconfirmed") }
+                    }
+                    if minimized.count > 1 {
+                        guard minimized.allSatisfy({ $0.frontRank != nil }), Set(minimized.compactMap(\.frontRank)).count == minimized.count else { return failed("window-order-unconfirmed") }
+                        minimized.sort { $0.frontRank! < $1.frontRank! }
+                    }
+                }
                 guard let window = minimized.first else {
                     guard let windowID else { return failed("app-no-window-in-display") }
                     guard let target = snapshot.first(where: { $0.id == windowID && $0.pid == pid }) else { return failed("window-not-found") }
@@ -187,6 +276,8 @@ struct DisplayScopedApplicationActivation<Element> {
                 }
                 guard current(), runningPIDs() == [pid] else { return .refused }
                 restoringID = window.id
+                restoringFrame = window.frame
+                restoringSource = window.sourceBounds
                 let restored = await restore(window)
                 guard current() else { return .refused }
                 guard runningPIDs() == [pid] else { return failed("pid") }

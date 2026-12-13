@@ -99,6 +99,8 @@ final class WindowSizer {
     }
 
     /// Moves a window's top-left corner (CG global points).
+    static func setSize(_ element: AXUIElement, _ size: CGSize) -> AXError { set(element, size: size) }
+
     static func setPosition(_ element: AXUIElement, _ origin: CGPoint) -> AXError { set(element, position: origin) }
 
     /// A frame of `size` centred below the main display's menu bar: home for a window whose real

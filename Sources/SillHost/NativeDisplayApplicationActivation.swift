@@ -9,13 +9,17 @@ final class NativeDisplayApplicationActivation {
     private let bundleID: String
     private let sizer: WindowSizer
     private let displayMembership: ((CGRect, CGRect) -> Bool)?
+    private let displayFrames: (() -> [UInt32: CGRect]?)?
     private var windowsByID: [UInt32: SCWindow] = [:]
+    private var needsWindowOrder = false
     private var application: NSRunningApplication?
+    private var restoredElement: (id: UInt32, pid: Int32, element: AXUIElement)?
 
-    init(bundleID: String, sizer: WindowSizer, displayMembership: ((CGRect, CGRect) -> Bool)? = nil) {
+    init(bundleID: String, sizer: WindowSizer, displayMembership: ((CGRect, CGRect) -> Bool)? = nil, displayFrames: (() -> [UInt32: CGRect]?)? = nil) {
         self.bundleID = bundleID
         self.sizer = sizer
         self.displayMembership = displayMembership
+        self.displayFrames = displayFrames
     }
 
     private func inDisplay(_ frame: CGRect, bounds: CGRect) -> Bool {
@@ -46,12 +50,58 @@ final class NativeDisplayApplicationActivation {
         let windows = content.windows
         guard Set(windows.map(\.windowID)).count == windows.count else { return nil }
         windowsByID = Dictionary(uniqueKeysWithValues: windows.map { ($0.windowID, $0) })
-        return windows.map { window in
+        let frames = displayFrames?()
+        let front = needsWindowOrder ? CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] : nil
+        var ranks: [UInt32: (pid: Int32, rank: Int)] = [:]
+        var frontByPID: [Int32: UInt32] = [:]
+        var incompleteOrder = false
+        var duplicates: Set<UInt32> = []
+        for (rank, info) in (front ?? []).enumerated() {
+            guard let layer = info[kCGWindowLayer as String] as? Int else { incompleteOrder = true; continue }
+            if layer != 0 { continue }
+            guard let id = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  (info[kCGWindowIsOnscreen as String] as? Bool) == true else { incompleteOrder = true; continue }
+            if frontByPID[pid] == nil { frontByPID[pid] = id }
+            if ranks[id] != nil { duplicates.insert(id) }
+            ranks[id] = (pid, rank)
+        }
+        let all = needsWindowOrder && front == nil ? CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] : nil
+        var allByPID: [Int32: Set<UInt32>] = [:]
+        var completeAll = all != nil
+        for info in all ?? [] {
+            guard let layer = info[kCGWindowLayer as String] as? Int else { completeAll = false; continue }
+            if layer != 0 { continue }
+            guard let id = (info[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  let pid = (info[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  allByPID[pid, default: []].insert(id).inserted else { completeAll = false; continue }
+        }
+        let result = windows.map { window in
             let appWindow = WindowCatalog.isShareableWindow(window)
             let visible = appWindow && window.isOnScreen && window.windowLayer == 0
+            let frame = visible ? (WindowSizer.liveBounds(of: window.windowID) ?? .null) : (appWindow ? window.frame : .null)
+            let source = frames.flatMap { frames in WindowDisplayScope.owner(of: frame, displays: frames).flatMap { frames[$0] } }
+            let rank = ranks[window.windowID]
+            let pid = window.owningApplication?.processID ?? 0
+            let unique = completeAll && visible && window.owningApplication?.bundleIdentifier == bundleID &&
+                allByPID[pid] == [window.windowID] && axWindowCount(pid) == 1
             return Operation.Window(id: window.windowID, pid: window.owningApplication?.processID ?? 0,
-                                    frame: visible ? (WindowSizer.liveBounds(of: window.windowID) ?? .null) : (appWindow ? window.frame : .null),
-                                    isVisible: visible, isApplicationWindow: appWindow)
+                                    frame: frame, isVisible: visible, isApplicationWindow: appWindow, sourceBounds: source,
+                                    frontRank: !incompleteOrder && !duplicates.contains(window.windowID) && rank?.pid == window.owningApplication?.processID ? rank?.rank : nil,
+                                    isFrontmostForApplication: front == nil ? (unique ? true : nil) :
+                                        (!incompleteOrder && !duplicates.contains(window.windowID) && rank?.pid == window.owningApplication?.processID && frontByPID[rank?.pid ?? 0] == window.windowID))
+        }
+        return result.map { window in
+            var verified = window
+            if let rank = window.frontRank, ranks.contains(where: { id, entry in
+                entry.pid == window.pid && entry.rank < rank &&
+                    !result.contains(where: { $0.id == id && $0.pid == window.pid && $0.isVisible &&
+                        $0.isApplicationWindow && Operation.valid($0.frame) && (frames == nil || $0.sourceBounds != nil) })
+            }) {
+                verified.frontRank = nil
+                verified.isFrontmostForApplication = false
+            }
+            return verified
         }
     }
 
@@ -64,22 +114,31 @@ final class NativeDisplayApplicationActivation {
         return windows.count
     }
 
-    private func restore(_ window: Operation.Window, bounds: CGRect,
+    private func restore(_ window: Operation.Window, bounds: CGRect, moving: Bool,
                          current: @escaping @MainActor () -> Bool) async -> Bool {
+        func belongs(_ frame: CGRect) -> Bool {
+            if !moving { return inDisplay(frame, bounds: bounds) }
+            guard frame == window.frame, let source = window.sourceBounds, let frames = displayFrames?(),
+                  let id = WindowDisplayScope.owner(of: frame, displays: frames) else { return false }
+            return frames[id] == source
+        }
         guard current(), AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(), runningPIDs() == [window.pid],
               application?.isHidden == false, let first = await snapshot() else { return false }
         guard current(), runningPIDs() == [window.pid],
               let candidate = first.first(where: { $0.id == window.id && $0.pid == window.pid }),
-              candidate.isApplicationWindow, !candidate.isVisible, Operation.valid(candidate.frame), inDisplay(candidate.frame, bounds: bounds),
+              candidate.isApplicationWindow, !candidate.isVisible, Operation.valid(candidate.frame), belongs(candidate.frame),
               let sc = windowsByID[window.id], let element = sizer.minimizedElement(for: sc), current(),
               let second = await snapshot() else { return false }
         guard current(), AXIsProcessTrusted(), CGPreflightScreenCaptureAccess(), runningPIDs() == [window.pid],
               application?.isHidden == false,
               let fresh = second.first(where: { $0.id == window.id && $0.pid == window.pid }),
-              fresh.isApplicationWindow, !fresh.isVisible, Operation.valid(fresh.frame), inDisplay(fresh.frame, bounds: bounds),
+              fresh.isApplicationWindow, !fresh.isVisible, Operation.valid(fresh.frame), belongs(fresh.frame),
               let latest = windowsByID[window.id], let matched = sizer.minimizedElement(for: latest), CFEqual(element, matched),
-              let frame = WindowSizer.frame(of: element), Operation.valid(frame), inDisplay(frame, bounds: bounds), current() else { return false }
-        return WindowSizer.restoreMinimized(element)
+              let frame = WindowSizer.frame(of: element), Operation.valid(frame), belongs(frame), current(),
+              runningPIDs() == [window.pid] else { return false }
+        guard WindowSizer.restoreMinimized(element) else { return false }
+        if moving { restoredElement = (window.id, window.pid, element) }
+        return true
     }
 
     private func liveFrame(_ window: Operation.Window, _ element: AXUIElement) -> CGRect? {
@@ -98,10 +157,16 @@ final class NativeDisplayApplicationActivation {
 
     func perform(_ request: ActivateApplication, bounds: CGRect,
                  current isCurrent: @escaping @MainActor () -> Bool) async -> ApplicationActivationResult.Status {
+        let physicalFrames = request.moveWindowToSelectedDisplay == true ? displayFrames?() : nil
         let current: @MainActor () -> Bool = {
-            isCurrent() && AXIsProcessTrusted() && CGPreflightScreenCaptureAccess()
+            isCurrent() && AXIsProcessTrusted() && CGPreflightScreenCaptureAccess() &&
+                (request.moveWindowToSelectedDisplay != true || (physicalFrames != nil && self.displayFrames?() == physicalFrames))
         }
-        guard current() else { return .refused }
+        guard request.hasValidDisplayScope, current() else { return .refused }
+        if request.moveWindowToSelectedDisplay == true {
+            guard let id = request.displayID, physicalFrames?[id] == bounds else { return .refused }
+        }
+        needsWindowOrder = request.moveWindowToSelectedDisplay == true && request.windowID == nil
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).filter { !$0.isTerminated }
         if apps.count == 1 { application = apps[0] }
         var observedPreDispatchIDs: Set<UInt32> = []
@@ -160,7 +225,11 @@ final class NativeDisplayApplicationActivation {
             return nil
         }, resolve: { window in
             guard let sc = self.windowsByID[window.id], sc.owningApplication?.processID == window.pid else { return nil }
-            return self.sizer.element(for: sc, input: true, allowTitleMismatch: true)
+            guard let element = self.sizer.element(for: sc, input: true, allowTitleMismatch: true) else { return nil }
+            if let restored = self.restoredElement {
+                guard restored.id == window.id, restored.pid == window.pid, CFEqual(restored.element, element) else { return nil }
+            }
+            return element
         }, frame: { self.liveFrame($0, $1) }, move: { WindowSizer.setPosition($0, $1) == .success },
         raise: { WindowSizer.raise($0) }, makeKey: { WindowSizer.makeKey($0) }, activate: { pid in
             guard let app = self.application, !app.isTerminated, app.processIdentifier == pid else { return false }
@@ -171,8 +240,10 @@ final class NativeDisplayApplicationActivation {
         }, focused: { WindowSizer.hasKeyboardFocus($0, pid: $1) }, pause: { try? await Task.sleep(for: .milliseconds(100)) }, reportFailure: { reason in
             print("[AppActivation] requestID=\(request.requestID.uuidString) reason=\(reason) scope=\(request.windowID == nil ? "app" : "window") displayScoped=\(request.displayID != nil && request.displayInventoryID != nil) windowID=\(request.windowID.map(String.init) ?? "-") displayID=\(request.displayID.map(String.init) ?? "-")")
         }, preDispatchWindowIDs: { observedPreDispatchIDs }, restore: { window in
-            await self.restore(window, bounds: bounds, current: current)
-        }, frameInDisplay: { self.inDisplay($0, bounds: bounds) })
-        return await operation.perform(windowID: request.windowID, bounds: bounds, current: current)
+            await self.restore(window, bounds: bounds, moving: request.moveWindowToSelectedDisplay == true, current: current)
+        }, frameInDisplay: { self.inDisplay($0, bounds: bounds) },
+        resize: { WindowSizer.setSize($0, $1) == .success })
+        return await operation.perform(windowID: request.windowID, bounds: bounds,
+            placement: request.moveWindowToSelectedDisplay == true ? .moveToSelectedDisplay : .preserve, current: current)
     }
 }

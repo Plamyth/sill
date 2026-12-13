@@ -146,6 +146,7 @@ struct FixtureSentry {
         let peerA = PeerStreamSession(.init(source: .desktop, generation: "A", epoch: epoch("A"), display: .init(displayID: 1, inventoryID: revision)), snapshot: snapshot)
         let peerB = PeerStreamSession(.init(source: .desktop, generation: "B", epoch: epoch("B"), display: .init(displayID: 2, inventoryID: revision)), snapshot: snapshot)
         let connection = NWConnection()
+        check(list(coordinator.listMessage()).moveWindowToSelectedDisplay == 1, "current physical desktop advertises explicit move opt-in")
         check(list(coordinator.listMessage()).activationWindowIDs == [7, 9], "primary candidates include unchanged four-point edge")
         check(list(coordinator.listMessage()).globalWindowFocus == 1, "production catalogs advertise verified exact global focus")
         coordinator.synthetic = true
@@ -158,6 +159,7 @@ struct FixtureSentry {
         check(list(coordinator.peerCatalog(to: connection, lane: peerB)).activationWindowIDs == [8], "peer B replaces primary candidates after decorate")
         let selectedDisplay = peerA.state.display
         peerA.state.display = .init(displayID: 1, inventoryID: UUID())
+        check(list(coordinator.peerCatalog(to: connection, lane: peerA)).moveWindowToSelectedDisplay == nil, "stale peer cannot advertise move")
         check(list(coordinator.peerCatalog(to: connection, lane: peerA)).activationWindowIDs == nil, "stale peer selection inventory cannot advertise current snapshot candidates")
         peerA.state.display = selectedDisplay
         check(list(coordinator.peerCatalog(to: connection, lane: peerA)).activationWindowIDs == [7, 9], "matching peer selection inventory restores candidates")
@@ -183,21 +185,22 @@ struct FixtureSentry {
         for source in [StreamSource.none, .window(7)] {
             peerB.state.source = source
             let result = list(coordinator.peerCatalog(to: connection, lane: peerB))
+            check(result.moveWindowToSelectedDisplay == nil, "non-desktop never advertises move")
             check(result.activationWindowIDs == nil && result.windows.map(\.id) == [7, 8, 9], "non-desktop clears primary hint and preserves global recovery catalog")
         }
         peerB.state.source = .desktop; peerB.state.epoch = nil
         check(list(coordinator.peerCatalog(to: connection, lane: peerB)).activationWindowIDs == nil, "unpresented peer clears candidates")
         var invalid = list(coordinator.listMessage())
         invalid.displayInventoryID = UUID(); coordinator.decorateActivationWindows(&invalid)
-        check(invalid.activationWindowIDs == nil, "inventory mismatch unconfirmed")
+        check(invalid.activationWindowIDs == nil && invalid.moveWindowToSelectedDisplay == nil, "inventory mismatch unconfirmed")
         invalid = list(coordinator.listMessage()); invalid.inputGeneration = "different"; coordinator.decorateActivationWindows(&invalid)
-        check(invalid.activationWindowIDs == nil, "generation mismatch unconfirmed")
+        check(invalid.activationWindowIDs == nil && invalid.moveWindowToSelectedDisplay == nil, "generation mismatch unconfirmed")
         let server = Server(), primary = coordinator.listMessage()
         server.epoch = coordinator.videoEpoch
         check(server.catalog(primary).activationWindowIDs == [9], "server matching epoch preserves hint")
         server.epoch = epoch("other")
         let stripped = server.catalog(primary)
-        check(stripped.videoEpoch == nil && stripped.activationWindowIDs == nil && stripped.windows.map(\.id) == [7, 8, 9], "server stripped epoch also strips scope hint")
+        check(stripped.videoEpoch == nil && stripped.activationWindowIDs == nil && stripped.moveWindowToSelectedDisplay == nil && stripped.windows.map(\.id) == [7, 8, 9], "server stripped epoch also strips scope hint")
         let legacy = WindowList(macName: "fixture", windows: catalog.infos, active: .none)
         let data = Wire.encode(legacy), object = try! JSONSerialization.jsonObject(with: data) as! [String: Any]
         check(object["activationWindowIDs"] == nil && Wire.decode(WindowList.self, from: data)?.activationWindowIDs == nil, "old wire nil remains absent and decodable")

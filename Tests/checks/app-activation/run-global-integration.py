@@ -8,10 +8,11 @@ import subprocess
 root = Path(__file__).resolve().parents[3]
 parser = argparse.ArgumentParser()
 parser.add_argument('--output', required=True, type=Path)
+parser.add_argument('--protocol-output', type=Path)
 args = parser.parse_args()
 out = args.output.resolve()
 base = Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/host250-global-window-focus-20261211')
-assert base in out.parents or Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/host251-dock-front-20261212') in out.parents
+assert Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/selected-display-window-move-20261213') in out.parents or base in out.parents or Path('/Volumes/BT-Workspace/Development-Outputs/CCR-Vision/host251-dock-front-20261212') in out.parents
 out.mkdir(parents=True, exist_ok=True)
 native_fixture = (root / 'Tests/checks/app-activation/NativeDisplayFixture.swift').read_text().split('__PRODUCTION_NATIVE__')[0]
 native_fixture = native_fixture.replace('NativeState.effects.append("activate"); return true', 'NativeState.effects.append("activate"); IntegrationEffects.activate?(); return IntegrationEffects.activateOK')
@@ -47,8 +48,8 @@ native = '\n'.join(line for line in native.splitlines() if not line.startswith('
 main = (root / 'Tests/checks/app-activation/GlobalFocusIntegration.swift').read_text()
 source = out / 'integration.swift'
 source.write_text('\n'.join([native_fixture, admission, inventory, native, coordinator, main]))
-protocol = base / 'protocol'
-command = ['xcrun', 'swiftc', '-parse-as-library', '-module-cache-path', str(base / 'module-cache'), '-I', str(protocol), '-L', str(protocol), '-lStreamProtocol', '-Xlinker', '-rpath', '-Xlinker', str(protocol),
+protocol = args.protocol_output.resolve() if args.protocol_output else base / 'protocol'
+command = ['xcrun', 'swiftc', '-parse-as-library', '-module-cache-path', str(out / 'module-cache'), '-I', str(protocol), '-L', str(protocol), '-lStreamProtocol', '-Xlinker', '-rpath', '-Xlinker', str(protocol),
            str(root / 'Sources/SillHost/ApplicationActivationController.swift'), str(root / 'Sources/SillHost/SourceInputFence.swift'), str(root / 'Sources/SillHost/SentryAdmission.swift'), str(root / 'Sources/SillHost/WindowDisplayScope.swift'), str(root / 'Sources/SillHost/DisplayScopedApplicationActivation.swift'), str(source), '-o', str(out / 'integration')]
 env = dict(os.environ, DEVELOPER_DIR='/Applications/Xcode.app/Contents/Developer', PYTHONDONTWRITEBYTECODE='1')
 records = []
