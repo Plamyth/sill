@@ -27,7 +27,7 @@ def fixture():
     core = ['private func replacePresentationConnection(', 'private func invalidatePresentedInput(',
             'private func observeVisionInputCatalog(', 'private func applyVisionInputCatalog(',
             'private func visionPresentationChanged(', 'func cancelVisionInputs(', 'private static func visionInputBytes(',
-            'func setSecondarySceneForeground(', 'private func setAppPresentationForeground(', 'func setWorkspaceSceneForeground(', 'func retireWorkspacePresentation(', '@discardableResult func stopWorkspaceCapacityRetry(', 'func closeWorkspaceOwner()']
+            'func setSecondarySceneForeground(', 'private func setAppPresentationForeground(', 'func setWorkspaceSceneForeground(', 'func retireWorkspacePresentation(', 'private func suspendWorkspacePresentation(', '@discardableResult func stopWorkspaceCapacityRetry(', 'func closeWorkspaceOwner()']
     current = (ROOT / 'iOSClient/StreamClient.swift').read_text()
     body = '\n'.join(select(block(stream, m)) for m in markers)
     body += '\n' + '\n'.join(select(block(current, m)) for m in core)
@@ -72,6 +72,7 @@ final class StreamClient {
     func finishDisconnect() { disconnectCalls += 1; connection = nil }
     var workspaceWindowsManaged = false
     var workspaceSceneForeground = false
+    var workspaceSceneVisible = false
     var secondarySceneForeground = false
     var secondaryPhysicalInputReady = false
     var secondaryPendingAck: (list: WindowList, peer: NWConnection)?
@@ -126,9 +127,11 @@ final class FixtureDisplay {
     var peer: ObjectIdentifier?
     var mainOnly = true
     var foreground = true
-    func setPresentationForeground(_ foreground: Bool) {
+    var visible = true
+    func setPresentationForeground(_ foreground: Bool, visible: Bool? = nil) {
         mainOnly = mainOnly && Thread.isMainThread
         self.foreground = foreground
+        self.visible = visible ?? foreground
         if !foreground { onRevoke?() }
     }
     var onRevoke: (() -> Void)?

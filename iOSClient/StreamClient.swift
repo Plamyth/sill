@@ -2238,6 +2238,7 @@ final class StreamClient: ObservableObject {
     private(set) var workspaceCapacityHeld = false
     var workspaceWindowsManaged = false
     private var workspaceSceneForeground = false
+    private var workspaceSceneVisible = false
     #if os(iOS)
     lazy var macRouteTransport = MacAudioRouteTransport(link: link)
     #endif
@@ -2713,7 +2714,7 @@ final class StreamClient: ObservableObject {
     }
 
     /// Only this secondary scene may re-open its presentation. App/other-window activation is insufficient.
-    func setSecondarySceneForeground(_ foreground: Bool) {
+    func setSecondarySceneForeground(_ foreground: Bool, visible: Bool? = nil) {
         guard isSecondaryScene else { return }
         secondarySceneForeground = foreground
         if !foreground {
@@ -2721,39 +2722,44 @@ final class StreamClient: ObservableObject {
             link.setInputPermit(nil)
             cancelVisionInputs()
         }
-        displayView.setPresentationForeground(foreground && appInForeground)
+        displayView.setPresentationForeground(foreground && appInForeground,
+                                              visible: (visible ?? foreground) && appInForeground)
         if foreground, let catalog = secondaryRecoveryCatalog { restoreSecondaryDisplay(catalog.list, peer: catalog.peer) }
     }
 
-    private func setAppPresentationForeground(_ foreground: Bool) {
-        if workspaceWindowsManaged, !workspaceSceneForeground {
-            displayView.setPresentationForeground(false)
-            return
-        }
+    private func setAppPresentationForeground(_ foreground: Bool, visible: Bool? = nil) {
+        let visible = (visible ?? foreground) && (!workspaceWindowsManaged || workspaceSceneVisible)
         if isSecondaryScene, !foreground {
-            setSecondarySceneForeground(false)
+            setSecondarySceneForeground(false, visible: visible)
             return
         }
-        displayView.setPresentationForeground(foreground && (!isSecondaryScene || secondarySceneForeground))
-        if isSecondaryScene, foreground, let catalog = secondaryRecoveryCatalog { restoreSecondaryDisplay(catalog.list, peer: catalog.peer) }
+        let active = foreground && (!workspaceWindowsManaged || workspaceSceneForeground)
+        displayView.setPresentationForeground(active && (!isSecondaryScene || secondarySceneForeground), visible: visible)
+        if isSecondaryScene, active, secondarySceneForeground, let catalog = secondaryRecoveryCatalog {
+            restoreSecondaryDisplay(catalog.list, peer: catalog.peer)
+        }
     }
 
-    func setWorkspaceSceneForeground(_ active: Bool) {
+    func setWorkspaceSceneForeground(_ active: Bool, visible: Bool) {
         workspaceSceneForeground = active
-        if isSecondaryScene { setSecondarySceneForeground(active) }
+        workspaceSceneVisible = visible
+        if isSecondaryScene { setSecondarySceneForeground(active, visible: visible) }
         else if active { displayView.setPresentationForeground(appInForeground) }
-        else { retireWorkspacePresentation() }
+        else { suspendWorkspacePresentation(visible: visible) }
     }
 
     func retireWorkspacePresentation() {
-        workspaceSceneForeground = false
+        setWorkspaceSceneForeground(false, visible: false)
+    }
+
+    private func suspendWorkspacePresentation(visible: Bool) {
         if case .presented(let epoch) = visionInputBinding {
             visionInputBinding = .awaitingPresentation(epoch)
         }
         visionInputPermit = nil
         link.setInputPermit(nil)
         cancelVisionInputs()
-        displayView.setPresentationForeground(false)
+        displayView.setPresentationForeground(false, visible: visible && appInForeground)
     }
 
     @discardableResult func stopWorkspaceCapacityRetry(reason: String?) -> Bool {
@@ -2902,7 +2908,8 @@ final class StreamClient: ObservableObject {
             self?.wentToBackground()
         }
         #else
-        setAppPresentationForeground(UIApplication.shared.applicationState == .active)
+        let initialAppState = UIApplication.shared.applicationState
+        setAppPresentationForeground(initialAppState == .active, visible: initialAppState != .background)
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             self?.setAppPresentationForeground(true)
             #if os(iOS)
@@ -2918,13 +2925,14 @@ final class StreamClient: ObservableObject {
             #endif
             self?.link.setInputPermit(nil)
             self?.cancelVisionInputs()
-            self?.setAppPresentationForeground(false)
+            self?.setAppPresentationForeground(false, visible: true)
         }
         NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
             self?.resetLiveness()
             self?.cameForward()
         }
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.setAppPresentationForeground(false)
             self?.wentToBackground()
         }
         #endif
@@ -2972,7 +2980,9 @@ final class StreamClient: ObservableObject {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
                 guard let self, ours(note) else { return }
                 #if os(iOS)
-                if self.isSecondaryScene { self.setSecondarySceneForeground(false) }
+                if self.isSecondaryScene, note.name == UIScene.willDeactivateNotification {
+                    self.setSecondarySceneForeground(false, visible: !self.workspaceWindowsManaged || self.workspaceSceneVisible)
+                }
                 #endif
                 self.revokeMenuRequests()
                 self.cancelApplicationActivation()
