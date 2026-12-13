@@ -241,6 +241,8 @@ public struct WindowList: Codable {
     public var activationWindowIDs: [UInt32]?
     /// Version 1 verifies focus for an exact Mac window without changing the current capture.
     public var globalWindowFocus: Int?
+    /// Version 1 accepts an explicit move on a scoped application activation request.
+    public var moveWindowToSelectedDisplay: Int?
 
     public init(macName: String, windows: [WindowInfo], active: StreamSource, launchID: String? = nil,
                 hostVersion: String? = nil, protocol: Int? = nil, gestures: Int? = nil,
@@ -398,16 +400,18 @@ public struct ActivateApplication: Codable, Equatable, Sendable {
     public var windowID: UInt32?
     public var displayID: UInt32?
     public var displayInventoryID: UUID?
+    public var moveWindowToSelectedDisplay: Bool?
 
     public init(requestID: UUID, bundleID: String, generation: String, videoEpoch: UUID?, windowID: UInt32? = nil,
-                displayID: UInt32? = nil, displayInventoryID: UUID? = nil) {
+                displayID: UInt32? = nil, displayInventoryID: UUID? = nil, moveWindowToSelectedDisplay: Bool? = nil) {
         self.requestID = requestID; self.bundleID = bundleID; self.generation = generation
         self.videoEpoch = videoEpoch; self.windowID = windowID
         self.displayID = displayID; self.displayInventoryID = displayInventoryID
+        self.moveWindowToSelectedDisplay = moveWindowToSelectedDisplay
     }
 
     private enum CodingKeys: String, CodingKey {
-        case requestID, bundleID, generation, videoEpoch, windowID, displayID, displayInventoryID
+        case requestID, bundleID, generation, videoEpoch, windowID, displayID, displayInventoryID, moveWindowToSelectedDisplay
     }
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -418,13 +422,20 @@ public struct ActivateApplication: Codable, Equatable, Sendable {
         windowID = try c.decodeIfPresent(UInt32.self, forKey: .windowID)
         displayID = try c.decodeIfPresent(UInt32.self, forKey: .displayID)
         displayInventoryID = try c.decodeIfPresent(UUID.self, forKey: .displayInventoryID)
+        moveWindowToSelectedDisplay = try c.decodeIfPresent(Bool.self, forKey: .moveWindowToSelectedDisplay)
         guard (displayID == nil) == (displayInventoryID == nil) else {
             throw DecodingError.dataCorruptedError(forKey: .displayID, in: c, debugDescription: "display scope requires both fields")
+        }
+        guard moveWindowToSelectedDisplay != true || (displayID != nil && videoEpoch != nil) else {
+            throw DecodingError.dataCorruptedError(forKey: .moveWindowToSelectedDisplay, in: c, debugDescription: "window move requires an active display scope")
         }
     }
     public func encode(to encoder: Encoder) throws {
         guard (displayID == nil) == (displayInventoryID == nil) else {
             throw EncodingError.invalidValue(self, .init(codingPath: encoder.codingPath, debugDescription: "display scope requires both fields"))
+        }
+        guard moveWindowToSelectedDisplay != true || (displayID != nil && videoEpoch != nil) else {
+            throw EncodingError.invalidValue(self, .init(codingPath: encoder.codingPath, debugDescription: "window move requires an active display scope"))
         }
         var c = encoder.container(keyedBy: CodingKeys.self)
         try c.encode(requestID, forKey: .requestID)
@@ -434,6 +445,7 @@ public struct ActivateApplication: Codable, Equatable, Sendable {
         try c.encodeIfPresent(windowID, forKey: .windowID)
         try c.encodeIfPresent(displayID, forKey: .displayID)
         try c.encodeIfPresent(displayInventoryID, forKey: .displayInventoryID)
+        try c.encodeIfPresent(moveWindowToSelectedDisplay, forKey: .moveWindowToSelectedDisplay)
     }
 }
 

@@ -498,6 +498,7 @@ final class StreamClient: ObservableObject {
     @Published private(set) var displayScopedApplicationActivationCapability: Int?
     @Published private(set) var applicationActivationStatus: String?
     @Published private var applicationActivationWindowIDs: Set<UInt32>?
+    @Published private var moveWindowToSelectedDisplayAvailable = false
     @Published private var globalWindowFocusToken: UUID?
     @Published private(set) var globalWindowFocusFeedback: String?
     private var globalWindowFocusFeedbackExpiry: DispatchWorkItem?
@@ -6419,7 +6420,7 @@ final class StreamClient: ObservableObject {
     }
 
     var activationWindows: [WindowInfo] {
-        guard let ids = applicationActivationWindowIDs else { return orderedWindows }
+        guard !moveWindowToSelectedDisplayAvailable, let ids = applicationActivationWindowIDs else { return orderedWindows }
         return orderedWindows.filter { ids.contains($0.id) }
     }
 
@@ -6427,12 +6428,13 @@ final class StreamClient: ObservableObject {
     func moveWindow(_ id: UInt32, to index: Int) {
         noteAction()
         var visible = activationWindows.map(\.id)
+        let visibleIDs = Set(visible)
         guard let from = visible.firstIndex(of: id), visible.indices.contains(index), from != index else { return }
         visible.remove(at: from)
         visible.insert(id, at: index)
         var reordered = visible.makeIterator()
         windowOrder = orderedWindows.map { window in
-            guard applicationActivationWindowIDs?.contains(window.id) != false else { return window.id }
+            guard visibleIDs.contains(window.id) else { return window.id }
             return reordered.next() ?? window.id
         }
     }
@@ -6512,13 +6514,20 @@ final class StreamClient: ObservableObject {
         let windowIDs = next?.display != nil && list.displayScopedAppActivation == 1
             ? list.activationWindowIDs.map(Set.init) : nil
         if applicationActivationWindowIDs != windowIDs { applicationActivationWindowIDs = windowIDs }
+        let moveWindow = next?.display != nil && list.displayScopedAppActivation == 1 && list.moveWindowToSelectedDisplay == 1
+        if moveWindowToSelectedDisplayAvailable != moveWindow {
+            moveWindowToSelectedDisplayAvailable = moveWindow
+            if pendingApplicationActivation?.request.moveWindowToSelectedDisplay == true, !moveWindow {
+                cancelApplicationActivation()
+            }
+        }
         let globalWindowFocus = windowIDs != nil && list.globalWindowFocus == 1
         if globalWindowFocus, globalWindowFocusToken == nil { globalWindowFocusToken = UUID() }
         if !globalWindowFocus, globalWindowFocusToken != nil { globalWindowFocusToken = nil }
         if let pending = pendingApplicationActivation, let id = pending.request.windowID {
             let available = pending.target.catalog.display != nil && pending.request.displayID == nil
                 ? globalWindowFocus && windowIDs?.contains(id) == false
-                : windowIDs?.contains(id) != false
+                : (pending.request.moveWindowToSelectedDisplay == true && moveWindow) || windowIDs?.contains(id) != false
             if !available || !list.windows.contains(where: { $0.id == id && $0.bundleID == pending.request.bundleID }) {
                 cancelApplicationActivation()
             }
@@ -6561,14 +6570,16 @@ final class StreamClient: ObservableObject {
             return
         }
         let globalFocus = globalFocusToken != nil
+        let moveWindow = !globalFocus && target.catalog.display != nil && moveWindowToSelectedDisplayAvailable
         func windowIsAvailable() -> Bool {
+            guard !moveWindow || moveWindowToSelectedDisplayAvailable else { return false }
             if let globalFocusToken {
                 guard target.catalog.display != nil, let windowID,
                       let menu = otherMacWindows(for: bundleID), menu.token == globalFocusToken else { return false }
                 return menu.windows.contains { $0.id == windowID }
             }
             guard let windowID else { return true }
-            return applicationActivationWindowIDs?.contains(windowID) != false &&
+            return (moveWindow || applicationActivationWindowIDs?.contains(windowID) != false) &&
                 windows.contains(where: { $0.id == windowID && $0.bundleID == bundleID })
         }
         if windowID != nil || globalFocus {
@@ -6588,7 +6599,7 @@ final class StreamClient: ObservableObject {
         let display = globalFocus ? nil : target.catalog.display
         let request = ActivateApplication(requestID: UUID(), bundleID: bundleID,
             generation: target.catalog.generation, videoEpoch: target.catalog.epoch?.id, windowID: windowID,
-            displayID: display?.id, displayInventoryID: display?.inventory)
+            displayID: display?.id, displayInventoryID: display?.inventory, moveWindowToSelectedDisplay: moveWindow ? true : nil)
         let payload = Wire.encode(request)
         guard !payload.isEmpty, payload.count <= ActivateApplication.maximumPayload else {
             applicationActivationStatus = "앱 활성화 요청이 너무 큽니다."
@@ -6649,6 +6660,7 @@ final class StreamClient: ObservableObject {
         if clearCatalog {
             applicationActivationCatalog = nil
             if applicationActivationWindowIDs != nil { applicationActivationWindowIDs = nil }
+            if moveWindowToSelectedDisplayAvailable { moveWindowToSelectedDisplayAvailable = false }
             if globalWindowFocusToken != nil { globalWindowFocusToken = nil }
             if globalWindowFocusFeedback != nil { showGlobalWindowFocusFeedback(nil) }
             applicationActivationStatus = nil
