@@ -75,6 +75,7 @@ final class AVSampleBufferDisplayLayer: NSObject {
     var decodedTag: UInt8?
     var isHidden = false
     var contents: Data?
+    var backgroundColor: Int?
     var contentsScale: CGFloat = 1
     var videoGravity = Gravity.resizeAspect
     var frame = CGRect.zero
@@ -101,11 +102,11 @@ func VTCreateCGImageFromCVPixelBuffer(_ pixels: Data, options: Int?, imageOut: i
     imageOut = pixels
     return noErr
 }
-enum ConnectionList { static let decodeBound = 1.0 }
-enum KeyframePicture {
-    static var done: ((Result<CGImage, Never>) -> Void)?
-    static func make(frame: Data, parameterSets: ParameterSets, bound: TimeInterval,
-                     done: @escaping (Result<CGImage, Never>) -> Void) { Self.done = done }
+struct UIColor {
+    static let black = UIColor(white: 0, alpha: 1)
+    var white: Double
+    var alpha: Double
+    var cgColor: Int { Int(white * 100) }
 }
 enum CATransaction {
     static func begin() {}
@@ -131,9 +132,11 @@ final class HEVCRegression: ViewBase {
     private var waitingForForegroundIDR = false
     private var pendingLiveIDR: Data?
     private var backgroundReturnPicture: CGImage?
-    private var backgroundReturnDecode: UUID?
+    private var backgroundReturnDeadline: TimeInterval?
+    private var backgroundReturnDeviceLocked = false
     private var backgroundReturnExpiry: DispatchWorkItem?
     private let presentationShield = AVSampleBufferDisplayLayer()
+    private let backgroundReturnLabel = AVSampleBufferDisplayLayer()
     private let cursorLayer = AVSampleBufferDisplayLayer()
     private var pendingNativePS: ParameterSets?
     private var pendingNativeIDR: Data?
@@ -179,6 +182,9 @@ final class HEVCRegression: ViewBase {
     var canRender: Bool { canRenderNativeMedia }
     var pictureVisible: Bool { presentationShield.isHidden }
     var recoveryCoverVisible: Bool { !presentationShield.isHidden && presentationShield.contents != nil }
+    var returnStatusVisible: Bool { !backgroundReturnLabel.isHidden }
+    func expireCoverClock() { backgroundReturnDeadline = 0 }
+
     override init() {
         super.init()
         onPresentation = { [weak self] ticket in
@@ -535,29 +541,33 @@ do {
 }
 do {
     let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
-    v.start(e, p, frame: frame(56)); v.loseRendererSnapshot()
+    v.start(e, p, frame: frame(56))
+    v.receiveFrame(frame(57, keyframe: false), keyframe: false, epoch: e.id, peer: ObjectIdentifier(p))
+    v.loseRendererSnapshot()
     v.setPresentationForeground(false); v.prepareForAppBackground(); finishFlushes()
-    KeyframePicture.done?(.success(frame(56))); v.drainMainQueue()
-    check("렌더러의 이미지가 없어도 백그라운드에 대체 프레임을 표시하지 않음", !v.recoveryCoverVisible)
+    check("렌더러 이미지 nil과 백그라운드가 겹쳐도 복귀 상태를 전경 밖에 표시하지 않음", !v.returnStatusVisible)
     v.resumeFromAppBackground(); v.setPresentationForeground(true); finishFlushes()
-    check("렌더러 nil이면 같은 GOP의 디코드된 이미지가 복귀 화면만 표시", v.recoveryCoverVisible && v.proof == nil)
+    check("렌더러 nil이면 과거 키프레임 없이 복귀 상태만 표시하며 입력 차단",
+          v.returnStatusVisible && !v.recoveryCoverVisible && v.proof == nil)
 }
 do {
     let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
-    v.start(e, p, frame: frame(57)); v.loseRendererSnapshot()
+    v.start(e, p, frame: frame(57)); v.captureBackgroundReturnPicture()
+    v.setBackgroundReturnDeviceLocked(true)
     v.setPresentationForeground(false); v.prepareForAppBackground(); finishFlushes()
-    v.blank(); KeyframePicture.done?(.success(frame(57))); v.drainMainQueue()
+    v.setBackgroundReturnDeviceLocked(false)
     v.resumeFromAppBackground(); v.setPresentationForeground(true); finishFlushes()
-    check("잠금 또는 철회보다 늦게 완료된 프레임은 다시 표시하지 않음", !v.recoveryCoverVisible && v.proof == nil)
+    check("iPad 잠금 후 늦은 백그라운드 콜백이 이전 프레임을 다시 캡처할 수 없음",
+          !v.recoveryCoverVisible && !v.returnStatusVisible && v.proof == nil)
 }
 do {
     let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
     v.start(e, p, frame: frame(58)); v.captureBackgroundReturnPicture()
-    v.clearBackgroundReturnPicture()
     v.setPresentationForeground(false); v.prepareForAppBackground(); finishFlushes()
+    v.expireCoverClock()
     v.resumeFromAppBackground(); v.setPresentationForeground(true); finishFlushes()
-    v.clearBackgroundReturnPicture()
-    check("iPad 잠금 또는 복귀 만료가 대체 이미지를 즉시 숨기고 입력을 열지 않음", !v.recoveryCoverVisible && v.proof == nil)
+    check("만료 타이머 콜백 전 전경 복귀에도 오래된 프레임과 상태는 표시하지 않음",
+          !v.recoveryCoverVisible && !v.returnStatusVisible && v.proof == nil)
 }
 do {
     let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
@@ -690,7 +700,7 @@ markers = ['private enum NativeBinding:', 'private var canRenderNativeMedia:', '
            'private func invalidateNativeMedia(', 'private func rebuildNativeLayer()', 'private func readPresentation(',
            'func checkLayer(', 'func blank()', 'func clear()', 'func setFrozen(',
            'private func loseNativeContinuity()', 'func captureBackgroundReturnPicture()',
-           'func clearBackgroundReturnPicture()', 'private func showBackgroundReturnPicture(', 'func prepareForAppBackground()', 'func resumeFromAppBackground()',
+           'func setBackgroundReturnDeviceLocked(', 'private func clearBackgroundReturnPicture()', 'private func showActiveBackgroundReturn()', 'private func showBackgroundReturnPicture(', 'func prepareForAppBackground()', 'func resumeFromAppBackground()',
            'private func awaitLiveKeyframe(',
            'private func requestForegroundIDRIfReady()',
            'private func suspendNativePresentation(', 'private func restoreNativePresentation(', 'private func replayPreservedKeyframe()']

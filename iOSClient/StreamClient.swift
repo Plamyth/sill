@@ -2949,7 +2949,10 @@ final class StreamClient: ObservableObject {
         }
         #if os(iOS)
         NotificationCenter.default.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.displayView.clearBackgroundReturnPicture()
+            self?.displayView.setBackgroundReturnDeviceLocked(true)
+        }
+        NotificationCenter.default.addObserver(forName: UIApplication.protectedDataDidBecomeAvailableNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.displayView.setBackgroundReturnDeviceLocked(false)
         }
         #endif
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
