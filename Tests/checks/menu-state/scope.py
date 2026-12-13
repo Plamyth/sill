@@ -58,7 +58,7 @@ methods = ['func subscribeToMenus()', 'func fetchTopMenu(', 'func fetchMenu(_ ro
            'private var applicationActivationUnavailableReason:', 'private func observeApplicationActivationCatalog(', 'private func captureApplicationActivationTarget()',
            'func activateApplication(', 'private func receiveApplicationActivation(', 'private func cancelApplicationActivation(',
            'private func expireApplicationActivation(', 'var orderedWindows:', 'var activationWindows:',
-           'func moveWindow(', 'func otherMacWindows(', 'private func showGlobalWindowFocusFeedback(', 'private func invalidatePresentedInput()']
+           'func moveWindow(', 'func canCommandWindow(', 'func otherMacWindows(', 'private func showGlobalWindowFocusFeedback(', 'private func invalidatePresentedInput()']
 selected = select_platform('\n'.join(extract(source, m) for m in methods), vision=False, ios=True)
 fields = extract(source, 'private struct MenuTarget:') + '''
     private var menuTarget: MenuTarget?
@@ -142,6 +142,7 @@ final class StreamClient {
     var windows: [WindowInfo] = []
     var windowOrder: [UInt32] = []
     private var applicationActivationWindowIDs: Set<UInt32>?
+    private var moveWindowToSelectedDisplayAvailable = false
     private var globalWindowFocusToken: UUID?
     var globalWindowFocusFeedback: String?
     private var globalWindowFocusFeedbackExpiry: DispatchWorkItem?
@@ -152,7 +153,8 @@ final class StreamClient {
     func noteAction() { actions += 1 }
     func activationCatalog(_ epoch: VideoEpoch?, peer: NWConnection, capability: Int? = 1, generation: String? = nil,
                            scoped: Int? = 1, displayID: UInt32? = 7, inventory: UUID? = nil, role: String? = nil,
-                           activationIDs: [UInt32]? = nil, additionalWindows: [WindowInfo] = [], globalFocus: Int? = nil) {
+                           activationIDs: [UInt32]? = nil, additionalWindows: [WindowInfo] = [], globalFocus: Int? = nil,
+                           moveWindow: Int? = nil) {
         activeDisplayID = active == .desktop ? displayID : nil
         displayInventoryID = active == .desktop ? (inventory ?? fixtureInventory) : nil
         displays = activeDisplayID.map { [DisplayInfo(id: $0, name: "fixture", width: 1920, height: 1080, isMain: false, role: role)] } ?? []
@@ -165,6 +167,7 @@ final class StreamClient {
             displayScopedAppActivation: scoped)
         catalog.activationWindowIDs = activationIDs
         catalog.globalWindowFocus = globalFocus
+        catalog.moveWindowToSelectedDisplay = moveWindow
         observeApplicationActivationCatalog(catalog, from: peer)
     }
     func finishActivation(_ result: ApplicationActivationResult, from peer: NWConnection) { receiveApplicationActivation(result, from: peer) }
@@ -658,6 +661,35 @@ func check(_ ok: @autoclosure () -> Bool, _ name: String) {
         check(Wire.decode(WindowList.self, from: Wire.encode(newList))?.activationWindowIDs == [], "wire distinguishes empty candidates from missing")
         newList.activationWindowIDs = nil
         check(Wire.decode(WindowList.self, from: Wire.encode(newList))?.activationWindowIDs == nil, "wire omission remains compatible")
+        let move = StreamClient(), movePeer = NWConnection()
+        move.install(e, peer: movePeer)
+        move.showActivationEpoch(e)
+        move.activationCatalog(e, peer: movePeer, activationIDs: [42], additionalWindows: extra, moveWindow: 1)
+        check(move.activationWindows.contains(where: { $0.id == 43 }), "move-capable host exposes exact foreign window")
+        check(move.canCommandWindow(42) && !move.canCommandWindow(43), "foreign window only exposes move/focus, not native close/minimize/zoom")
+        move.activateApplication(bundleID: "com.apple.finder", windowID: 43)
+        await drain(move)
+        let moveRequest = payload(movePeer.writes.last!, ActivateApplication.self)
+        check(moveRequest.windowID == 43 && moveRequest.moveWindowToSelectedDisplay == true &&
+              moveRequest.displayID == 7 && moveRequest.displayInventoryID != nil && moveRequest.videoEpoch == e.id,
+              "foreign exact window uses the current physical display and explicit move")
+        move.finishActivation(.init(requestID: moveRequest.requestID, status: .activated), from: movePeer)
+        move.activateApplication(bundleID: "com.apple.finder")
+        await drain(move)
+        let dockMove = payload(movePeer.writes.last!, ActivateApplication.self)
+        check(dockMove.windowID == nil && dockMove.moveWindowToSelectedDisplay == true, "Dock app click opts into scoped move")
+        move.finishActivation(.init(requestID: dockMove.requestID, status: .activated), from: movePeer)
+        check(move.link.hold(movePeer), "queued move fixture holds the connection")
+        move.activateApplication(bundleID: "com.apple.finder", windowID: 43)
+        move.queue.sync {}
+        move.activationCatalog(e, peer: movePeer, activationIDs: [42], additionalWindows: extra)
+        _ = move.link.unhold(movePeer)
+        await drain(move)
+        check(movePeer.writes.count == 2 && !move.activationPending, "withdrawal cancels move before sending")
+        check(!move.activationWindows.contains(where: { $0.id == 43 }), "older host uses scoped recent windows")
+        let invalidMove = ActivateApplication(requestID: UUID(), bundleID: "fixture", generation: "g",
+            videoEpoch: e.id, windowID: 43, moveWindowToSelectedDisplay: true)
+        check(Wire.encode(invalidMove).isEmpty, "unscoped move is invalid on the wire")
         for running in [false, true] {
             let app = AppInfo(name: "A", bundleID: "a", isRunning: running)
             check(Wire.decode(AppInfo.self, from: Wire.encode(app))?.isRunning == running, "running tri-state wire preserved")

@@ -643,7 +643,8 @@ struct StreamScreen: View {
             .preferredColorScheme(.dark)
         }
         .overlayPreferenceValue(WindowMenuAnchorKey.self) { anchor in
-            if let anchor, let id = windowMenu, let window = client.windows.first(where: { $0.id == id }) {
+            if let anchor, let id = windowMenu, client.canCommandWindow(id),
+               let window = client.windows.first(where: { $0.id == id }) {
                 WindowLightsMenu(anchor: anchor, window: window,
                                  command: { action in client.command(action, window: id); closeWindowMenu() },
                                  dismiss: closeWindowMenu,
@@ -2755,7 +2756,7 @@ struct WindowStrip: View {
                                     menuOpen: menuFor == window.id,
                                     lifted: lifted == window.id,
                                     onSelect: { client.activateApplication(bundleID: window.bundleID, windowID: window.id) },
-                                    onCommand: { client.command($0, window: window.id) },
+                                    onCommand: client.canCommandWindow(window.id) ? { client.command($0, window: window.id) } : nil,
                                     onMove: { step in
                                         client.moveWindow(window.id, to: index + step)
                                         client.persistWindowOrder()
@@ -2839,7 +2840,8 @@ struct WindowStrip: View {
     }
 
     private func openMenu(for id: UInt32) {
-        guard menuFor != id, client.activationWindows.contains(where: { $0.id == id }) else { return }
+        guard menuFor != id, client.canCommandWindow(id),
+              client.activationWindows.contains(where: { $0.id == id }) else { return }
         UIImpactFeedbackGenerator(style: .light).impactOccurred()
         menuFor = id
     }
@@ -2997,19 +2999,26 @@ private struct WindowThumbnail: View {
     let lifted: Bool
     /// VoiceOver's routes to what the finger does with a tap, the hold submenu and the drag.
     let onSelect: () -> Void
-    let onCommand: (WindowCommand.Action) -> Void
+    let onCommand: ((WindowCommand.Action) -> Void)?
     let onMove: (Int) -> Void
 
     var body: some View {
-        // Two stages: one long chain of modifiers here is more than the type checker will take.
+        if let onCommand {
+            accessibleCard
+                .accessibilityAction(named: "창 닫기") { onCommand(.close) }
+                .accessibilityAction(named: "창 최소화") { onCommand(.minimize) }
+                .accessibilityAction(named: "전체 화면") { onCommand(.fullScreen) }
+        } else {
+            accessibleCard
+        }
+    }
+
+    private var accessibleCard: some View {
         card
             .accessibilityElement(children: .ignore)
             .accessibilityLabel("\(window.appName) window: \(window.title)" + (isActive ? ", showing now" : ""))
             .accessibilityAddTraits(.isButton)
             .accessibilityAction(.default) { onSelect() }
-            .accessibilityAction(named: "창 닫기") { onCommand(.close) }
-            .accessibilityAction(named: "창 최소화") { onCommand(.minimize) }
-            .accessibilityAction(named: "전체 화면") { onCommand(.fullScreen) }
             .accessibilityAction(named: "왼쪽으로 이동") { onMove(-1) }
             .accessibilityAction(named: "오른쪽으로 이동") { onMove(1) }
     }
