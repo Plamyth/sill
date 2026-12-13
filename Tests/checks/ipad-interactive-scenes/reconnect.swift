@@ -51,6 +51,44 @@ import Foundation
               "matching host ACK binds only the new peer")
         check(!restored.visionInputBinding.isConfirmed, "ACK is distinct from actual presentation proof")
 
+        let physicalUUID = UUID()
+        func identified(_ value: WindowList, id: UInt32 = 7, uuid: UUID? = nil) -> WindowList {
+            var raw = try! JSONSerialization.jsonObject(with: JSONEncoder().encode(value)) as! [String: Any]
+            var screens = raw["displays"] as! [[String: Any]]
+            for i in screens.indices where screens[i]["id"] as? UInt32 == id {
+                screens[i]["physicalUUID"] = (uuid ?? physicalUUID).uuidString
+            }
+            raw["displays"] = screens
+            return try! JSONDecoder().decode(WindowList.self, from: JSONSerialization.data(withJSONObject: raw))
+        }
+        func acknowledged() -> Client {
+            let c = fresh()
+            deliver(c, identified(list()))
+            deliver(c, identified(ack))
+            check(c.pendingDisplaySelection == nil && c.secondarySelection?.display == 7, "old peer confirmed the physical choice")
+            c.connection = NWConnection()
+            c.secondaryRecovery.transportChanged()
+            c.secondarySelection = nil
+            c.beginAutomaticConnectionOpportunity(peer: c.connection!)
+            return c
+        }
+        var restarted = identified(list())
+        restarted.launchID = "restarted-host"
+        restarted.displayInventoryID = UUID()
+        restarted.displays![1].id = 71
+        restarted.selectionRevision = "fresh-restarted-idle"
+        let afterRestart = acknowledged()
+        deliver(afterRestart, restarted); deliver(afterRestart, restarted)
+        check(picks(afterRestart).count == 1 && picks(afterRestart)[0].displayID == 71,
+              "trusted Host restart resolves the same physical UUID to its fresh display ID")
+        check(picks(afterRestart)[0].inventoryID == restarted.displayInventoryID &&
+              picks(afterRestart)[0].selectionRevision == restarted.selectionRevision && picks(afterRestart)[0].origin == .automatic,
+              "recovery submits only fresh inventory and admission")
+        check(afterRestart.secondarySelection == nil && !afterRestart.visionInputBinding.isConfirmed,
+              "old peer ACK never grants new input authority")
+        check(afterRestart.remoteAudioControl.changes == 0 && afterRestart.microphoneChanges == 0,
+              "restart recovery preserves primary-owned audio")
+
         for fault in 0..<11 {
             let c = fresh(); var v = list()
             switch fault {
