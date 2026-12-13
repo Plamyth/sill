@@ -2813,8 +2813,14 @@ final class StreamClient: ObservableObject {
               selectionRevision == list.selectionRevision, displayInventoryID == list.displayInventoryID else { return }
         secondaryRecoveryCatalog = (list, peer)
         guard list.displaySelection == 1, list.presentationInput == 1,
-              let revision = list.selectionRevision, !revision.isEmpty, revision.utf8.count <= 128,
-              let id = secondaryRecovery.resolve(target: secondaryTarget, launchID: list.launchID,
+              let revision = list.selectionRevision, !revision.isEmpty, revision.utf8.count <= 128 else {
+            cancelSecondaryDisplayRecovery()
+            return
+        }
+        if list.active == .none, list.displayInventoryID == nil,
+           let choice = secondaryRecovery.choice, choice.physicalUUID != nil, choice.target == secondaryTarget,
+           let launch = list.launchID, !launch.isEmpty { return }
+        guard let id = secondaryRecovery.resolve(target: secondaryTarget, launchID: list.launchID,
                 inventory: list.displayInventoryID, physical: (list.displays ?? []).filter { $0.role == nil }.map(\.id),
                 identities: (list.displays ?? []).filter { $0.role == nil }.compactMap { display in
                     IPadSecondaryDisplayRecovery.physicalUUID(display.stableIdentity).map { (id: display.id, uuid: $0) }
