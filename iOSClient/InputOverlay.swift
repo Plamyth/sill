@@ -47,9 +47,9 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         }
     }
 
-    private func sender(for gesture: UIGestureRecognizer) -> (InputEvent) -> Void {
+    private func sender(for gesture: UIGestureRecognizer, startsNewGesture: Bool = false) -> (InputEvent) -> Void {
         let id = ObjectIdentifier(gesture)
-        if let send = recognizerInputs[id] { return send }
+        if !startsNewGesture, let send = recognizerInputs[id] { return send }
         let send = capturedSender()
         recognizerInputs[id] = send
         return send
@@ -494,7 +494,8 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     }
 
     private func scroll(_ gesture: UIPanGestureRecognizer, _ source: ScrollSource) {
-        let send = sender(for: gesture)
+        // A new indirect gesture can arrive after UIKit skipped the old gesture's end on app switch.
+        let send = sender(for: gesture, startsNewGesture: source != .finger && gesture.state == .began)
         defer {
             if gesture.state == .ended || gesture.state == .cancelled || gesture.state == .failed {
                 recognizerInputs.removeValue(forKey: ObjectIdentifier(gesture))

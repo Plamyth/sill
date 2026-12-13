@@ -169,6 +169,19 @@ let producerClient = StreamClient(), firstPeer = NWConnection(), nextPeer = NWCo
 producerClient.connection = firstPeer
 present(producerClient, firstPeer, makeEpoch("producer-A"))
 let pointerView = overlay(producerClient), oldTouch = UITouch(), newTouch = UITouch()
+do {
+    let senderView = InputOverlayView(), reusedPan = UIPanGestureRecognizer()
+    var delivered: [Int] = []
+    senderView.captureInputSender = { { _ in delivered.append(1) } }
+    let interrupted = senderView.sender(for: reusedPan)
+    senderView.inputGeneration += 1
+    senderView.captureInputSender = { { _ in delivered.append(2) } }
+    let scroll = InputEvent.scroll(x: 0.5, y: 0.5, dx: 0, dy: 1)
+    interrupted(scroll)
+    senderView.sender(for: reusedPan, startsNewGesture: true)(scroll)
+    senderView.sender(for: reusedPan)(scroll)
+    check(delivered == [2, 2], "앱 전환 중 종료되지 않은 간접 제스처는 이전 permit을 재활용하지 않음")
+}
 pointerView.touchesBegan([oldTouch], with: nil); producerClient.flush()
 check(inputs(firstPeer).last?.event == .pointer(.leftDown, x: 0.2, y: 0.3), "실제 Pencil producer가 첫 scope의 down 생성")
 producerClient.connection = nextPeer

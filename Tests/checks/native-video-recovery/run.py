@@ -24,6 +24,9 @@ inputs = {name: (root/name).read_bytes() for name in (
 source_path = root/'iOSClient/HEVCDisplayView.swift'
 candidate_source = inputs['iOSClient/HEVCDisplayView.swift'].decode()
 source_sha = hashlib.sha256(inputs['iOSClient/HEVCDisplayView.swift']).hexdigest()
+if 'private let backgroundReturnLabel' in candidate_source:
+    assert 'backgroundReturnLabel.layer.zPosition = presentationShield.zPosition + 1' in candidate_source
+
 out.mkdir(parents=True, exist_ok=True)
 cache = out/'module-cache'
 tmp = out/'tmp'
@@ -74,6 +77,8 @@ final class AVSampleBufferDisplayLayer: NSObject {
     var isReadyForDisplay = false
     var decodedTag: UInt8?
     var isHidden = false
+    var contents: Data?
+    var backgroundColor: Int?
     var contentsScale: CGFloat = 1
     var videoGravity = Gravity.resizeAspect
     var frame = CGRect.zero
@@ -94,6 +99,23 @@ extension Notification.Name {
     static let AVSampleBufferDisplayLayerReadyForDisplayDidChange = Notification.Name("mock-ready")
 }
 func CACurrentMediaTime() -> Double { ProcessInfo.processInfo.systemUptime }
+typealias CGImage = Data
+let noErr = 0
+func VTCreateCGImageFromCVPixelBuffer(_ pixels: Data, options: Int?, imageOut: inout CGImage?) -> Int {
+    imageOut = pixels
+    return noErr
+}
+struct UIColor {
+    static let black = UIColor(white: 0, alpha: 1)
+    var white: Double
+    var alpha: Double
+    var cgColor: Int { Int(white * 100) }
+}
+enum CATransaction {
+    static func begin() {}
+    static func setDisableActions(_ disabled: Bool) {}
+    static func commit() {}
+}
 '''
 body = r'''
 final class HEVCRegression: ViewBase {
@@ -112,7 +134,12 @@ final class HEVCRegression: ViewBase {
     private var appIsBackgrounded = false
     private var waitingForForegroundIDR = false
     private var pendingLiveIDR: Data?
+    private var backgroundReturnPicture: CGImage?
+    private var backgroundReturnDeadline: TimeInterval?
+    private var backgroundReturnDeviceLocked = false
+    private var backgroundReturnExpiry: DispatchWorkItem?
     private let presentationShield = AVSampleBufferDisplayLayer()
+    private let backgroundReturnLabel = AVSampleBufferDisplayLayer()
     private let cursorLayer = AVSampleBufferDisplayLayer()
     private var pendingNativePS: ParameterSets?
     private var pendingNativeIDR: Data?
@@ -157,6 +184,10 @@ final class HEVCRegression: ViewBase {
     var cachedParameters: Data? { pendingNativePS?.encoded() }
     var canRender: Bool { canRenderNativeMedia }
     var pictureVisible: Bool { presentationShield.isHidden }
+    var recoveryCoverVisible: Bool { !presentationShield.isHidden && presentationShield.contents != nil }
+    var returnStatusVisible: Bool { !backgroundReturnLabel.isHidden }
+    func expireCoverClock() { backgroundReturnDeadline = 0 }
+
     override init() {
         super.init()
         onPresentation = { [weak self] ticket in
@@ -215,6 +246,7 @@ final class HEVCRegression: ViewBase {
     }
     func clearLastPicture() { lastPicture = nil }
     func loseReadiness() { nativeLayer?.isReadyForDisplay = false }
+    func loseRendererSnapshot() { nativeLayer?.sampleBufferRenderer.displayed = nil }
     func readReadiness() { if let ticket = presentation.ticket { readPresentation(ticket) } }
     func drainMainQueue() { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01)) }
 '''
@@ -474,10 +506,13 @@ do {
     check("앱 백그라운드에서는 입력과 이전 GOP 재생이 닫힘", v.proof == nil && v.cache == nil && v.requests == 0)
     v.resumeFromAppBackground(); v.setPresentationForeground(true); finishFlushes()
     check("동일 소스로 복귀하면 새 layer가 준비된 뒤 1회 IDR 요청", layerChanges == [false, true] && v.requests == 1)
+    check("새 IDR 전에는 이전에 표시된 영상으로 전경만 채우며 입력은 계속 닫힘",
+          v.recoveryCoverVisible && v.proof == nil && v.lastPicture == frame(20))
     v.receiveFrame(frame(23, keyframe: false), keyframe: false, epoch: e.id, peer: ObjectIdentifier(p))
     check("복귀 직후 delta는 검증된 영상을 만들지 않음", v.proof == nil && v.lastPicture == frame(20))
     v.receiveFrame(frame(24), keyframe: true, epoch: e.id, peer: ObjectIdentifier(p))
-    check("복귀 후 같은 peer와 epoch의 새 IDR로 영상과 입력 복구", v.proof?.epoch == e && v.lastPicture == frame(24))
+    check("복귀 후 같은 peer와 epoch의 새 IDR로 영상과 입력 복구",
+          v.proof?.epoch == e && v.lastPicture == frame(24) && !v.recoveryCoverVisible)
 }
 do {
     let v = HEVCRegression(), old = VideoEpoch(id: UUID()), next = VideoEpoch(id: UUID()), p = Peer()
@@ -488,7 +523,61 @@ do {
     v.receiveFrame(frame(26), keyframe: true, epoch: next.id, peer: ObjectIdentifier(p))
     v.resumeFromAppBackground(); v.setPresentationForeground(true); finishFlushes()
     check("백그라운드에서 새 epoch가 와도 이전에 받은 프레임으로 입력 복구 금지",
-          v.proof == nil && v.cache == nil && v.requests == 1)
+          v.proof == nil && v.cache == nil && v.requests == 1 && !v.recoveryCoverVisible)
+}
+do {
+    let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
+    v.start(e, p, frame: frame(54))
+    v.setPresentationForeground(false); v.prepareForAppBackground(); finishFlushes()
+    check("백그라운드와 앱 전환기에는 복구 이미지 숨김", !v.recoveryCoverVisible && v.proof == nil)
+    v.resumeFromAppBackground(); v.setPresentationForeground(true); finishFlushes()
+    v.blank(); finishFlushes()
+    check("잠금 blank는 동일 세션의 복구 이미지도 버림", !v.recoveryCoverVisible && v.proof == nil)
+}
+do {
+    let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
+    v.start(e, p, frame: frame(55))
+    v.setPresentationForeground(false); v.prepareForAppBackground(); finishFlushes()
+    v.resumeFromAppBackground(); v.setPresentationForeground(true); finishFlushes()
+    v.setPresentation(epoch: e, peer: ObjectIdentifier(Peer()), modern: true); finishFlushes()
+    check("같은 영상 epoch라도 연결이 바뀌면 복구 이미지를 버림", !v.recoveryCoverVisible && v.proof == nil)
+}
+do {
+    let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
+    v.start(e, p, frame: frame(56))
+    v.receiveFrame(frame(57, keyframe: false), keyframe: false, epoch: e.id, peer: ObjectIdentifier(p))
+    v.loseRendererSnapshot()
+    v.setPresentationForeground(false); v.prepareForAppBackground(); finishFlushes()
+    check("렌더러 이미지 nil과 백그라운드가 겹쳐도 복귀 상태를 전경 밖에 표시하지 않음", !v.returnStatusVisible)
+    v.resumeFromAppBackground(); v.setPresentationForeground(true); finishFlushes()
+    check("렌더러 nil이면 과거 키프레임 없이 복귀 상태만 표시하며 입력 차단",
+          v.returnStatusVisible && !v.recoveryCoverVisible && v.proof == nil)
+}
+do {
+    let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
+    v.start(e, p, frame: frame(57)); v.captureBackgroundReturnPicture()
+    v.setBackgroundReturnDeviceLocked(true)
+    v.setPresentationForeground(false); v.prepareForAppBackground(); finishFlushes()
+    v.setBackgroundReturnDeviceLocked(false)
+    v.resumeFromAppBackground(); v.setPresentationForeground(true); finishFlushes()
+    check("iPad 잠금 후 늦은 백그라운드 콜백이 이전 프레임을 다시 캡처할 수 없음",
+          !v.recoveryCoverVisible && !v.returnStatusVisible && v.proof == nil)
+}
+do {
+    let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
+    v.start(e, p, frame: frame(58)); v.captureBackgroundReturnPicture()
+    v.setPresentationForeground(false); v.prepareForAppBackground(); finishFlushes()
+    v.expireCoverClock()
+    v.resumeFromAppBackground(); v.setPresentationForeground(true); finishFlushes()
+    check("만료 타이머 콜백 전 전경 복귀에도 오래된 프레임과 상태는 표시하지 않음",
+          !v.recoveryCoverVisible && !v.returnStatusVisible && v.proof == nil)
+}
+do {
+    let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
+    v.start(e, p, frame: frame(59)); v.captureBackgroundReturnPicture()
+    v.setPictureInPictureActive(true); v.setPresentationForeground(false); v.prepareForAppBackground()
+    v.setPictureInPictureActive(false); v.resumeFromAppBackground(); v.setPresentationForeground(true); finishFlushes()
+    check("앱 전환 전에 얻은 대체 이미지가 PiP 이후 다시 나타나지 않음", !v.recoveryCoverVisible)
 }
 do {
     let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
@@ -613,7 +702,8 @@ markers = ['private enum NativeBinding:', 'private var canRenderNativeMedia:', '
            'func applyLegacy(', 'func enqueueLegacy(',
            'private func invalidateNativeMedia(', 'private func rebuildNativeLayer()', 'private func readPresentation(',
            'func checkLayer(', 'func blank()', 'func clear()', 'func setFrozen(',
-           'private func loseNativeContinuity()', 'func prepareForAppBackground()', 'func resumeFromAppBackground()',
+           'private func loseNativeContinuity()', 'func captureBackgroundReturnPicture()',
+           'func setBackgroundReturnDeviceLocked(', 'private func clearBackgroundReturnPicture()', 'private func showActiveBackgroundReturn()', 'private func showBackgroundReturnPicture(', 'func prepareForAppBackground()', 'func resumeFromAppBackground()',
            'private func awaitLiveKeyframe(',
            'private func requestForegroundIDRIfReady()',
            'private func suspendNativePresentation(', 'private func restoreNativePresentation(', 'private func replayPreservedKeyframe()']
@@ -640,7 +730,7 @@ result.update(source_sha256=source_sha, exit=run.returncode,
 print(f"현재 소스: {result['checks']}개 중 {len(result['failures'])}개 실패; SHA-256 {source_sha}")
 for failure in result['failures']:
     print('  실패: '+failure)
-if run.returncode != 0 or result['failures'] or result['checks'] != 68:
+if run.returncode != 0 or result['failures'] or result['checks'] != 77:
     raise SystemExit(run.returncode or 1)
 
 if args.avfoundation:
@@ -722,7 +812,11 @@ if args.avfoundation:
     let hiddenReady = recovery.nativeLayer!.isReadyForDisplay
     let c = recovery.put(frames[2], key: false, visible: true)
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 1.0))
+    let pixels = recovery.nativeLayer!.sampleBufferRenderer.displayedPixelBuffer()
+    var image: CGImage?
+    let copied = pixels.map { VTCreateCGImageFromCVPixelBuffer($0, options: nil, imageOut: &image) == noErr } ?? false
     let result: [String: Any] = ["referenceOnlyReady": hiddenReady, "allEnqueues": a && b && c,
+        "copiedVisibleFrame": copied && image?.width == 64 && image?.height == 64,
         "visibleTailReady": recovery.nativeLayer!.isReadyForDisplay,
         "healthy": recovery.nativeLayer!.status != .failed && recovery.nativeLayer!.error == nil,
         "actualHostDeviceAppOperations": 0]

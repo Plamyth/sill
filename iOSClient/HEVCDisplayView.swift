@@ -2,6 +2,7 @@ import UIKit
 import AVFoundation
 import Combine
 import CoreMedia
+import VideoToolbox
 import SwiftUI
 import StreamProtocol
 
@@ -28,6 +29,10 @@ final class HEVCDisplayView: UIView {
     private var appIsBackgrounded = false
     private var waitingForForegroundIDR = false
     private var pendingLiveIDR: Data?
+    private var backgroundReturnPicture: CGImage?
+    private var backgroundReturnDeadline: TimeInterval?
+    private var backgroundReturnDeviceLocked = false
+    private var backgroundReturnExpiry: DispatchWorkItem?
 
     private var canRenderNativeMedia: Bool {
         (presentationVisible && window != nil) || rendersInPictureInPicture
@@ -38,6 +43,7 @@ final class HEVCDisplayView: UIView {
         return pictureInPictureBinding == nativeBinding
     }
     private let presentationShield = CALayer()
+    private let backgroundReturnLabel = UILabel()
     private var pendingNativePS: ParameterSets?
     /// epoch 없는 legacy에만 쓰는 IDR 슬롯. modern은 마지막 수신 화면까지의 GOP를 보존한다.
     private var pendingNativeIDR: Data?
@@ -156,8 +162,17 @@ final class HEVCDisplayView: UIView {
         super.init(frame: frame)
         backgroundColor = .black
         presentationShield.backgroundColor = UIColor.black.cgColor
+        presentationShield.contentsGravity = .resizeAspect
         presentationShield.zPosition = 90
         layer.addSublayer(presentationShield)
+        backgroundReturnLabel.layer.zPosition = presentationShield.zPosition + 1
+        backgroundReturnLabel.isHidden = true
+        backgroundReturnLabel.text = "Mac 화면을 다시 불러오는 중"
+        backgroundReturnLabel.font = .preferredFont(forTextStyle: .footnote)
+        backgroundReturnLabel.adjustsFontForContentSizeCategory = true
+        backgroundReturnLabel.textAlignment = .center
+        backgroundReturnLabel.textColor = .white
+        addSubview(backgroundReturnLabel)
         isUserInteractionEnabled = false
         layer.addSublayer(cursorLayer)
     }
@@ -206,6 +221,7 @@ final class HEVCDisplayView: UIView {
         CATransaction.setDisableActions(true)
         nativeLayer?.frame = bounds
         presentationShield.frame = bounds
+        backgroundReturnLabel.frame = bounds
         CATransaction.commit()
         placeCursor()   // rotation and letterbox changes move the video rect under it
         #if DEBUG
@@ -659,6 +675,7 @@ final class HEVCDisplayView: UIView {
     }
 
     private func suspendNativePresentation(keepingVisiblePicture: Bool = false) {
+        showBackgroundReturnPicture(nil)
         if !keepingVisiblePicture {
             // epoch 없는 legacy에는 같은 source임을 증명할 수 있는 복구 캐시를 만들지 않는다.
             guard case .epoch = nativeBinding else { invalidateNativeMedia(); return }
@@ -671,6 +688,7 @@ final class HEVCDisplayView: UIView {
 
     private func restoreNativePresentation(newActivation: Bool = false) {
         guard canRenderNativeMedia else { suspendNativePresentation(); return }
+        if presentationForeground && !appIsBackgrounded { showActiveBackgroundReturn() }
         if newActivation { mayReplayNativeGOP = true }
         if nativeRecoveryNeeded, nativeLayer != nil, recoveredDisplay == nil {
             invalidateNativeMedia(preservingRecovery: true)
@@ -716,14 +734,65 @@ final class HEVCDisplayView: UIView {
         onNeedsKeyframe?()
     }
 
+    func captureBackgroundReturnPicture() {
+        guard case .epoch = nativeBinding, !rendersInPictureInPicture, !frozen, !backgroundReturnDeviceLocked,
+              backgroundReturnDeadline == nil, presentation.admitted != nil else { return }
+        backgroundReturnDeadline = ProcessInfo.processInfo.systemUptime + 12
+        let expiry = DispatchWorkItem { [weak self] in self?.clearBackgroundReturnPicture() }
+        backgroundReturnExpiry = expiry
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(12), execute: expiry)
+        if #available(iOS 17.4, *), let pixels = nativeLayer?.sampleBufferRenderer.displayedPixelBuffer() {
+            var image: CGImage?
+            if VTCreateCGImageFromCVPixelBuffer(pixels, options: nil, imageOut: &image) == noErr {
+                backgroundReturnPicture = image
+            }
+        }
+    }
+
+    func setBackgroundReturnDeviceLocked(_ locked: Bool) {
+        backgroundReturnDeviceLocked = locked
+        if locked { clearBackgroundReturnPicture() }
+    }
+
+    private func clearBackgroundReturnPicture() {
+        backgroundReturnExpiry?.cancel()
+        backgroundReturnExpiry = nil
+        backgroundReturnDeadline = nil
+        backgroundReturnPicture = nil
+        showBackgroundReturnPicture(nil)
+    }
+
+    private func showActiveBackgroundReturn() {
+        guard let deadline = backgroundReturnDeadline else { return }
+        guard ProcessInfo.processInfo.systemUptime < deadline else {
+            clearBackgroundReturnPicture()
+            return
+        }
+        showBackgroundReturnPicture(backgroundReturnPicture, waiting: true)
+    }
+
+    private func showBackgroundReturnPicture(_ image: CGImage?, waiting: Bool = false) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        presentationShield.contents = image
+        presentationShield.backgroundColor = (waiting && image == nil ? UIColor(white: 0.14, alpha: 1) : UIColor.black).cgColor
+        backgroundReturnLabel.isHidden = !waiting || image != nil
+        CATransaction.commit()
+    }
+
     func prepareForAppBackground() {
+        captureBackgroundReturnPicture()
         appIsBackgrounded = true
-        guard case .epoch = nativeBinding, !rendersInPictureInPicture else { return }
+        guard case .epoch = nativeBinding, !rendersInPictureInPicture else {
+            clearBackgroundReturnPicture()
+            return
+        }
         awaitLiveKeyframe()
     }
 
     func resumeFromAppBackground() {
         appIsBackgrounded = false
+        if presentationForeground && canRenderNativeMedia { showActiveBackgroundReturn() }
         requestForegroundIDRIfReady()
     }
 
@@ -784,6 +853,7 @@ final class HEVCDisplayView: UIView {
             guard pictureInPictureBinding == nil,
                   case .epoch = nativeBinding, presentation.admitted != nil else { return }
             pictureInPictureBinding = nativeBinding
+            clearBackgroundReturnPicture()
         } else {
             guard pictureInPictureBinding != nil else { return }
             pictureInPictureBinding = nil
@@ -877,6 +947,7 @@ final class HEVCDisplayView: UIView {
         waitingForKeyframe = true
         recoveredDisplay = nil
         if !preservingRecovery {
+            clearBackgroundReturnPicture()
             waitingForForegroundIDR = appIsBackgrounded && !rendersInPictureInPicture
             pendingLiveIDR = nil
             pendingNativePS = nil
@@ -983,6 +1054,9 @@ final class HEVCDisplayView: UIView {
             recoveredPicture = true
         }
         presentationShield.isHidden = admitted != nil
+        if admitted != nil, presentationForeground, backgroundReturnExpiry != nil {
+            clearBackgroundReturnPicture()
+        }
         guard presentationForeground, window != nil, !waitingForKeyframe, let admitted else {
             inputPresentation = nil
             onPresentation?(nil)
