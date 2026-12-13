@@ -9,7 +9,9 @@ import StreamProtocol
         let target = CGRect(x: 200, y: 50, width: 1000, height: 800)
         var windows: [Operation.Window] = []
         var live: [UInt32: CGRect] = [:], effects: [String] = []
-        var allowed = true, pids: [Int32]? = [42], paused = 0
+        var allowed = true, trusted = true, pids: [Int32]? = [42], paused = 0
+        var frameOverride: ((UInt32) -> CGRect?)?, onPause: (() -> Void)?
+        var resolved: [UInt32] = [], snapshots = 0
         var moveOK = true, resizeOK = true, ignoredMove = false, ignoredResize = false, focusOK = true
         var onResize: (() -> Void)?, onMove: (() -> Void)?, onFrame: (() -> Void)?, onRaise: (() -> Void)?, onRestore: (() -> Void)?
         var reasons: [String] = []
@@ -19,9 +21,10 @@ import StreamProtocol
             live[id] = f
         }
         func operation() -> Operation {
-            Operation(runningPIDs: { self.pids }, windows: { self.windows }, axWindowCount: { _ in self.windows.count }, launch: { nil },
-                resolve: { Int($0.id) }, frame: { w, token in
+            Operation(runningPIDs: { self.pids }, windows: { self.snapshots += 1; return self.windows }, axWindowCount: { _ in self.windows.count }, launch: { nil },
+                resolve: { self.resolved.append($0.id); return Int($0.id) }, frame: { w, token in
                     self.onFrame?()
+                    if let frameOverride = self.frameOverride { return frameOverride(w.id) }
                     return token == Int(w.id) && self.windows.contains(where: { $0.id == w.id && $0.pid == w.pid }) ? self.live[w.id] : nil
                 }, move: { token, point in
                     self.effects.append("move:\(token)"); self.onMove?()
@@ -29,7 +32,7 @@ import StreamProtocol
                     return self.moveOK
                 }, raise: { token in self.effects.append("raise:\(token)"); self.onRaise?(); return true },
                 makeKey: { self.effects.append("key:\($0)") }, activate: { self.effects.append("activate:\($0)"); return true },
-                focused: { _, _ in self.focusOK }, pause: { self.paused += 1 }, reportFailure: { self.reasons.append($0) },
+                focused: { _, _ in self.focusOK }, pause: { self.paused += 1; self.onPause?() }, reportFailure: { self.reasons.append($0) },
                 restore: { w in
                     self.effects.append("restore:\(w.id)"); self.onRestore?()
                     if let i = self.windows.firstIndex(where: { $0.id == w.id }) { self.windows[i].isVisible = true }
@@ -41,12 +44,74 @@ import StreamProtocol
                 })
         }
         func run(_ id: UInt32? = nil, moving: Bool = true) async -> ApplicationActivationResult.Status {
-            await operation().perform(windowID: id, bounds: target, placement: moving ? .moveToSelectedDisplay : .preserve, current: { self.allowed })
+            await operation().perform(windowID: id, bounds: target, placement: moving ? .moveToSelectedDisplay : .preserve, current: { self.allowed && self.trusted })
         }
     }
     @MainActor static func main() async {
         var checks = 0
         func check(_ value: Bool, _ label: String) { checks += 1; precondition(value, label) }
+        if CommandLine.arguments.contains("--placement-settle-only") {
+            var failures = 0
+            func verify(_ value: Bool, _ label: String) {
+                checks += 1
+                if !value { failures += 1; print("FAIL " + label) }
+            }
+            for phase in ["move", "resize"] {
+                for scenario in ["nil1", "nil3", "nil5", "nil6", "forever nil", "current in read", "permission in read", "PID in read", "same PID replaced in read", "current during pause", "permission during pause", "PID during pause", "same PID replaced during pause", "invalid frame", "external frame", "wrong desired", "focus absent", "initial nil"] {
+                    let d = Desktop()
+                    d.add(frame: phase == "resize" ? CGRect(x: -1500, y: -800, width: 1400, height: 850) : nil)
+                    d.add(2, rank: 1)
+                    var stage = false, stageReads = 0
+                    let start = { stage = true }
+                    if phase == "move" { d.onMove = start } else { d.onResize = start }
+                    d.focusOK = scenario != "focus absent"
+                    d.frameOverride = { id in
+                        guard stage else { return scenario == "initial nil" ? nil : d.live[id] }
+                        stageReads += 1
+                        if scenario == "current in read" { d.allowed = false; return nil }
+                        if scenario == "permission in read" { d.trusted = false; return nil }
+                        if scenario == "PID in read" { d.pids = [43]; return nil }
+                        if scenario == "same PID replaced in read" { d.pids = nil; return nil }
+                        if scenario == "invalid frame" { return .null }
+                        if scenario == "external frame" { return d.live[id]?.offsetBy(dx: 1, dy: 1) }
+                        if scenario == "wrong desired" { return d.windows[0].frame }
+                        if scenario == "forever nil" || scenario.hasSuffix("during pause") { return nil }
+                        let nilCount = ["nil1": 1, "nil3": 3, "nil5": 5, "nil6": 6][scenario] ?? 0
+                        return stageReads <= nilCount ? nil : d.live[id]
+                    }
+                    d.onPause = {
+                        if scenario == "current during pause" { d.allowed = false }
+                        if scenario == "permission during pause" { d.trusted = false }
+                        if scenario == "PID during pause" { d.pids = [43] }
+                        if scenario == "same PID replaced during pause" { d.pids = nil }
+                    }
+                    let result = await d.run(9)
+                    if ["nil1", "forever nil"].contains(scenario) {
+                        print("TRACE phase=\(phase) scenario=\(scenario) status=\(result.rawValue) reasons=\(d.reasons) reads=\(stageReads) effects=\(d.effects)")
+                    }
+                    let success = ["nil1", "nil3", "nil5"].contains(scenario)
+                    verify((result == .activated) == success, phase + " result " + scenario)
+                    verify(d.resolved == [9] && d.snapshots == 2, "fixed exact identity, no reselect " + phase + " " + scenario)
+                    verify(d.effects.filter { $0 == "move:9" }.count <= 1 && d.effects.filter { $0 == "resize:9" }.count <= 1, "no repeated placement " + phase + " " + scenario)
+                    if success {
+                        verify(d.target.contains(d.live[9]!), "exact desired frame before foreground " + phase + " " + scenario)
+                        verify(d.effects.suffix(3) == ["raise:9", "key:9", "activate:42"], "foreground exactly once " + phase + " " + scenario)
+                    } else if scenario != "focus absent" {
+                        let expected = scenario == "initial nil" ? [] : [phase + ":9"]
+                        verify(d.effects == expected, "no extra effect after rejection " + phase + " " + scenario)
+                    }
+                    if ["nil6", "forever nil", "wrong desired"].contains(scenario) {
+                        verify(stageReads == 6 && d.paused == 5, "original six-read bound " + phase + " " + scenario)
+                    }
+                    if scenario.contains("in read") || scenario.contains("during pause") {
+                        verify(result == .refused && stageReads == 1, "revoked state stops reads and effects " + phase + " " + scenario)
+                    }
+                }
+            }
+            print("PLACEMENT_SETTLE checks=\(checks) failures=\(failures); fake OS only")
+            if failures > 0 { exit(1) }
+            return
+        }
         for exact in [false, true] {
             let d = Desktop(); d.add()
             check(await d.run(exact ? 9 : nil) == .activated, "exact or unique needs no rank")
