@@ -109,6 +109,9 @@ final class HEVCRegression: ViewBase {
     private var transitionPicture: UUID?
     private var pictureInPictureBinding: NativeBinding?
     private var inputPresentation: VisionPresentation.Ticket?
+    private var appIsBackgrounded = false
+    private var waitingForForegroundIDR = false
+    private var pendingLiveIDR: Data?
     private let presentationShield = AVSampleBufferDisplayLayer()
     private let cursorLayer = AVSampleBufferDisplayLayer()
     private var pendingNativePS: ParameterSets?
@@ -460,6 +463,58 @@ do {
 }
 do {
     let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
+    v.start(e, p, frame: frame(20))
+    var layerChanges = [Bool]()
+    v.onSampleBufferLayerChange = { layerChanges.append($0 != nil) }
+    v.setPresentationForeground(false)
+    v.prepareForAppBackground()
+    v.receiveFrame(frame(21), keyframe: true, epoch: e.id, peer: ObjectIdentifier(p))
+    v.receiveFrame(frame(22, keyframe: false), keyframe: false, epoch: e.id, peer: ObjectIdentifier(p))
+    finishFlushes()
+    check("앱 백그라운드에서는 입력과 이전 GOP 재생이 닫힘", v.proof == nil && v.cache == nil && v.requests == 0)
+    v.resumeFromAppBackground(); v.setPresentationForeground(true); finishFlushes()
+    check("동일 소스로 복귀하면 새 layer가 준비된 뒤 1회 IDR 요청", layerChanges == [false, true] && v.requests == 1)
+    v.receiveFrame(frame(23, keyframe: false), keyframe: false, epoch: e.id, peer: ObjectIdentifier(p))
+    check("복귀 직후 delta는 검증된 영상을 만들지 않음", v.proof == nil && v.lastPicture == frame(20))
+    v.receiveFrame(frame(24), keyframe: true, epoch: e.id, peer: ObjectIdentifier(p))
+    check("복귀 후 같은 peer와 epoch의 새 IDR로 영상과 입력 복구", v.proof?.epoch == e && v.lastPicture == frame(24))
+}
+do {
+    let v = HEVCRegression(), old = VideoEpoch(id: UUID()), next = VideoEpoch(id: UUID()), p = Peer()
+    v.start(old, p, frame: frame(25))
+    v.setPresentationForeground(false); v.prepareForAppBackground()
+    v.setPresentation(epoch: next, peer: ObjectIdentifier(p), modern: true)
+    v.receiveParameters(ParameterSets(), epoch: next.id, peer: ObjectIdentifier(p))
+    v.receiveFrame(frame(26), keyframe: true, epoch: next.id, peer: ObjectIdentifier(p))
+    v.resumeFromAppBackground(); v.setPresentationForeground(true); finishFlushes()
+    check("백그라운드에서 새 epoch가 와도 이전에 받은 프레임으로 입력 복구 금지",
+          v.proof == nil && v.cache == nil && v.requests == 1)
+}
+do {
+    let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
+    v.start(e, p, frame: frame(27)); v.setPresentationForeground(false)
+    v.receiveFrame(frame(28, keyframe: false), keyframe: false, epoch: e.id, peer: ObjectIdentifier(p))
+    v.deferDisplay = true
+    v.setPresentationForeground(true); finishFlushes()
+    v.receiveFrame(frame(29), keyframe: true, epoch: e.id, peer: ObjectIdentifier(p))
+    v.receiveFrame(frame(30), keyframe: true, epoch: e.id, peer: ObjectIdentifier(p))
+    v.deferDisplay = false
+    finishFlushes()
+    check("복구 중 받은 최신 IDR을 layer 교체 뒤 확인", v.proof?.epoch == e && v.lastPicture == frame(30) && v.requests == 0)
+}
+do {
+    let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
+    v.start(e, p, frame: frame(31))
+    v.setPictureInPictureActive(true); v.setPresentationForeground(false); v.prepareForAppBackground()
+    v.receiveFrame(frame(32, keyframe: false), keyframe: false, epoch: e.id, peer: ObjectIdentifier(p))
+    v.setPictureInPictureActive(false)
+    v.receiveFrame(frame(33, keyframe: false), keyframe: false, epoch: e.id, peer: ObjectIdentifier(p))
+    v.resumeFromAppBackground(); v.setPresentationForeground(true); finishFlushes()
+    check("백그라운드에서 PiP 종료 후 복귀하면 새 기준 프레임부터 복구",
+          v.proof == nil && v.cache == nil && v.requests == 1)
+}
+do {
+    let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
     v.start(e, p, frame: frame(9)); v.setPresentationForeground(false)
     v.receiveFrame(frame(10, keyframe: false), keyframe: false, epoch: e.id, peer: ObjectIdentifier(p))
     v.deferDisplay = true
@@ -533,7 +588,10 @@ do {
     v.start(e, p, frame: frame(50)); v.setPresentationForeground(false)
     v.receiveFrame(frame(51, keyframe: false), keyframe: false, epoch: e.id, peer: ObjectIdentifier(p))
     v.deferDisplay = true; v.setPresentationForeground(true); finishFlushes()
-    v.onNeedsKeyframe = {
+    v.onPresentation = { ticket in
+        guard ticket == nil else { return }
+        v.onPresentation = { ticket in v.proof = ticket }
+        v.proof = nil
         v.setPresentation(epoch: next, peer: ObjectIdentifier(p), modern: true)
         v.receiveParameters(ParameterSets(), epoch: next.id, peer: ObjectIdentifier(p))
     }
@@ -555,7 +613,10 @@ markers = ['private enum NativeBinding:', 'private var canRenderNativeMedia:', '
            'func applyLegacy(', 'func enqueueLegacy(',
            'private func invalidateNativeMedia(', 'private func rebuildNativeLayer()', 'private func readPresentation(',
            'func checkLayer(', 'func blank()', 'func clear()', 'func setFrozen(',
-           'private func loseNativeContinuity()', 'private func suspendNativePresentation(', 'private func restoreNativePresentation(', 'private func replayPreservedKeyframe()']
+           'private func loseNativeContinuity()', 'func prepareForAppBackground()', 'func resumeFromAppBackground()',
+           'private func awaitLiveKeyframe(',
+           'private func requestForegroundIDRIfReady()',
+           'private func suspendNativePresentation(', 'private func restoreNativePresentation(', 'private func replayPreservedKeyframe()']
 cache_type = extract(candidate_source, 'private struct NativeRecoveryGOP {')
 body = body.replace('    private var nativeBinding', cache_type + '\n    typealias NativeRecoveryGOPForTest = NativeRecoveryGOP\n    private var nativeBinding', 1).replace('private struct NativeRecoveryGOP', 'struct NativeRecoveryGOP')
 vision = inputs['visionOSClient/VisionPresentation.swift'].decode().replace('import StreamProtocol', '')
@@ -579,7 +640,7 @@ result.update(source_sha256=source_sha, exit=run.returncode,
 print(f"현재 소스: {result['checks']}개 중 {len(result['failures'])}개 실패; SHA-256 {source_sha}")
 for failure in result['failures']:
     print('  실패: '+failure)
-if run.returncode != 0 or result['failures'] or result['checks'] != 61:
+if run.returncode != 0 or result['failures'] or result['checks'] != 68:
     raise SystemExit(run.returncode or 1)
 
 if args.avfoundation:

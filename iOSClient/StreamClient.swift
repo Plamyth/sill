@@ -1268,6 +1268,11 @@ final class StreamClient: ObservableObject {
     private var browsing = false
     /// The app is in the background (UIApplication's notifications). Main thread.
     private var appInBackground = UIApplication.shared.applicationState == .background
+    #if os(iOS)
+    // The control client holds one app-wide assertion across a short switch between apps.
+    private var backgroundReturnTask = UIBackgroundTaskIdentifier.invalid
+    private var backgroundReturnDeadline: DispatchWorkItem?
+    #endif
     /// Sill runs as in the foreground (PictureInPicturePolicy.running): the app is not in the background, or
     /// this window's picture is in Picture in Picture, which keeps it running (#291). The automatic reconnect
     /// dials a listed row, and a failed browser is made again, only then (issue #69); and a return from a
@@ -2911,6 +2916,14 @@ final class StreamClient: ObservableObject {
         let initialAppState = UIApplication.shared.applicationState
         setAppPresentationForeground(initialAppState == .active, visible: initialAppState != .background)
         NotificationCenter.default.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+            #if os(iOS)
+            self?.endBackgroundReturnTask()
+            self?.displayView.resumeFromAppBackground()
+            if self?.appInBackground == true {
+                self?.resetLiveness()
+                self?.cameForward()
+            }
+            #endif
             self?.setAppPresentationForeground(true)
             #if os(iOS)
             self?.resumeIPadSentryReturn()
@@ -2920,6 +2933,7 @@ final class StreamClient: ObservableObject {
         NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             self?.visionInputPermit = nil
             #if os(iOS)
+            self?.beginBackgroundReturnTask()
             self?.suspendIPadSentryReturn()
             self?.suspendExtendedDesktopIntent()
             #endif
@@ -2933,6 +2947,10 @@ final class StreamClient: ObservableObject {
         }
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             self?.setAppPresentationForeground(false)
+            #if os(iOS)
+            self?.displayView.prepareForAppBackground()
+            self?.limitBackgroundReturnTask()
+            #endif
             self?.wentToBackground()
         }
         #endif
@@ -2944,6 +2962,30 @@ final class StreamClient: ObservableObject {
         sound.onRouteMuted = { [weak self] in self?.headphonesOut() }
         observePictureActivation()
     }
+
+    #if os(iOS)
+    private func beginBackgroundReturnTask() {
+        guard !isSecondaryScene, connected, active != .none, backgroundReturnTask == .invalid else { return }
+        backgroundReturnTask = UIApplication.shared.beginBackgroundTask(withName: "Finish remote window transition") {
+            self.endBackgroundReturnTask()
+        }
+    }
+
+    private func limitBackgroundReturnTask() {
+        guard backgroundReturnTask != .invalid, backgroundReturnDeadline == nil else { return }
+        let deadline = DispatchWorkItem { [weak self] in self?.endBackgroundReturnTask() }
+        backgroundReturnDeadline = deadline
+        DispatchQueue.main.asyncAfter(deadline: .now() + 12, execute: deadline)
+    }
+
+    private func endBackgroundReturnTask() {
+        let task = backgroundReturnTask
+        backgroundReturnTask = .invalid
+        backgroundReturnDeadline?.cancel()
+        backgroundReturnDeadline = nil
+        if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
+    }
+    #endif
 
     // MARK: - The picture's recovery
 
@@ -2961,6 +3003,10 @@ final class StreamClient: ObservableObject {
             center.addObserver(forName: name, object: nil, queue: .main) { [weak self] note in
                 guard let self, ours(note) else { return }
                 #if os(iOS)
+                if self.workspaceWindowsManaged, let scene = self.displayView.window?.windowScene,
+                   scene.activationState == .foregroundActive, self.appInForeground {
+                    self.setWorkspaceSceneForeground(true, visible: true)
+                }
                 if self.isSecondaryScene {
                     if note.name == UIScene.didActivateNotification { self.setSecondarySceneForeground(true) }
                     guard self.secondarySceneForeground else { return }
@@ -5788,6 +5834,9 @@ final class StreamClient: ObservableObject {
     }
 
     private func finishDisconnect() {
+        #if os(iOS)
+        endBackgroundReturnTask()
+        #endif
         freshPictureWait = nil
         reconnect = nil
         reconnectCheck?.cancel()
@@ -5966,6 +6015,7 @@ final class StreamClient: ObservableObject {
     /// vanish for another 3 s. Main thread.
     func tearDown(status: String, restartSearch: Bool = true) {
         #if os(iOS)
+        endBackgroundReturnTask()
         cancelOwnerWiredResolution()
         ownerWiredSession = nil
         #endif
