@@ -50,6 +50,14 @@ final class NativeDisplayApplicationActivation {
         let windows = content.windows
         guard Set(windows.map(\.windowID)).count == windows.count else { return nil }
         windowsByID = Dictionary(uniqueKeysWithValues: windows.map { ($0.windowID, $0) })
+        var minimizedStates: [UInt32: Bool] = [:]
+        if needsWindowOrder, let pid = application?.processIdentifier {
+            for window in windows where window.owningApplication?.processID == pid &&
+                !window.isOnScreen && WindowCatalog.isShareableWindow(window) {
+                guard let state = sizer.minimizedState(for: window) else { return nil }
+                minimizedStates[window.windowID] = state
+            }
+        }
         let frames = displayFrames?()
         let front = needsWindowOrder ? CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] : nil
         var ranks: [UInt32: (pid: Int32, rank: Int)] = [:]
@@ -77,7 +85,7 @@ final class NativeDisplayApplicationActivation {
                   allByPID[pid, default: []].insert(id).inserted else { completeAll = false; continue }
         }
         let result = windows.map { window in
-            let appWindow = WindowCatalog.isShareableWindow(window)
+            let appWindow = WindowCatalog.isShareableWindow(window) && minimizedStates[window.windowID] != false
             let visible = appWindow && window.isOnScreen && window.windowLayer == 0
             let frame = visible ? (WindowSizer.liveBounds(of: window.windowID) ?? .null) : (appWindow ? window.frame : .null)
             let source = frames.flatMap { frames in WindowDisplayScope.owner(of: frame, displays: frames).flatMap { frames[$0] } }
@@ -157,20 +165,33 @@ final class NativeDisplayApplicationActivation {
 
     func perform(_ request: ActivateApplication, bounds: CGRect,
                  current isCurrent: @escaping @MainActor () -> Bool) async -> ApplicationActivationResult.Status {
+        func report(_ reason: String) {
+            print("[AppActivation] requestID=\(request.requestID.uuidString) reason=\(reason) scope=\(request.windowID == nil ? "app" : "window") displayScoped=\(request.displayID != nil && request.displayInventoryID != nil) windowID=\(request.windowID.map(String.init) ?? "-") displayID=\(request.displayID.map(String.init) ?? "-")")
+        }
         let physicalFrames = request.moveWindowToSelectedDisplay == true ? displayFrames?() : nil
         let current: @MainActor () -> Bool = {
-            isCurrent() && AXIsProcessTrusted() && CGPreflightScreenCaptureAccess() &&
-                (request.moveWindowToSelectedDisplay != true || (physicalFrames != nil && self.displayFrames?() == physicalFrames))
+            guard isCurrent() else { report("native-current"); return false }
+            guard AXIsProcessTrusted() else { report("native-accessibility"); return false }
+            guard CGPreflightScreenCaptureAccess() else { report("native-screen-access"); return false }
+            guard request.moveWindowToSelectedDisplay != true || (physicalFrames != nil && self.displayFrames?() == physicalFrames) else {
+                report("native-display-inventory"); return false
+            }
+            return true
         }
-        guard request.hasValidDisplayScope, current() else { return .refused }
+        guard request.hasValidDisplayScope else { report("native-display-scope"); return .refused }
+        guard current() else { return .refused }
         if request.moveWindowToSelectedDisplay == true {
-            guard let id = request.displayID, physicalFrames?[id] == bounds else { return .refused }
+            guard let id = request.displayID, physicalFrames?[id] == bounds else { report("native-display-bounds"); return .refused }
         }
         needsWindowOrder = request.moveWindowToSelectedDisplay == true && request.windowID == nil
         let apps = NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).filter { !$0.isTerminated }
         if apps.count == 1 { application = apps[0] }
         var observedPreDispatchIDs: Set<UInt32> = []
-        let operation = Operation(runningPIDs: { self.runningPIDs() }, windows: { await self.snapshot() },
+        let operation = Operation(runningPIDs: {
+            let pids = self.runningPIDs()
+            if let app = self.application, pids != [app.processIdentifier] { report("native-pid-identity") }
+            return pids
+        }, windows: { await self.snapshot() },
         axWindowCount: { self.axWindowCount($0) }, launch: { [self] in
             guard current(), let expected = self.runningPIDs(), expected.count <= 1 else { return nil }
             if let pid = expected.first {
@@ -237,9 +258,8 @@ final class NativeDisplayApplicationActivation {
             let element = AXUIElementCreateApplication(pid)
             AXUIElementSetMessagingTimeout(element, 0.05)
             return AXUIElementSetAttributeValue(element, kAXFrontmostAttribute as CFString, kCFBooleanTrue) == .success
-        }, focused: { WindowSizer.hasKeyboardFocus($0, pid: $1) }, pause: { try? await Task.sleep(for: .milliseconds(100)) }, reportFailure: { reason in
-            print("[AppActivation] requestID=\(request.requestID.uuidString) reason=\(reason) scope=\(request.windowID == nil ? "app" : "window") displayScoped=\(request.displayID != nil && request.displayInventoryID != nil) windowID=\(request.windowID.map(String.init) ?? "-") displayID=\(request.displayID.map(String.init) ?? "-")")
-        }, preDispatchWindowIDs: { observedPreDispatchIDs }, restore: { window in
+        }, focused: { WindowSizer.hasKeyboardFocus($0, pid: $1) }, pause: { try? await Task.sleep(for: .milliseconds(100)) }, reportFailure: report,
+        preDispatchWindowIDs: { observedPreDispatchIDs }, restore: { window in
             await self.restore(window, bounds: bounds, moving: request.moveWindowToSelectedDisplay == true, current: current)
         }, frameInDisplay: { self.inDisplay($0, bounds: bounds) },
         resize: { WindowSizer.setSize($0, $1) == .success })
