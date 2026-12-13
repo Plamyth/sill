@@ -155,11 +155,24 @@ struct DisplayScopedApplicationActivation<Element> {
                     guard let source = window.sourceBounds, Self.valid(source), initial == window.frame,
                           let desired = Self.placement(of: initial, from: belongs(initial) ? bounds : source, to: bounds) else { return failed("placement-source") }
                     var expected = initial
-                    func unchanged() -> Bool {
-                        current() && runningPIDs() == [pid] && frame(window, element) == expected && current() && runningPIDs() == [pid]
+                    func unchanged(_ stage: String) async -> Bool {
+                        for read in 0..<6 {
+                            guard current() else { reportFailure(stage + "-current"); return false }
+                            guard runningPIDs() == [pid] else { reportFailure(stage + "-pid"); return false }
+                            let live = frame(window, element)
+                            guard current() else { reportFailure(stage + "-current"); return false }
+                            guard runningPIDs() == [pid] else { reportFailure(stage + "-pid"); return false }
+                            if let live {
+                                guard Self.valid(live), live == expected else { reportFailure(stage + "-frame-changed"); return false }
+                                return true
+                            }
+                            if read < 5 { await pause() }
+                        }
+                        reportFailure(stage + "-frame-unavailable")
+                        return false
                     }
                     if desired.size != initial.size {
-                        guard unchanged() else { return .refused }
+                        guard await unchanged("preresize") else { return .refused }
                         guard resize(element, desired.size) else { return failed("resize") }
                         var settled: CGRect?
                         for read in 0..<6 {
@@ -177,7 +190,7 @@ struct DisplayScopedApplicationActivation<Element> {
                         expected = settled
                     }
                     if expected.origin != desired.origin {
-                        guard unchanged() else { return .refused }
+                        guard await unchanged("premove") else { return .refused }
                         guard move(element, desired.origin) else { return failed("placement") }
                         var settled = false
                         for read in 0..<6 {

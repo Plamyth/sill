@@ -50,6 +50,61 @@ import StreamProtocol
     @MainActor static func main() async {
         var checks = 0
         func check(_ value: Bool, _ label: String) { checks += 1; precondition(value, label) }
+        if CommandLine.arguments.contains("--premove-readback-only") {
+            var failures = 0
+            func verify(_ value: Bool, _ label: String) {
+                checks += 1
+                if !value { failures += 1; print("FAIL " + label) }
+            }
+            for exact in [false, true] {
+                for phase in ["move", "resize"] {
+                    for scenario in ["nil1", "nil5", "nil6", "changed", "invalid", "current", "PID", "instance", "pause current", "pause PID"] {
+                        let d = Desktop()
+                        d.add(frame: phase == "resize" ? CGRect(x: -1500, y: -800, width: 1400, height: 850) : nil)
+                        var reads = 0, preReads = 0
+                        d.frameOverride = { id in
+                            reads += 1
+                            if reads == 1 || !d.effects.isEmpty { return d.live[id] }
+                            preReads += 1
+                            if scenario == "current" { d.allowed = false; return d.live[id] }
+                            if scenario == "PID" { d.pids = [43]; return d.live[id] }
+                            if scenario == "instance" { d.pids = nil; return d.live[id] }
+                            if scenario == "changed" { return d.live[id]?.offsetBy(dx: 1, dy: 0) }
+                            if scenario == "invalid" { return .null }
+                            let count = ["nil1": 1, "nil5": 5, "nil6": 6][scenario] ?? 6
+                            return preReads <= count ? nil : d.live[id]
+                        }
+                        d.onPause = {
+                            if scenario == "pause current" { d.allowed = false }
+                            if scenario == "pause PID" { d.pids = [43] }
+                        }
+                        let result = await d.run(exact ? 9 : nil)
+                        let success = scenario == "nil1" || scenario == "nil5"
+                        verify((result == .activated) == success, "same original identity/frame before effect " + phase + " " + scenario)
+                        verify(d.resolved == [9] && d.snapshots == 2, "no resolve or candidate refresh " + phase + " " + scenario)
+                        if success {
+                            verify(d.effects.filter { $0 == "move:9" }.count == 1 && d.effects.suffix(3) == ["raise:9", "key:9", "activate:42"], "one move and foreground " + phase + " " + scenario)
+                            verify(d.paused == (scenario == "nil1" ? 1 : 5), "bounded nil reads " + phase + " " + scenario)
+                        } else {
+                            verify(result == .refused && d.effects.isEmpty, "refusal before any effect " + phase + " " + scenario)
+                            let reason: String
+                            switch scenario {
+                            case "current", "pause current": reason = "current"
+                            case "PID", "instance", "pause PID": reason = "pid"
+                            case "changed", "invalid": reason = "frame-changed"
+                            default: reason = "frame-unavailable"
+                            }
+                            verify(d.reasons == ["pre" + phase + "-" + reason], "classified refusal " + phase + " " + scenario)
+                            if scenario == "nil6" { verify(preReads == 6 && d.paused == 5, "six-read exhaustion") }
+                        }
+                        if !exact && phase == "move" { print("TRACE premove scenario=\(scenario) status=\(result.rawValue) reasons=\(d.reasons) reads=\(preReads) effects=\(d.effects)") }
+                    }
+                }
+            }
+            print("PREMOVE_READBACK checks=\(checks) failures=\(failures); inert OS callbacks only")
+            if failures > 0 { exit(1) }
+            return
+        }
         if CommandLine.arguments.contains("--placement-settle-only") {
             var failures = 0
             func verify(_ value: Bool, _ label: String) {
