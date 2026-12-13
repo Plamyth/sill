@@ -675,7 +675,7 @@ final class HEVCDisplayView: UIView {
     }
 
     private func suspendNativePresentation(keepingVisiblePicture: Bool = false) {
-        showBackgroundReturnPicture(nil)
+        showBackgroundReturnPicture(nil, neutral: hasActiveBackgroundReturn)
         if !keepingVisiblePicture {
             // epoch 없는 legacy에는 같은 source임을 증명할 수 있는 복구 캐시를 만들지 않는다.
             guard case .epoch = nativeBinding else { invalidateNativeMedia(); return }
@@ -736,12 +736,13 @@ final class HEVCDisplayView: UIView {
 
     func captureBackgroundReturnPicture() {
         guard case .epoch = nativeBinding, !rendersInPictureInPicture, !frozen, !backgroundReturnDeviceLocked,
-              backgroundReturnDeadline == nil, presentation.admitted != nil else { return }
+              backgroundReturnDeadline == nil else { return }
         backgroundReturnDeadline = ProcessInfo.processInfo.systemUptime + 12
         let expiry = DispatchWorkItem { [weak self] in self?.clearBackgroundReturnPicture() }
         backgroundReturnExpiry = expiry
         DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(12), execute: expiry)
-        if #available(iOS 17.4, *), let pixels = nativeLayer?.sampleBufferRenderer.displayedPixelBuffer() {
+        if #available(iOS 17.4, *), presentation.admitted != nil,
+           let pixels = nativeLayer?.sampleBufferRenderer.displayedPixelBuffer() {
             var image: CGImage?
             if VTCreateCGImageFromCVPixelBuffer(pixels, options: nil, imageOut: &image) == noErr {
                 backgroundReturnPicture = image
@@ -762,20 +763,24 @@ final class HEVCDisplayView: UIView {
         showBackgroundReturnPicture(nil)
     }
 
+    private var hasActiveBackgroundReturn: Bool {
+        backgroundReturnDeadline.map { ProcessInfo.processInfo.systemUptime < $0 } ?? false
+    }
+
     private func showActiveBackgroundReturn() {
-        guard let deadline = backgroundReturnDeadline else { return }
-        guard ProcessInfo.processInfo.systemUptime < deadline else {
+        guard backgroundReturnDeadline != nil else { return }
+        guard hasActiveBackgroundReturn else {
             clearBackgroundReturnPicture()
             return
         }
         showBackgroundReturnPicture(backgroundReturnPicture, waiting: true)
     }
 
-    private func showBackgroundReturnPicture(_ image: CGImage?, waiting: Bool = false) {
+    private func showBackgroundReturnPicture(_ image: CGImage?, waiting: Bool = false, neutral: Bool = false) {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         presentationShield.contents = image
-        presentationShield.backgroundColor = (waiting && image == nil ? UIColor(white: 0.14, alpha: 1) : UIColor.black).cgColor
+        presentationShield.backgroundColor = ((neutral || waiting && image == nil) ? UIColor(white: 0.14, alpha: 1) : UIColor.black).cgColor
         backgroundReturnLabel.isHidden = !waiting || image != nil
         CATransaction.commit()
     }
@@ -788,6 +793,9 @@ final class HEVCDisplayView: UIView {
             return
         }
         awaitLiveKeyframe()
+        // A scene animation can make Sill visible before the active notification. It may show a
+        // neutral cover during that interval, but only an active scene may reveal the saved image.
+        showBackgroundReturnPicture(nil, neutral: hasActiveBackgroundReturn)
     }
 
     func resumeFromAppBackground() {
@@ -867,7 +875,7 @@ final class HEVCDisplayView: UIView {
         guard case .epoch(let binding, let expected) = nativeBinding, binding.id == epoch, expected == peer,
               ps.encoded().count <= StreamMessage.maxOtherHostPayload else { return }
         if let prior = pendingNativePS, prior.encoded() != ps.encoded() {
-            invalidateNativeMedia()
+            invalidateNativeMedia(keepingReturnCover: true)
             // 외부 철회 callback이 source를 바꿨다면 이 패킷의 자료를 다시 넣지 않는다.
             guard nativeBinding == .epoch(binding, expected) else { return }
         }
@@ -923,7 +931,7 @@ final class HEVCDisplayView: UIView {
         }
     }
 
-    private func invalidateNativeMedia(preservingRecovery: Bool = false) {
+    private func invalidateNativeMedia(preservingRecovery: Bool = false, keepingReturnCover: Bool = false) {
         // 이전 layer와 observer 정리를 외부 callback보다 먼저 확정한다. 중첩 철회는 기존 barrier를 유지한다.
         let old = nativeLayer
         nativeLayer = nil
@@ -947,7 +955,12 @@ final class HEVCDisplayView: UIView {
         waitingForKeyframe = true
         recoveredDisplay = nil
         if !preservingRecovery {
-            clearBackgroundReturnPicture()
+            if keepingReturnCover && hasActiveBackgroundReturn {
+                backgroundReturnPicture = nil
+                showBackgroundReturnPicture(nil, waiting: presentationForeground && !appIsBackgrounded, neutral: true)
+            } else {
+                clearBackgroundReturnPicture()
+            }
             waitingForForegroundIDR = appIsBackgrounded && !rendersInPictureInPicture
             pendingLiveIDR = nil
             pendingNativePS = nil
