@@ -58,7 +58,7 @@ methods = ['func subscribeToMenus()', 'func fetchTopMenu(', 'func fetchMenu(_ ro
            'private var applicationActivationUnavailableReason:', 'private func observeApplicationActivationCatalog(', 'private func captureApplicationActivationTarget()',
            'func activateApplication(', 'private func receiveApplicationActivation(', 'private func cancelApplicationActivation(',
            'private func expireApplicationActivation(', 'var orderedWindows:', 'var activationWindows:',
-           'func moveWindow(', 'func otherMacWindows(', 'private func showGlobalWindowFocusFeedback(', 'private func invalidatePresentedInput()']
+           'func moveWindow(', 'func canCommandWindow(', 'func otherMacWindows(', 'private func showGlobalWindowFocusFeedback(', 'private func invalidatePresentedInput()']
 selected = select_platform('\n'.join(extract(source, m) for m in methods), vision=False, ios=True)
 fields = extract(source, 'private struct MenuTarget:') + '''
     private var menuTarget: MenuTarget?
@@ -666,6 +666,7 @@ func check(_ ok: @autoclosure () -> Bool, _ name: String) {
         move.showActivationEpoch(e)
         move.activationCatalog(e, peer: movePeer, activationIDs: [42], additionalWindows: extra, moveWindow: 1)
         check(move.activationWindows.contains(where: { $0.id == 43 }), "move-capable host exposes exact foreign window")
+        check(move.canCommandWindow(42) && !move.canCommandWindow(43), "foreign window only exposes move/focus, not native close/minimize/zoom")
         move.activateApplication(bundleID: "com.apple.finder", windowID: 43)
         await drain(move)
         let moveRequest = payload(movePeer.writes.last!, ActivateApplication.self)

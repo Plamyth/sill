@@ -6404,6 +6404,7 @@ final class StreamClient: ObservableObject {
     /// re-check of the spacing before is over.
     /// The bar's long-press menu: close, minimize or full-screen a window on the Mac.
     func command(_ action: WindowCommand.Action, window id: UInt32) {
+        guard canCommandWindow(id) else { return }
         noteAction()
         onCaretMayMove?()
         sendAfterInput(.windowCommand, Wire.encode(WindowCommand(id: id, action: action)))
@@ -6422,6 +6423,12 @@ final class StreamClient: ObservableObject {
     var activationWindows: [WindowInfo] {
         guard !moveWindowToSelectedDisplayAvailable, let ids = applicationActivationWindowIDs else { return orderedWindows }
         return orderedWindows.filter { ids.contains($0.id) }
+    }
+
+    func canCommandWindow(_ id: UInt32) -> Bool {
+        guard !isSecondaryScene else { return false }
+        if moveWindowToSelectedDisplayAvailable { return applicationActivationWindowIDs?.contains(id) == true }
+        return applicationActivationWindowIDs?.contains(id) != false
     }
 
     /// Reorders the visible strip while leaving the other monitors' slots in place.
