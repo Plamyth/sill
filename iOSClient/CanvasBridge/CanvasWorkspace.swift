@@ -435,30 +435,145 @@ struct CanvasWorkspace: View {
     private var toolbar: some View {
         ViewThatFits(in:.horizontal) {
             HStack(spacing:8) {
-                ForEach(CanvasMode.allCases,id:\.self) { mode in
-                    Button(mode.rawValue) { store.mode = mode }
-                        .buttonStyle(.borderedProminent)
-                        .tint(store.mode == mode ? .blue : .gray)
-                }
-                CanvasInkHistoryButtons(history: store.inkHistory).disabled(store.documentEditingBlocked)
-                toolsMenu
+                modeButtons(compact:false)
+                quickTools(compact:false)
+                inkHistoryButtons
+                toolsMenu()
                 inboxLabel
-                sendButton
+                sendButton()
             }.fixedSize(horizontal:true,vertical:false)
-            HStack(spacing:8) {
-                toolsMenu
-                CanvasInkHistoryButtons(history: store.inkHistory).disabled(store.documentEditingBlocked).labelStyle(.iconOnly)
-                inboxLabel
-                Spacer(minLength:0)
-                sendButton.labelStyle(.iconOnly)
-            }
+            compactToolbar(showModeAndHistory:true).fixedSize(horizontal:true,vertical:false)
+            compactToolbar(showModeAndHistory:false).fixedSize(horizontal:true,vertical:false)
+            compactToolbar(showModeAndHistory:false, grouped:true)
         }
-        .padding(10)
+        .padding(.horizontal,8)
+        .padding(.vertical,10)
         .background(Color(uiColor:.secondarySystemBackground))
     }
 
-    private var toolsMenu: some View {
-        Menu("도구",systemImage:"slider.horizontal.3") {
+    private func compactToolbar(showModeAndHistory: Bool, grouped: Bool = false) -> some View {
+        HStack(spacing:4) {
+            if showModeAndHistory {
+                modeButtons(compact:true)
+            } else {
+                Menu {
+                    modePicker
+                } label: {
+                    toolbarLabel("그리기 도구", icon:modeIcon(store.mode), compact:true)
+                }
+                .accessibilityValue(store.mode.rawValue)
+            }
+            quickTools(compact:true, grouped:grouped)
+            if showModeAndHistory { inkHistoryButtons.labelStyle(.iconOnly) }
+            toolsMenu(compact:true, includeHistory:!showModeAndHistory)
+            sendButton(compact:true)
+        }
+    }
+
+    private func modeButtons(compact: Bool) -> some View {
+        ForEach(CanvasMode.allCases,id:\.self) { mode in
+            Button { store.mode = mode } label: {
+                toolbarLabel(mode.rawValue, icon:modeIcon(mode), compact:compact)
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(store.mode == mode ? .blue : .gray)
+            .accessibilityAddTraits(store.mode == mode ? .isSelected : [])
+        }
+    }
+
+    private func modeIcon(_ mode: CanvasMode) -> String {
+        switch mode {
+        case .pen: return "pencil.tip"
+        case .eraser: return "eraser"
+        case .lasso: return "lasso"
+        case .select: return "arrow.up.and.down.and.arrow.left.and.right"
+        }
+    }
+
+    private var modePicker: some View {
+        Picker("그리기 도구",selection:$store.mode) {
+            ForEach(CanvasMode.allCases,id:\.self) { Text($0.rawValue).tag($0) }
+        }
+    }
+
+    private var inkHistoryButtons: some View {
+        CanvasInkHistoryButtons(history:store.inkHistory).disabled(store.documentEditingBlocked)
+    }
+
+    @ViewBuilder
+    private func quickTools(compact: Bool, grouped: Bool = false) -> some View {
+        switch store.mode {
+        case .pen:
+            if grouped { penSettingsMenu(compact:true) }
+            else { quickPenControls }
+        case .lasso:
+            if grouped {
+                Menu {
+                    inkSelectionTools()
+                } label: {
+                    toolbarLabel("선택한 획", icon:"wand.and.stars", compact:true)
+                }
+            } else {
+                inkSelectionTools(compact:compact)
+            }
+        case .select:
+            if grouped {
+                Menu {
+                    cardTools()
+                } label: {
+                    toolbarLabel("카드 도구", icon:"point.3.connected.trianglepath.dotted", compact:true)
+                }
+            } else {
+                cardTools(compact:compact)
+            }
+        case .eraser:
+            EmptyView()
+        }
+    }
+
+    private var inkSelectionToolsDisabled: Bool {
+        store.mode != .lasso || store.inkSelection.isEmpty || store.inkBusy || store.documentEditingBlocked
+    }
+
+    private func inkSelectionTools(compact: Bool = false) -> some View {
+        Group {
+            Button { Task { await store.proposeHandwriting(selectedOnly:true) } } label: {
+                toolbarLabel("선택한 글자 인식", icon:"text.viewfinder", compact:compact)
+            }
+            Button { store.proposeInkShape() } label: {
+                toolbarLabel("선택한 획 도형 보정", icon:"wand.and.stars", compact:compact)
+            }.accessibilityIdentifier("canvasProposeInkShape")
+            Button { Task { await store.proposeInkMath() } } label: {
+                toolbarLabel("선택한 수식 계산", icon:"function", compact:compact)
+            }.accessibilityIdentifier("canvasProposeInkMath")
+        }.disabled(inkSelectionToolsDisabled)
+    }
+
+    private func cardTools(compact: Bool = false) -> some View {
+        Group {
+            Button { store.addNode(.note) } label: {
+                toolbarLabel("메모 추가", icon:"square.and.pencil", compact:compact)
+            }
+            Button { store.beginLink() } label: {
+                toolbarLabel("화살표 연결", icon:"arrow.right", compact:compact)
+            }.disabled(store.selectedNode == nil)
+            Button { store.beginChildLink() } label: {
+                toolbarLabel("하위 요소 연결", icon:"point.3.connected.trianglepath.dotted", compact:compact)
+            }.disabled(store.selectedNode == nil)
+        }.disabled(store.documentEditingBlocked)
+    }
+
+    private func toolbarLabel(_ title: String, icon: String, compact: Bool) -> some View {
+        Group {
+            if compact { Label(title, systemImage:icon).labelStyle(.iconOnly) }
+            else { Label(title, systemImage:icon) }
+        }
+        .frame(minWidth:44,minHeight:44)
+        .contentShape(Rectangle())
+    }
+
+    private func toolsMenu(compact: Bool = false, includeHistory: Bool = false) -> some View {
+        Menu {
             if canvasVaultBlocked {
                 Button("Obsidian 충돌 자료 비교·명시 조정") { Task { await readCanvasConflictNote() } }
                     .disabled(canvasSyncBusy || store.inkBusy || store.vaultInputBusy)
@@ -503,10 +618,9 @@ struct CanvasWorkspace: View {
                 Task { await loadVaultEntries() }
             }.disabled(store.documentEditingBlocked)
             Divider()
-            Picker("그리기 도구",selection:$store.mode) {
-                ForEach(CanvasMode.allCases,id:\.self) { Text($0.rawValue).tag($0) }
-            }
-            penSettingsMenu
+            modePicker
+            if includeHistory { inkHistoryButtons }
+            penSettingsMenu()
             Menu("용지 · " + ((try? CanvasPagePaper.pattern(in:store.scene))?.label ?? "설정 확인")) {
                 ForEach(CanvasPagePaper.Pattern.allCases,id:\.rawValue) { pattern in
                     Button(pattern.label) { store.applyPagePaper(pattern) }
@@ -528,22 +642,13 @@ struct CanvasWorkspace: View {
             .accessibilityValue(store.eraserStyle == .partial ? store.eraserSize.label : "획 전체 지우기에서는 적용되지 않음")
             .accessibilityHint("CCR에서 정한 캔버스 포인트 단위이며 확대 비율에 따라 표시 크기가 달라집니다.")
             .accessibilityIdentifier("canvasPartialEraserSize")
-            Button("선택한 획 도형 보정",systemImage:"wand.and.stars") { store.proposeInkShape() }
-                .disabled(store.inkSelection.isEmpty || store.inkBusy || store.mode != .lasso)
-                .accessibilityIdentifier("canvasProposeInkShape")
-            Button("선택한 수식 계산",systemImage:"function") { Task { await store.proposeInkMath() } }
-                .disabled(store.inkSelection.isEmpty || store.mode != .lasso || store.inkBusy)
-                .accessibilityIdentifier("canvasProposeInkMath")
-            Button("상자") { store.addNode(.box) }
-            Button("메모") { store.addNode(.note) }
             Button("손글씨 찾기",systemImage:"magnifyingglass") {
                 store.cancelHandwritingSearch()
                 handwritingSearchOwner = store.captureHandwritingSearchOwner()
                 handwritingSearchOpen = handwritingSearchOwner != nil
             }.disabled(store.hierarchyFocusRootID != nil || store.hierarchyOutlineVisible)
             Button("글자 인식") { Task { await store.proposeHandwriting() } }
-            Button("선택한 글자 인식") { Task { await store.proposeHandwriting(selectedOnly:true) } }
-                .disabled(store.inkSelection.isEmpty)
+            inkSelectionTools()
             Button("원본 획 간격 편집") { inkSpacing.cancel(); inkSpacingOpen = true }
                 .disabled(!store.canProposeInkSpacing)
                 .accessibilityIdentifier("canvasInkSpacingOpen")
@@ -557,8 +662,8 @@ struct CanvasWorkspace: View {
                 .disabled(!inkTextEditing.canRedo)
                 .accessibilityIdentifier("canvasInkTextDeleteRedo")
             Button("음성 설명",systemImage:"mic") { dictationOpen = true }
-            Button("화살표") { store.beginLink() }.disabled(store.selectedNode == nil)
-            Button("하위 요소 연결") { store.beginChildLink() }.disabled(store.selectedNode == nil)
+            Button("상자") { store.addNode(.box) }
+            cardTools()
             foldButton
             CanvasHierarchyFocusMenu(store:store)
             CanvasCardMergeMenu(store:store)
@@ -578,8 +683,9 @@ struct CanvasWorkspace: View {
                 Button("현재 페이지 PDF · 한 장 이미지로 저장") { prepareRenderedExport(.pdf) }.disabled(!canPresentRenderedExport)
                 Button("현재 개요 PDF") { prepareOutlineExport() }.disabled(!canPresentRenderedExport || renderedExport.isBusy)
             }.disabled(renderedExport.isBusy)
+        } label: {
+            toolbarLabel("도구", icon:"slider.horizontal.3", compact:compact)
         }
-        .frame(minWidth:44,minHeight:44)
     }
 
     private var documentUIBusy: Bool { handwritingSearchOpen || otherDocumentUIBusy }
@@ -770,30 +876,71 @@ struct CanvasWorkspace: View {
         renderedExport = .idle
     }
 
-    private var penSettingsMenu: some View {
+    private func penSettingsMenu(compact: Bool = false) -> some View {
         let scene = store.scene
         let settings = scene.effectivePenSettings
-        return Menu("다음 획의 펜 설정") {
-            Picker("펜 색", selection: Binding(get: { settings.color }, set: { color in
-                store.choosePenSettings(.init(color: color, width: settings.width), expectedScene: scene)
-            })) {
-                ForEach(CanvasPenSettings.Color.allCases, id: \.self) { color in
-                    Text(color.label).frame(minWidth: 44, minHeight: 44).tag(color)
-                }
-            }.accessibilityIdentifier("canvasPenColor")
-            Picker("펜 굵기 · CCR 포인트", selection: Binding(get: { settings.width }, set: { width in
-                store.choosePenSettings(.init(color: settings.color, width: width), expectedScene: scene)
-            })) {
-                ForEach(CanvasPenSettings.widths, id: \.self) { width in
-                    Text("\(Int(width))포인트").frame(minWidth: 44, minHeight: 44).tag(width)
-                }
-            }.accessibilityIdentifier("canvasPenWidth")
+        return Menu {
+            penColorPicker(scene:scene)
+            penWidthPicker(scene:scene)
+        } label: {
+            if compact { toolbarLabel("다음 획의 펜 설정", icon:"pencil.tip", compact:true) }
+            else { Text("다음 획의 펜 설정") }
         }
-        .disabled(store.inkBusy)
+        .disabled(penSettingsDisabled)
         .accessibilityLabel("다음 획의 펜 설정")
         .accessibilityValue("\(settings.color.label), \(Int(settings.width))포인트")
         .accessibilityHint("기존 획은 바꾸지 않으며 다음에 그리는 펜 획부터 적용합니다.")
         .accessibilityIdentifier("canvasPenSettings")
+    }
+
+    private var penSettingsDisabled: Bool { store.inkBusy || store.documentEditingBlocked }
+
+    private var quickPenControls: some View {
+        let scene = store.scene
+        let settings = scene.effectivePenSettings
+        return Group {
+            Menu {
+                penColorPicker(scene:scene).pickerStyle(.inline)
+            } label: {
+                Circle().fill(Color(uiColor:store.penTool.ink.color))
+                    .overlay { Circle().strokeBorder(.secondary, lineWidth:1) }
+                    .frame(width:20,height:20)
+                    .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("펜 색")
+            .accessibilityValue(settings.color.label)
+            Menu {
+                penWidthPicker(scene:scene).pickerStyle(.inline)
+            } label: {
+                Capsule().fill(.primary)
+                    .frame(width:24,height:CGFloat(settings.width))
+                    .frame(minWidth:44,minHeight:44).contentShape(Rectangle())
+            }
+            .accessibilityLabel("펜 굵기")
+            .accessibilityValue("\(Int(settings.width))포인트")
+        }.disabled(penSettingsDisabled)
+    }
+
+    private func penColorPicker(scene: CanvasScene) -> some View {
+        let settings = scene.effectivePenSettings
+        return Picker("펜 색", selection: Binding(get: { settings.color }, set: { color in
+            store.choosePenSettings(.init(color:color, width:settings.width), expectedScene:scene)
+        })) {
+            ForEach(CanvasPenSettings.Color.allCases, id:\.self) { color in
+                Text(color.label).frame(minWidth:44,minHeight:44).tag(color)
+            }
+        }.accessibilityIdentifier("canvasPenColor")
+    }
+
+    private func penWidthPicker(scene: CanvasScene) -> some View {
+        let settings = scene.effectivePenSettings
+        return Picker("펜 굵기 · CCR 포인트", selection: Binding(get: { settings.width }, set: { width in
+            store.choosePenSettings(.init(color:settings.color, width:width), expectedScene:scene)
+        })) {
+            ForEach(CanvasPenSettings.widths, id:\.self) { width in
+                Text("\(Int(width))포인트").frame(minWidth:44,minHeight:44).tag(width)
+            }
+        }.accessibilityIdentifier("canvasPenWidth")
     }
 
     private var foldButton: some View {
@@ -810,9 +957,11 @@ struct CanvasWorkspace: View {
         .accessibilityIdentifier("canvasHierarchyFold")
     }
 
-    private var sendButton: some View {
-        Button("그림 수신함으로 보내기",systemImage:"paperplane.fill") {
+    private func sendButton(compact: Bool = false) -> some View {
+        Button {
             Task { await send() }
+        } label: {
+            toolbarLabel("그림 수신함으로 보내기", icon:"paperplane.fill", compact:compact)
         }.buttonStyle(.borderedProminent).disabled(store.sendBusy)
     }
 
