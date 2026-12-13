@@ -57,6 +57,7 @@ struct UIApplication {
     var secondaryRecoveryCatalog: (list: WindowList, peer: NWConnection)?
     var workspaceWindowsManaged = false
     var workspaceSceneForeground = true
+    var workspaceSceneVisible = true
     var secondarySceneForeground = true
     var appInForeground = true
     var secondaryPendingAck: (list: WindowList, peer: NWConnection)?
@@ -70,7 +71,7 @@ struct UIApplication {
     final class StubDisplay {
         var foreground = true
         func renewInputPresentation() {}
-        func setPresentationForeground(_ foreground: Bool) { self.foreground = foreground }
+        func setPresentationForeground(_ foreground: Bool, visible: Bool? = nil) { self.foreground = foreground }
     }
     func cancelVisionInputs() {}
     // EXPECTED_SOURCE

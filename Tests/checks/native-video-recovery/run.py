@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""HEVC 복구 회귀 48건. macOS의 Python 3와 xcrun Swift를 사용한다.
+"""HEVC 복구 및 창 전환 회귀. macOS의 Python 3와 xcrun Swift를 사용한다.
 
 실행: python3 Tests/checks/native-video-recovery/run.py ROOT OUTPUT
 선택: --avfoundation (기존 ffmpeg/libx265로 합성 영상을 디코드하는 격리 검사)
@@ -105,6 +105,7 @@ final class HEVCRegression: ViewBase {
     private var layerObservers: [NSObjectProtocol] = []
     private var presentationObservers: [NSObjectProtocol] = []
     private var presentationForeground = true
+    private var presentationVisible = true
     private var pictureInPictureBinding: NativeBinding?
     private var inputPresentation: VisionPresentation.Ticket?
     private let presentationShield = AVSampleBufferDisplayLayer()
@@ -151,6 +152,7 @@ final class HEVCRegression: ViewBase {
     }
     var cachedParameters: Data? { pendingNativePS?.encoded() }
     var canRender: Bool { canRenderNativeMedia }
+    var pictureVisible: Bool { presentationShield.isHidden }
     override init() {
         super.init()
         onPresentation = { [weak self] ticket in
@@ -209,6 +211,8 @@ final class HEVCRegression: ViewBase {
     }
     func clearLastPicture() { lastPicture = nil }
     func loseReadiness() { nativeLayer?.isReadyForDisplay = false }
+    func readReadiness() { if let ticket = presentation.ticket { readPresentation(ticket) } }
+    func drainMainQueue() { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01)) }
 '''
 tests = r'''
 }
@@ -250,6 +254,54 @@ do {
         finishFlushes()
         check("재부착 정지 화면/decoder 보존", v.layerID == oldLayer && v.proof?.id != nil && v.proof?.id != prior)
     }
+}
+do {
+    let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer(), idr = frame(60)
+    v.start(e, p, frame: idr)
+    let oldTicket = v.proof?.id, oldLayer = v.layerID
+    v.setPresentationForeground(false, visible: true)
+    check("잠깐 비활성인 창은 마지막 그림과 디코더 유지", v.pictureVisible && v.lastPicture == idr && v.layerID == oldLayer)
+    check("그림이 보이는 비활성 창도 입력은 철회", v.proof == nil)
+    v.loseReadiness(); v.readReadiness()
+    check("비활성 창의 준비 상태 변동은 승인된 레이어를 유지", v.pictureVisible && v.layerID == oldLayer && v.proof == nil)
+    let delta = frame(61, keyframe: false)
+    v.receiveFrame(delta, keyframe: false, epoch: e.id, peer: ObjectIdentifier(p))
+    check("창 전환 중 같은 영상 계속 수신", v.pictureVisible && v.lastPicture == delta && v.layerID == oldLayer && v.requests == 0 && v.proof == nil)
+    v.setPresentationForeground(true)
+    check("재활성화는 디코더 교체 없이 새 입력 proof 발급", v.pictureVisible && v.layerID == oldLayer && v.proof != nil && v.proof?.id != oldTicket)
+    v.setPresentationForeground(false, visible: true)
+    v.setPresentationForeground(false, visible: false)
+    check("비활성에서 실제 배경 진입은 화면 제거", !v.pictureVisible && !v.canRender && v.proof == nil)
+    v.setPresentationForeground(false, visible: true)
+    check("동일 화면 전경 복귀는 입력 없이 그림 재개", v.pictureVisible && v.lastPicture == delta && v.proof == nil)
+    v.setPresentation(epoch: VideoEpoch(id: UUID()), peer: ObjectIdentifier(p), modern: true)
+    check("비활성 중 영상 epoch 변경은 이전 화면 제거", !v.pictureVisible && v.proof == nil)
+}
+do {
+    let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
+    v.start(e, p, frame: frame(62))
+    v.setPresentationForeground(false, visible: true)
+    v.blank()
+    check("비활성 창이어도 Mac 잠금은 이전 영상 제거", !v.pictureVisible && v.proof == nil)
+}
+do {
+    let v = HEVCRegression(), p = Peer(), peer = ObjectIdentifier(p)
+    v.setPresentation(epoch: nil, peer: peer, modern: false)
+    v.applyLegacy(ParameterSets(), peer: peer)
+    v.enqueueLegacy(frame(63), isKeyframe: true, peer: peer)
+    v.drainMainQueue()
+    let oldLayer = v.layerID
+    v.setPresentationForeground(false, visible: true)
+    v.enqueueLegacy(frame(64, keyframe: false), isKeyframe: false, peer: peer)
+    v.drainMainQueue()
+    v.setPresentationForeground(true)
+    v.enqueueLegacy(frame(65, keyframe: false), isKeyframe: false, peer: peer)
+    v.drainMainQueue()
+    check("구형 Host의 델타 참조는 창 비활성 중에도 이어짐", v.pictureVisible && v.lastPicture == frame(65, keyframe: false) && v.layerID == oldLayer && v.proof == nil)
+    v.setPresentationForeground(false)
+    v.enqueueLegacy(frame(66, keyframe: false), isKeyframe: false, peer: peer)
+    v.drainMainQueue()
+    check("구형 Host의 실제 배경 영상은 계속 숨김", !v.pictureVisible && !v.canRender && v.lastPicture == frame(65, keyframe: false))
 }
 do {
     let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer(), idr = frame(2)
@@ -485,9 +537,10 @@ exit(failures.isEmpty ? 0 : 1)
 markers = ['private enum NativeBinding:', 'private var canRenderNativeMedia:', 'private var rendersInPictureInPicture:',
            'override func didMoveToWindow()', 'func setPresentation(epoch:', 'func setPresentationForeground(',
            'func setPictureInPictureActive(', 'func receiveParameters(', 'func receiveFrame(',
+           'func applyLegacy(', 'func enqueueLegacy(',
            'private func invalidateNativeMedia(', 'private func rebuildNativeLayer()', 'private func readPresentation(',
            'func checkLayer(', 'func blank()', 'func clear()', 'func setFrozen(',
-           'private func loseNativeContinuity()', 'private func suspendNativePresentation()', 'private func restoreNativePresentation(', 'private func replayPreservedKeyframe()']
+           'private func loseNativeContinuity()', 'private func suspendNativePresentation(', 'private func restoreNativePresentation(', 'private func replayPreservedKeyframe()']
 cache_type = extract(candidate_source, 'private struct NativeRecoveryGOP {')
 body = body.replace('    private var nativeBinding', cache_type + '\n    typealias NativeRecoveryGOPForTest = NativeRecoveryGOP\n    private var nativeBinding', 1).replace('private struct NativeRecoveryGOP', 'struct NativeRecoveryGOP')
 vision = inputs['visionOSClient/VisionPresentation.swift'].decode().replace('import StreamProtocol', '')
@@ -511,7 +564,7 @@ result.update(source_sha256=source_sha, exit=run.returncode,
 print(f"현재 소스: {result['checks']}개 중 {len(result['failures'])}개 실패; SHA-256 {source_sha}")
 for failure in result['failures']:
     print('  실패: '+failure)
-if run.returncode != 0 or result['failures'] or result['checks'] != 48:
+if run.returncode != 0 or result['failures'] or result['checks'] != 59:
     raise SystemExit(run.returncode or 1)
 
 if args.avfoundation:

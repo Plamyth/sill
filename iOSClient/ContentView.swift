@@ -39,7 +39,9 @@ struct ContentView: View {
             .onAppear { statsReporter.attach(to: client); if !client.workspaceWindowsManaged { reportPrimaryScene(client) } }
             .onChange(of: scenePhase) { _, phase in if phase == .active, !client.isSecondaryScene { appUpdate.readback() } }
             .onChange(of: scenePhase, initial: true) { _, phase in
-                if client.workspaceWindowsManaged { client.setWorkspaceSceneForeground(phase == .active) }
+                if client.workspaceWindowsManaged {
+                    client.setWorkspaceSceneForeground(phase == .active, visible: phase != .background)
+                }
                 if let reportWorkspaceForeground { reportWorkspaceForeground(client, phase == .active, phase != .background) }
                 else if !client.isSecondaryScene { client.sound.setSceneForeground(phase != .background) }
             }

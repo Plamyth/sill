@@ -18,13 +18,15 @@ final class HEVCDisplayView: UIView {
     private var presentation = VisionPresentation()
     private var retiring: (id: UUID, layer: AVSampleBufferDisplayLayer)?
     private var presentationObservers: [NSObjectProtocol] = []
+    // A window can keep showing its picture during an iPadOS transition without accepting input.
     private var presentationForeground = true
+    private var presentationVisible = true
     /// PiP가 시작할 때 승인된 epoch·peer만 백그라운드 영상에 사용한다. 입력 승인이 아니다.
     private var pictureInPictureBinding: NativeBinding?
     private var inputPresentation: VisionPresentation.Ticket?
 
     private var canRenderNativeMedia: Bool {
-        (presentationForeground && window != nil) || rendersInPictureInPicture
+        (presentationVisible && window != nil) || rendersInPictureInPicture
     }
 
     private var rendersInPictureInPicture: Bool {
@@ -367,7 +369,7 @@ final class HEVCDisplayView: UIView {
 
     func applyLegacy(_ ps: ParameterSets, peer: ObjectIdentifier) {
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.presentationForeground, self.window != nil,
+            guard let self, self.presentationVisible, self.window != nil,
                   self.nativeBinding == .legacy, self.nativeLegacyPeer == peer else { return }
             if let prior = self.lastParameterSets, prior != ps.encoded() { self.invalidateNativeMedia() }
             if let prior = self.pendingNativePS, prior.encoded() != ps.encoded() { self.pendingNativeIDR = nil }
@@ -468,7 +470,7 @@ final class HEVCDisplayView: UIView {
 
     func enqueueLegacy(_ data: Data, isKeyframe: Bool, peer: ObjectIdentifier) {
         DispatchQueue.main.async { [weak self] in
-            guard let self, self.presentationForeground, self.window != nil,
+            guard let self, self.presentationVisible, self.window != nil,
                   self.nativeBinding == .legacy, self.nativeLegacyPeer == peer else { return }
             guard self.nativeLayer != nil else {
                 if isKeyframe { self.pendingNativeIDR = data }
@@ -652,11 +654,13 @@ final class HEVCDisplayView: UIView {
         rebuildNativeLayer()
     }
 
-    private func suspendNativePresentation() {
-        // epoch 없는 legacy에는 같은 source임을 증명할 수 있는 복구 캐시를 만들지 않는다.
-        guard case .epoch = nativeBinding else { invalidateNativeMedia(); return }
+    private func suspendNativePresentation(keepingVisiblePicture: Bool = false) {
+        if !keepingVisiblePicture {
+            // epoch 없는 legacy에는 같은 source임을 증명할 수 있는 복구 캐시를 만들지 않는다.
+            guard case .epoch = nativeBinding else { invalidateNativeMedia(); return }
+            presentationShield.isHidden = false
+        }
         inputPresentation = nil
-        presentationShield.isHidden = false
         cursorLayer.isHidden = true
         onPresentation?(nil)
     }
@@ -708,11 +712,16 @@ final class HEVCDisplayView: UIView {
         onNeedsKeyframe?()
     }
 
-    func setPresentationForeground(_ foreground: Bool) {
-        guard presentationForeground != foreground else { return }
+    func setPresentationForeground(_ foreground: Bool, visible: Bool? = nil) {
+        let visible = visible ?? foreground
+        guard presentationForeground != foreground || presentationVisible != visible else { return }
+        let becameVisible = visible && !presentationVisible
         presentationForeground = foreground
-        if !foreground { suspendNativePresentation() }
-        if canRenderNativeMedia { restoreNativePresentation(newActivation: foreground) }
+        presentationVisible = visible
+        if !foreground { suspendNativePresentation(keepingVisiblePicture: visible && canRenderNativeMedia) }
+        if canRenderNativeMedia && (foreground || becameVisible || rendersInPictureInPicture) {
+            restoreNativePresentation(newActivation: foreground || becameVisible)
+        }
     }
 
     /// PiP 승인은 영상에만 사용한다. 입력 ticket은 전경 복귀 시 새로 발행한다.
@@ -877,8 +886,11 @@ final class HEVCDisplayView: UIView {
         // 비활성·이탈 중의 readiness 하강은 입력을 철회할 뿐 정상 decoder를 파괴하지 않는다.
         guard canRenderNativeMedia else { suspendNativePresentation(); return }
         if checkLayer("as presentation became ready") { return }
+        let ready = child.isReadyForDisplay
         let healthy = child.status != .failed && !child.requiresFlushToResumeDecoding
-        presentation.observe(ticket, ready: child.isReadyForDisplay, healthy: healthy,
+        // Keep the current layer through a transient readiness change while a visible window is inactive.
+        if presentationVisible, !presentationForeground, !ready, healthy, presentation.admitted == ticket { return }
+        presentation.observe(ticket, ready: ready, healthy: healthy,
                              attached: window != nil || rendersInPictureInPicture, foreground: canRenderNativeMedia)
         guard presentation.ticket != nil else {
             invalidateNativeMedia(preservingRecovery: true)
