@@ -164,9 +164,13 @@ struct DisplayScopedApplicationActivation<Element> {
                         var settled: CGRect?
                         for read in 0..<6 {
                             guard current(), runningPIDs() == [pid] else { return .refused }
-                            guard let live = frame(window, element), Self.valid(live), current() else { return failed("resize-frame") }
-                            guard live.origin == initial.origin else { return failed("window-moved-during-resize") }
-                            if live.size == desired.size { settled = live; break }
+                            let live = frame(window, element)
+                            guard current(), runningPIDs() == [pid] else { return .refused }
+                            if let live {
+                                guard Self.valid(live) else { return failed("resize-frame") }
+                                guard live.origin == initial.origin else { return failed("window-moved-during-resize") }
+                                if live.size == desired.size { settled = live; break }
+                            }
                             if read < 5 { await pause() }
                         }
                         guard let settled else { return failed("resize-unconfirmed") }
@@ -178,9 +182,13 @@ struct DisplayScopedApplicationActivation<Element> {
                         var settled = false
                         for read in 0..<6 {
                             guard current(), runningPIDs() == [pid] else { return .refused }
-                            guard let live = frame(window, element), Self.valid(live), current() else { return failed("placement-frame") }
-                            guard live == expected || live == desired else { return failed("window-moved-during-placement") }
-                            if live == desired { settled = true; break }
+                            let live = frame(window, element)
+                            guard current(), runningPIDs() == [pid] else { return .refused }
+                            if let live {
+                                guard Self.valid(live) else { return failed("placement-frame") }
+                                guard live == expected || live == desired else { return failed("window-moved-during-placement") }
+                                if live == desired { settled = true; break }
+                            }
                             if read < 5 { await pause() }
                         }
                         guard settled else { return failed("placement-unconfirmed") }
