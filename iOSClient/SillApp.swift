@@ -27,6 +27,17 @@ struct SillApp: App {
     }
     #endif
 
+    init() {
+        guard isOfficialApp else { return }
+        #if DEBUG
+        guard case .normal = CanvasRuntime.launch else { return }
+        #endif
+        // What a quit left of the files waiting to go to a Mac (Sill's own copies: DeviceFiles.outbox), and of
+        // files from a Mac that never came whole (SillDocuments.incoming).
+        DeviceFiles.cleanOutbox()
+        DeviceFiles.cleanIncoming()
+    }
+
     var body: some Scene {
         #if os(iOS)
         WindowGroup("CCR Sill", id: "ipad-interactive", for: IPadSceneSlot.self) { $slot in
