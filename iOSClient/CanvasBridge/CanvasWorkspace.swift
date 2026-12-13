@@ -466,7 +466,11 @@ struct CanvasWorkspace: View {
             quickTools(compact:true, grouped:grouped)
             if showModeAndHistory { inkHistoryButtons.labelStyle(.iconOnly) }
             toolsMenu(compact:true, includeHistory:!showModeAndHistory)
-            if showModeAndHistory { inboxLabel }
+            if grouped {
+                inboxLabel.labelStyle(.titleOnly).fixedSize(horizontal:false,vertical:true)
+            } else {
+                inboxLabel
+            }
             sendButton(compact:true)
         }
     }
