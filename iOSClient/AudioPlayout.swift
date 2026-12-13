@@ -1,3 +1,5 @@
+// Legacy standalone checks compile this file without the SillAudio product.
+#if !canImport(SillAudio)
 import Foundation
 
 /// The device's playout of the Mac's sound (docs/audio-plan.md §7.2): which packets are decoded, which
@@ -866,3 +868,4 @@ extension AudioPlayout {
         }
     }
 }
+#endif
