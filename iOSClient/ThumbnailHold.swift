@@ -2,7 +2,7 @@ import Foundation
 
 /// How long a window's thumbnail is touched and held before its lights (close, minimize, full screen)
 /// show, and before it can be dragged to another place in the bar (issue #113). A setting of this
-/// device's own, the Settings panel's This iPad (or iPhone) group: "Hold to Show Window Controls", a
+/// device's own, the Settings panel's This iPad (or iPhone) group: "창 조작 버튼 표시 시간", a
 /// stepper from 0.2 to 2 s in tenths of a second, 0.5 s unless changed (Noah, 2026-10-29; it was a
 /// fixed 1.5 s, three times iOS's own long press). Stored as `Sill.thumbnailHold`, a Double in
 /// seconds, never sent to the Mac.
@@ -10,8 +10,8 @@ import Foundation
 /// WindowStrip reads it for every thumbnail of every bar (sideways, an iPad's portrait window bar, a
 /// phone's row 2) at launch and whenever it changes, so a hold already on screen waits the new length
 /// at its next press. The drag's own rules (12 pt before the hold is a scroll of the strip, 8 pt after
-/// it lifts the thumbnail) are not this type's, and the picture's long press (the right click, 0.45 s)
-/// does not follow it.
+/// it lifts the thumbnail) are not this type's, and the picture's long press (a right click, or with Hold,
+/// Then Drag on a right click or a drag, 0.45 s: TouchHold) does not follow it.
 ///
 /// Pure: Foundation only, checked in Tests/checks/thumbnail-hold.
 enum ThumbnailHold {
@@ -75,14 +75,14 @@ enum ThumbnailHold {
     // MARK: Words
 
     /// The row's title in the Settings panel.
-    static let title = "Hold to Show Window Controls"
+    static let title = "창 조작 버튼 표시 시간"
     /// The narrowest the title may be beside the length and the stepper: these three lines, its words in
     /// order, the shortest widest line of any three ("Hold to Show"). Narrower than that, a word would
     /// break ("Win-dow", "Con-trols") or the title run past three lines, so the row stacks the title over
     /// the length and the stepper instead (HostSettingsPanel's ThumbnailHoldRow; the review, 2026-10-29).
-    static let titleLines = ["Hold to Show", "Window", "Controls"]
+    static let titleLines = ["창 조작", "버튼 표시", "시간"]
     /// The row's label for VoiceOver ("Hold to show window controls, 0.5 seconds").
-    static let spokenTitle = "Hold to show window controls"
+    static let spokenTitle = title
 
     /// The row's value beside the title: "0.5 s", "1.0 s", "2.0 s", always a tenth's digit, so the
     /// value keeps its width as it steps.
@@ -93,12 +93,12 @@ enum ThumbnailHold {
     static func spokenValue(_ value: Double) -> String {
         let t = tenths(value)
         let number = t % 10 == 0 ? String(t / 10) : String(format: "%.1f", seconds(tenths: t))
-        return "\(number) \(t == 10 ? "second" : "seconds")"
+        return "\(number)초"
     }
 
     /// Under the row: what the length is for. It agrees with the tour's words ("Touch and hold a window
     /// to close, minimize or go full screen. Keep holding and drag to move it.").
-    static let footnote = "How long to hold a window’s thumbnail before its close, minimize and full-screen controls appear, and before it can be dragged to another place."
+    static let footnote = "썸네일을 길게 눌러 닫기, 최소화, 전체 화면 버튼을 표시하거나 창의 순서를 바꿀 때까지 걸리는 시간입니다."
 
     /// The Debug console's line when the strip reads a length it had not read before (at launch, and
     /// at each change): "thumbnails: hold 0.3 s".
