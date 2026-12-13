@@ -2934,6 +2934,7 @@ final class StreamClient: ObservableObject {
         NotificationCenter.default.addObserver(forName: UIApplication.willResignActiveNotification, object: nil, queue: .main) { [weak self] _ in
             self?.visionInputPermit = nil
             #if os(iOS)
+            self?.displayView.captureBackgroundReturnPicture()
             self?.beginBackgroundReturnTask()
             self?.suspendIPadSentryReturn()
             self?.suspendExtendedDesktopIntent()
@@ -2946,6 +2947,11 @@ final class StreamClient: ObservableObject {
             self?.resetLiveness()
             self?.cameForward()
         }
+        #if os(iOS)
+        NotificationCenter.default.addObserver(forName: UIApplication.protectedDataWillBecomeUnavailableNotification, object: nil, queue: .main) { [weak self] _ in
+            self?.displayView.clearBackgroundReturnPicture()
+        }
+        #endif
         NotificationCenter.default.addObserver(forName: UIApplication.didEnterBackgroundNotification, object: nil, queue: .main) { [weak self] _ in
             self?.setAppPresentationForeground(false)
             #if os(iOS)

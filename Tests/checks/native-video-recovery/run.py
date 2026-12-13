@@ -95,6 +95,23 @@ extension Notification.Name {
     static let AVSampleBufferDisplayLayerReadyForDisplayDidChange = Notification.Name("mock-ready")
 }
 func CACurrentMediaTime() -> Double { ProcessInfo.processInfo.systemUptime }
+typealias CGImage = Data
+let noErr = 0
+func VTCreateCGImageFromCVPixelBuffer(_ pixels: Data, options: Int?, imageOut: inout CGImage?) -> Int {
+    imageOut = pixels
+    return noErr
+}
+enum ConnectionList { static let decodeBound = 1.0 }
+enum KeyframePicture {
+    static var done: ((Result<CGImage, Never>) -> Void)?
+    static func make(frame: Data, parameterSets: ParameterSets, bound: TimeInterval,
+                     done: @escaping (Result<CGImage, Never>) -> Void) { Self.done = done }
+}
+enum CATransaction {
+    static func begin() {}
+    static func setDisableActions(_ disabled: Bool) {}
+    static func commit() {}
+}
 '''
 body = r'''
 final class HEVCRegression: ViewBase {
@@ -113,6 +130,9 @@ final class HEVCRegression: ViewBase {
     private var appIsBackgrounded = false
     private var waitingForForegroundIDR = false
     private var pendingLiveIDR: Data?
+    private var backgroundReturnPicture: CGImage?
+    private var backgroundReturnDecode: UUID?
+    private var backgroundReturnExpiry: DispatchWorkItem?
     private let presentationShield = AVSampleBufferDisplayLayer()
     private let cursorLayer = AVSampleBufferDisplayLayer()
     private var pendingNativePS: ParameterSets?
@@ -217,6 +237,7 @@ final class HEVCRegression: ViewBase {
     }
     func clearLastPicture() { lastPicture = nil }
     func loseReadiness() { nativeLayer?.isReadyForDisplay = false }
+    func loseRendererSnapshot() { nativeLayer?.sampleBufferRenderer.displayed = nil }
     func readReadiness() { if let ticket = presentation.ticket { readPresentation(ticket) } }
     func drainMainQueue() { RunLoop.main.run(until: Date(timeIntervalSinceNow: 0.01)) }
 '''
@@ -514,6 +535,39 @@ do {
 }
 do {
     let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
+    v.start(e, p, frame: frame(56)); v.loseRendererSnapshot()
+    v.setPresentationForeground(false); v.prepareForAppBackground(); finishFlushes()
+    KeyframePicture.done?(.success(frame(56))); v.drainMainQueue()
+    check("렌더러의 이미지가 없어도 백그라운드에 대체 프레임을 표시하지 않음", !v.recoveryCoverVisible)
+    v.resumeFromAppBackground(); v.setPresentationForeground(true); finishFlushes()
+    check("렌더러 nil이면 같은 GOP의 디코드된 이미지가 복귀 화면만 표시", v.recoveryCoverVisible && v.proof == nil)
+}
+do {
+    let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
+    v.start(e, p, frame: frame(57)); v.loseRendererSnapshot()
+    v.setPresentationForeground(false); v.prepareForAppBackground(); finishFlushes()
+    v.blank(); KeyframePicture.done?(.success(frame(57))); v.drainMainQueue()
+    v.resumeFromAppBackground(); v.setPresentationForeground(true); finishFlushes()
+    check("잠금 또는 철회보다 늦게 완료된 프레임은 다시 표시하지 않음", !v.recoveryCoverVisible && v.proof == nil)
+}
+do {
+    let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
+    v.start(e, p, frame: frame(58)); v.captureBackgroundReturnPicture()
+    v.clearBackgroundReturnPicture()
+    v.setPresentationForeground(false); v.prepareForAppBackground(); finishFlushes()
+    v.resumeFromAppBackground(); v.setPresentationForeground(true); finishFlushes()
+    v.clearBackgroundReturnPicture()
+    check("iPad 잠금 또는 복귀 만료가 대체 이미지를 즉시 숨기고 입력을 열지 않음", !v.recoveryCoverVisible && v.proof == nil)
+}
+do {
+    let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
+    v.start(e, p, frame: frame(59)); v.captureBackgroundReturnPicture()
+    v.setPictureInPictureActive(true); v.setPresentationForeground(false); v.prepareForAppBackground()
+    v.setPictureInPictureActive(false); v.resumeFromAppBackground(); v.setPresentationForeground(true); finishFlushes()
+    check("앱 전환 전에 얻은 대체 이미지가 PiP 이후 다시 나타나지 않음", !v.recoveryCoverVisible)
+}
+do {
+    let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
     v.start(e, p, frame: frame(27)); v.setPresentationForeground(false)
     v.receiveFrame(frame(28, keyframe: false), keyframe: false, epoch: e.id, peer: ObjectIdentifier(p))
     v.deferDisplay = true
@@ -635,7 +689,8 @@ markers = ['private enum NativeBinding:', 'private var canRenderNativeMedia:', '
            'func applyLegacy(', 'func enqueueLegacy(',
            'private func invalidateNativeMedia(', 'private func rebuildNativeLayer()', 'private func readPresentation(',
            'func checkLayer(', 'func blank()', 'func clear()', 'func setFrozen(',
-           'private func loseNativeContinuity()', 'func prepareForAppBackground()', 'func resumeFromAppBackground()',
+           'private func loseNativeContinuity()', 'func captureBackgroundReturnPicture()',
+           'func clearBackgroundReturnPicture()', 'private func showBackgroundReturnPicture(', 'func prepareForAppBackground()', 'func resumeFromAppBackground()',
            'private func awaitLiveKeyframe(',
            'private func requestForegroundIDRIfReady()',
            'private func suspendNativePresentation(', 'private func restoreNativePresentation(', 'private func replayPreservedKeyframe()']
@@ -662,7 +717,7 @@ result.update(source_sha256=source_sha, exit=run.returncode,
 print(f"현재 소스: {result['checks']}개 중 {len(result['failures'])}개 실패; SHA-256 {source_sha}")
 for failure in result['failures']:
     print('  실패: '+failure)
-if run.returncode != 0 or result['failures'] or result['checks'] != 72:
+if run.returncode != 0 or result['failures'] or result['checks'] != 77:
     raise SystemExit(run.returncode or 1)
 
 if args.avfoundation:
@@ -744,7 +799,11 @@ if args.avfoundation:
     let hiddenReady = recovery.nativeLayer!.isReadyForDisplay
     let c = recovery.put(frames[2], key: false, visible: true)
     RunLoop.main.run(until: Date(timeIntervalSinceNow: 1.0))
+    let pixels = recovery.nativeLayer!.sampleBufferRenderer.displayedPixelBuffer()
+    var image: CGImage?
+    let copied = pixels.map { VTCreateCGImageFromCVPixelBuffer($0, options: nil, imageOut: &image) == noErr } ?? false
     let result: [String: Any] = ["referenceOnlyReady": hiddenReady, "allEnqueues": a && b && c,
+        "copiedVisibleFrame": copied && image?.width == 64 && image?.height == 64,
         "visibleTailReady": recovery.nativeLayer!.isReadyForDisplay,
         "healthy": recovery.nativeLayer!.status != .failed && recovery.nativeLayer!.error == nil,
         "actualHostDeviceAppOperations": 0]

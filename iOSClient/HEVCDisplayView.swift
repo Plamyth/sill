@@ -2,6 +2,7 @@ import UIKit
 import AVFoundation
 import Combine
 import CoreMedia
+import VideoToolbox
 import SwiftUI
 import StreamProtocol
 
@@ -28,6 +29,9 @@ final class HEVCDisplayView: UIView {
     private var appIsBackgrounded = false
     private var waitingForForegroundIDR = false
     private var pendingLiveIDR: Data?
+    private var backgroundReturnPicture: CGImage?
+    private var backgroundReturnDecode: UUID?
+    private var backgroundReturnExpiry: DispatchWorkItem?
 
     private var canRenderNativeMedia: Bool {
         (presentationVisible && window != nil) || rendersInPictureInPicture
@@ -156,6 +160,7 @@ final class HEVCDisplayView: UIView {
         super.init(frame: frame)
         backgroundColor = .black
         presentationShield.backgroundColor = UIColor.black.cgColor
+        presentationShield.contentsGravity = .resizeAspect
         presentationShield.zPosition = 90
         layer.addSublayer(presentationShield)
         isUserInteractionEnabled = false
@@ -659,6 +664,7 @@ final class HEVCDisplayView: UIView {
     }
 
     private func suspendNativePresentation(keepingVisiblePicture: Bool = false) {
+        showBackgroundReturnPicture(nil)
         if !keepingVisiblePicture {
             // epoch 없는 legacy에는 같은 source임을 증명할 수 있는 복구 캐시를 만들지 않는다.
             guard case .epoch = nativeBinding else { invalidateNativeMedia(); return }
@@ -671,6 +677,9 @@ final class HEVCDisplayView: UIView {
 
     private func restoreNativePresentation(newActivation: Bool = false) {
         guard canRenderNativeMedia else { suspendNativePresentation(); return }
+        if presentationForeground && !appIsBackgrounded {
+            showBackgroundReturnPicture(backgroundReturnPicture)
+        }
         if newActivation { mayReplayNativeGOP = true }
         if nativeRecoveryNeeded, nativeLayer != nil, recoveredDisplay == nil {
             invalidateNativeMedia(preservingRecovery: true)
@@ -716,14 +725,65 @@ final class HEVCDisplayView: UIView {
         onNeedsKeyframe?()
     }
 
+    func captureBackgroundReturnPicture() {
+        guard case .epoch = nativeBinding, !rendersInPictureInPicture, !frozen,
+              backgroundReturnExpiry == nil, presentation.admitted != nil else { return }
+        let expiry = DispatchWorkItem { [weak self] in self?.clearBackgroundReturnPicture() }
+        backgroundReturnExpiry = expiry
+        DispatchQueue.main.asyncAfter(deadline: .now() + .seconds(12), execute: expiry)
+        if #available(iOS 17.4, *), let pixels = nativeLayer?.sampleBufferRenderer.displayedPixelBuffer() {
+            var image: CGImage?
+            if VTCreateCGImageFromCVPixelBuffer(pixels, options: nil, imageOut: &image) == noErr, let image {
+                backgroundReturnPicture = image
+                return
+            }
+        }
+        // The renderer can omit its buffer during a system transition. Decode the same connection's
+        // admitted GOP anchor with the existing thumbnail decoder. The image is only a transition cover.
+        guard let parameters = pendingNativePS, let idr = nativeRecovery.frames.first else { return }
+        let decode = UUID()
+        backgroundReturnDecode = decode
+        KeyframePicture.make(frame: idr, parameterSets: parameters, bound: ConnectionList.decodeBound) { [weak self] result in
+            DispatchQueue.main.async {
+                guard let self, self.backgroundReturnDecode == decode else { return }
+                self.backgroundReturnDecode = nil
+                guard case .success(let image) = result else { return }
+                self.backgroundReturnPicture = image
+                if self.presentationForeground, !self.appIsBackgrounded, self.canRenderNativeMedia {
+                    self.showBackgroundReturnPicture(image)
+                }
+            }
+        }
+    }
+
+    func clearBackgroundReturnPicture() {
+        backgroundReturnExpiry?.cancel()
+        backgroundReturnExpiry = nil
+        backgroundReturnDecode = nil
+        backgroundReturnPicture = nil
+        showBackgroundReturnPicture(nil)
+    }
+
+    private func showBackgroundReturnPicture(_ image: CGImage?) {
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        presentationShield.contents = image
+        CATransaction.commit()
+    }
+
     func prepareForAppBackground() {
+        captureBackgroundReturnPicture()
         appIsBackgrounded = true
-        guard case .epoch = nativeBinding, !rendersInPictureInPicture else { return }
+        guard case .epoch = nativeBinding, !rendersInPictureInPicture else {
+            clearBackgroundReturnPicture()
+            return
+        }
         awaitLiveKeyframe()
     }
 
     func resumeFromAppBackground() {
         appIsBackgrounded = false
+        if presentationForeground && canRenderNativeMedia { showBackgroundReturnPicture(backgroundReturnPicture) }
         requestForegroundIDRIfReady()
     }
 
@@ -784,6 +844,7 @@ final class HEVCDisplayView: UIView {
             guard pictureInPictureBinding == nil,
                   case .epoch = nativeBinding, presentation.admitted != nil else { return }
             pictureInPictureBinding = nativeBinding
+            clearBackgroundReturnPicture()
         } else {
             guard pictureInPictureBinding != nil else { return }
             pictureInPictureBinding = nil
@@ -877,6 +938,7 @@ final class HEVCDisplayView: UIView {
         waitingForKeyframe = true
         recoveredDisplay = nil
         if !preservingRecovery {
+            clearBackgroundReturnPicture()
             waitingForForegroundIDR = appIsBackgrounded && !rendersInPictureInPicture
             pendingLiveIDR = nil
             pendingNativePS = nil
@@ -983,6 +1045,9 @@ final class HEVCDisplayView: UIView {
             recoveredPicture = true
         }
         presentationShield.isHidden = admitted != nil
+        if admitted != nil, presentationForeground, backgroundReturnExpiry != nil {
+            clearBackgroundReturnPicture()
+        }
         guard presentationForeground, window != nil, !waitingForKeyframe, let admitted else {
             inputPresentation = nil
             onPresentation?(nil)
