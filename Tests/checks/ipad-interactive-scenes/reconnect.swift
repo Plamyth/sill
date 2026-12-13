@@ -88,6 +88,15 @@ import Foundation
               "old peer ACK never grants new input authority")
         check(afterRestart.remoteAudioControl.changes == 0 && afterRestart.microphoneChanges == 0,
               "restart recovery preserves primary-owned audio")
+        let starting = acknowledged()
+        var notListedYet = restarted
+        notListedYet.displayInventoryID = nil; notListedYet.displays = []
+        deliver(starting, notListedYet)
+        check(picks(starting).isEmpty && starting.secondaryRecovery.choice != nil,
+              "Host startup before initial inventory waits without discarding the physical choice")
+        deliver(starting, restarted)
+        check(picks(starting).first?.displayID == 71,
+              "first completed inventory can restore after an early startup catalog")
         for fault in 0..<12 {
             let c = acknowledged(); var v = restarted
             switch fault {
@@ -99,7 +108,7 @@ import Foundation
             case 5: c.secondaryTarget = .init(macID: target.macID, pin: Data(repeating: 2, count: 32))
             case 6: v.launchID = nil
             case 7: v.launchID = ""
-            case 8: v.displayInventoryID = nil
+            case 8: v.displays![1].stableIdentity = nil
             case 9: v.displays![1].stableIdentity = "unrecognized:" + physicalUUID.uuidString
             case 10: v.displays![1].stableIdentity = "cgdisplay:not-a-uuid"
             default: v.displays![0].id = 71
