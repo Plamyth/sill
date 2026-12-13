@@ -13,8 +13,7 @@ import StreamProtocol
 /// 6.4 s, longer than the 6 s liveness allows, so a slow but live session was declared lost again
 /// and again while its bytes kept arriving (the pacing harness's slowkf).
 ///
-/// - A header over the caps (`StreamMessage.maxFramePayload` for a frame,
-///   `maxOtherHostPayload` for anything else) ends the reading with `.tooBig`, before anything of
+/// - A header over its kind's cap (`StreamMessage.hostPayloadLimit`) ends the reading with `.tooBig`, before anything of
 ///   its payload is read.
 /// - A payload is read with `minimumIncompleteLength` 1 and at most `piece` bytes a read, into a
 ///   buffer reserved at the announced length, and delivered once complete, in order.
