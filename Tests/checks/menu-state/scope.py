@@ -56,7 +56,7 @@ methods = ['func subscribeToMenus()', 'func fetchTopMenu(', 'func fetchMenu(_ ro
            'private func scheduleMenusExpiry()', 'private func expireMenus()', 'func resetMenus()',
            'func menusMoved()', 'private func nextMenuToken()', 'private func runningChanged()', 'func pictureInPictureChanged(', 'var canActivateApplication:', 'var applicationActivationMessage:',
            'private var applicationActivationUnavailableReason:', 'private func observeApplicationActivationCatalog(', 'private func captureApplicationActivationTarget()',
-           'func activateDockApplication(', 'func activateApplication(', 'private func receiveApplicationActivation(', 'private func cancelApplicationActivation(',
+           'func activateApplication(', 'private func receiveApplicationActivation(', 'private func cancelApplicationActivation(',
            'private func expireApplicationActivation(', 'var orderedWindows:', 'var activationWindows:',
            'func moveWindow(', 'func canCommandWindow(', 'func otherMacWindows(', 'private func showGlobalWindowFocusFeedback(', 'private func invalidatePresentedInput()']
 selected = select_platform('\n'.join(extract(source, m) for m in methods), vision=False, ios=True)
@@ -679,21 +679,6 @@ func check(_ ok: @autoclosure () -> Bool, _ name: String) {
         let dockMove = payload(movePeer.writes.last!, ActivateApplication.self)
         check(dockMove.windowID == nil && dockMove.moveWindowToSelectedDisplay == true, "Dock app click opts into scoped move")
         move.finishActivation(.init(requestID: dockMove.requestID, status: .activated), from: movePeer)
-        let dock = StreamClient(), dockPeer = NWConnection()
-        dock.install(e, peer: dockPeer)
-        dock.activationCatalog(e, peer: dockPeer, activationIDs: [], moveWindow: 1)
-        dock.activateDockApplication(bundleID: "com.apple.finder")
-        await drain(dock)
-        let dockExact = payload(dockPeer.writes.last!, ActivateApplication.self)
-        check(dockExact.windowID == 42 && dockExact.moveWindowToSelectedDisplay == true && dockExact.displayID == 7,
-              "Dock tap with a single distant window uses the exact-window move")
-        dock.finishActivation(.init(requestID: dockExact.requestID, status: .activated), from: dockPeer)
-        dock.activationCatalog(e, peer: dockPeer, activationIDs: [43], additionalWindows: extra, moveWindow: 1)
-        dock.activateDockApplication(bundleID: "com.apple.finder")
-        await drain(dock)
-        let dockMultiple = payload(dockPeer.writes.last!, ActivateApplication.self)
-        check(dockMultiple.windowID == nil && dockMultiple.moveWindowToSelectedDisplay == true,
-              "Dock with multiple windows retains Host choice and local-window priority")
         check(move.link.hold(movePeer), "queued move fixture holds the connection")
         move.activateApplication(bundleID: "com.apple.finder", windowID: 43)
         move.queue.sync {}
