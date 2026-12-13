@@ -74,6 +74,7 @@ final class AVSampleBufferDisplayLayer: NSObject {
     var isReadyForDisplay = false
     var decodedTag: UInt8?
     var isHidden = false
+    var contents: Data?
     var contentsScale: CGFloat = 1
     var videoGravity = Gravity.resizeAspect
     var frame = CGRect.zero
@@ -157,6 +158,7 @@ final class HEVCRegression: ViewBase {
     var cachedParameters: Data? { pendingNativePS?.encoded() }
     var canRender: Bool { canRenderNativeMedia }
     var pictureVisible: Bool { presentationShield.isHidden }
+    var recoveryCoverVisible: Bool { !presentationShield.isHidden && presentationShield.contents != nil }
     override init() {
         super.init()
         onPresentation = { [weak self] ticket in
@@ -474,10 +476,13 @@ do {
     check("앱 백그라운드에서는 입력과 이전 GOP 재생이 닫힘", v.proof == nil && v.cache == nil && v.requests == 0)
     v.resumeFromAppBackground(); v.setPresentationForeground(true); finishFlushes()
     check("동일 소스로 복귀하면 새 layer가 준비된 뒤 1회 IDR 요청", layerChanges == [false, true] && v.requests == 1)
+    check("새 IDR 전에는 이전에 표시된 영상으로 전경만 채우며 입력은 계속 닫힘",
+          v.recoveryCoverVisible && v.proof == nil && v.lastPicture == frame(20))
     v.receiveFrame(frame(23, keyframe: false), keyframe: false, epoch: e.id, peer: ObjectIdentifier(p))
     check("복귀 직후 delta는 검증된 영상을 만들지 않음", v.proof == nil && v.lastPicture == frame(20))
     v.receiveFrame(frame(24), keyframe: true, epoch: e.id, peer: ObjectIdentifier(p))
-    check("복귀 후 같은 peer와 epoch의 새 IDR로 영상과 입력 복구", v.proof?.epoch == e && v.lastPicture == frame(24))
+    check("복귀 후 같은 peer와 epoch의 새 IDR로 영상과 입력 복구",
+          v.proof?.epoch == e && v.lastPicture == frame(24) && !v.recoveryCoverVisible)
 }
 do {
     let v = HEVCRegression(), old = VideoEpoch(id: UUID()), next = VideoEpoch(id: UUID()), p = Peer()
@@ -488,7 +493,24 @@ do {
     v.receiveFrame(frame(26), keyframe: true, epoch: next.id, peer: ObjectIdentifier(p))
     v.resumeFromAppBackground(); v.setPresentationForeground(true); finishFlushes()
     check("백그라운드에서 새 epoch가 와도 이전에 받은 프레임으로 입력 복구 금지",
-          v.proof == nil && v.cache == nil && v.requests == 1)
+          v.proof == nil && v.cache == nil && v.requests == 1 && !v.recoveryCoverVisible)
+}
+do {
+    let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
+    v.start(e, p, frame: frame(54))
+    v.setPresentationForeground(false); v.prepareForAppBackground(); finishFlushes()
+    check("백그라운드와 앱 전환기에는 복구 이미지 숨김", !v.recoveryCoverVisible && v.proof == nil)
+    v.resumeFromAppBackground(); v.setPresentationForeground(true); finishFlushes()
+    v.blank(); finishFlushes()
+    check("잠금 blank는 동일 세션의 복구 이미지도 버림", !v.recoveryCoverVisible && v.proof == nil)
+}
+do {
+    let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
+    v.start(e, p, frame: frame(55))
+    v.setPresentationForeground(false); v.prepareForAppBackground(); finishFlushes()
+    v.resumeFromAppBackground(); v.setPresentationForeground(true); finishFlushes()
+    v.setPresentation(epoch: e, peer: ObjectIdentifier(Peer()), modern: true); finishFlushes()
+    check("같은 영상 epoch라도 연결이 바뀌면 복구 이미지를 버림", !v.recoveryCoverVisible && v.proof == nil)
 }
 do {
     let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
@@ -640,7 +662,7 @@ result.update(source_sha256=source_sha, exit=run.returncode,
 print(f"현재 소스: {result['checks']}개 중 {len(result['failures'])}개 실패; SHA-256 {source_sha}")
 for failure in result['failures']:
     print('  실패: '+failure)
-if run.returncode != 0 or result['failures'] or result['checks'] != 68:
+if run.returncode != 0 or result['failures'] or result['checks'] != 72:
     raise SystemExit(run.returncode or 1)
 
 if args.avfoundation:
