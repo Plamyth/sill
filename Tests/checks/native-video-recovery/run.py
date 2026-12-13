@@ -24,6 +24,9 @@ inputs = {name: (root/name).read_bytes() for name in (
 source_path = root/'iOSClient/HEVCDisplayView.swift'
 candidate_source = inputs['iOSClient/HEVCDisplayView.swift'].decode()
 source_sha = hashlib.sha256(inputs['iOSClient/HEVCDisplayView.swift']).hexdigest()
+if 'private let backgroundReturnLabel' in candidate_source:
+    assert 'backgroundReturnLabel.layer.zPosition = presentationShield.zPosition + 1' in candidate_source
+
 out.mkdir(parents=True, exist_ok=True)
 cache = out/'module-cache'
 tmp = out/'tmp'

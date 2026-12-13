@@ -165,6 +165,7 @@ final class HEVCDisplayView: UIView {
         presentationShield.contentsGravity = .resizeAspect
         presentationShield.zPosition = 90
         layer.addSublayer(presentationShield)
+        backgroundReturnLabel.layer.zPosition = presentationShield.zPosition + 1
         backgroundReturnLabel.isHidden = true
         backgroundReturnLabel.text = "Mac 화면을 다시 불러오는 중"
         backgroundReturnLabel.font = .preferredFont(forTextStyle: .footnote)
