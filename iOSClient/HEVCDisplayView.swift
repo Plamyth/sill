@@ -25,6 +25,7 @@ final class HEVCDisplayView: UIView {
     /// PiP가 시작할 때 승인된 epoch·peer만 백그라운드 영상에 사용한다. 입력 승인이 아니다.
     private var pictureInPictureBinding: NativeBinding?
     private var inputPresentation: VisionPresentation.Ticket?
+    private var waitingForForegroundIDR = false
 
     private var canRenderNativeMedia: Bool {
         (presentationVisible && window != nil) || rendersInPictureInPicture
@@ -713,6 +714,29 @@ final class HEVCDisplayView: UIView {
         onNeedsKeyframe?()
     }
 
+    func prepareForAppBackground() {
+        guard case .epoch = nativeBinding, !rendersInPictureInPicture else { return }
+        awaitLiveKeyframe()
+    }
+
+    private func awaitLiveKeyframe() {
+        nativeRecovery.reset()
+        mayReplayNativeGOP = false
+        waitingForForegroundIDR = true
+        let binding = nativeBinding
+        invalidateNativeMedia(preservingRecovery: true)
+        guard nativeBinding == binding else { return }
+        nativeRecoveryNeeded = false
+        rebuildNativeLayer()
+    }
+
+    private func requestForegroundIDRIfReady() {
+        guard waitingForForegroundIDR, presentationForeground || rendersInPictureInPicture,
+              canRenderNativeMedia, nativeLayer != nil else { return }
+        waitingForForegroundIDR = false
+        onNeedsKeyframe?()
+    }
+
     func setPresentationForeground(_ foreground: Bool, visible: Bool? = nil) {
         let visible = visible ?? foreground
         guard presentationForeground != foreground || presentationVisible != visible else { return }
@@ -724,6 +748,7 @@ final class HEVCDisplayView: UIView {
         if canRenderNativeMedia && (foreground || becameVisible || rendersInPictureInPicture) {
             restoreNativePresentation(newActivation: foreground || becameVisible)
         }
+        requestForegroundIDRIfReady()
         if foreground, let transition = transitionPicture {
             // A still Mac may send nothing while AVFoundation is stuck in not-ready.
             DispatchQueue.main.asyncAfter(deadline: .now() + .milliseconds(500)) { [weak self] in
@@ -766,7 +791,7 @@ final class HEVCDisplayView: UIView {
 
     func receiveFrame(_ data: Data, keyframe: Bool, epoch: UUID, peer: ObjectIdentifier) {
         guard case .epoch(let binding, let expected) = nativeBinding, binding.id == epoch, expected == peer,
-              let ps = pendingNativePS else { return }
+              !waitingForForegroundIDR, let ps = pendingNativePS else { return }
         guard data.count <= StreamMessage.maxFramePayload,
               PresentationMedia.validFrame(data, nalLength: ps.nalUnitHeaderLength, keyframe: keyframe) else {
             if !nativeRecovery.hasGap { loseNativeContinuity() }
@@ -774,9 +799,9 @@ final class HEVCDisplayView: UIView {
         }
         // 복구 tail의 표시 확인 전에 더 새 패킷이 오면 과거 tail로 입력을 열지 않는다.
         if recoveredDisplay != nil {
-            loseNativeContinuity()
-            // 철회 callback이 source를 바꾸면 이전 패킷을 새 epoch 캐시에 넣지 않는다.
-            guard nativeBinding == .epoch(binding, expected) else { return }
+            // Another replay would race the next delta again. Recover from a live IDR after the flush.
+            awaitLiveKeyframe()
+            return
         }
         let hadGOP = !nativeRecovery.hasGap
         guard nativeRecovery.append(data, keyframe: keyframe) else {
@@ -828,6 +853,7 @@ final class HEVCDisplayView: UIView {
         waitingForKeyframe = true
         recoveredDisplay = nil
         if !preservingRecovery {
+            waitingForForegroundIDR = false
             pendingNativePS = nil
             pendingNativeIDR = nil
             nativeRecovery.reset()
@@ -875,6 +901,7 @@ final class HEVCDisplayView: UIView {
         if let ps = pendingNativePS { applyFormat(ps) }
         if case .epoch = nativeBinding { replayPreservedKeyframe() }
         else if let idr = pendingNativeIDR { pendingNativeIDR = nil; enqueueSample(idr, isKeyframe: true) }
+        requestForegroundIDRIfReady()
     }
 
     /// Retire input tokens without replacing the picture, decoder or native layer. The existing
