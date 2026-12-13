@@ -1,4 +1,5 @@
 import Foundation
+import Network
 import StreamProtocol
 
 var count = 0
@@ -45,4 +46,25 @@ check(StreamMessage.clientPayloadLimit(for:.activateApplication) == 4096,"CCR li
 for (kind,raw) in [(StreamMessageKind.audio,33),(.fileChunk,34),(.upstreamAudio,43),(.keyframeRequest,44),(.pen,45),(.nextDisplay,47),(.fileTransfer,49),(.cursorKind,50),(.activateApplication,227)] {
     check(Int(kind.rawValue) == raw, "kind")
 }
+// No connection is started. Exercise release accounting with distinct peer identities.
+let debt = VisionInputDebt()
+let a = NWConnection(host: "127.0.0.1", port: 9, using: .tcp)
+let b = NWConnection(host: "127.0.0.1", port: 9, using: .tcp)
+let pinch = CapturedVisionInput(event: .magnify(.began, x: 0.4, y: 0.5, amount: 0), generation: "retina", videoEpoch: epoch)
+let rotate = pinch.replacing(.rotate(.began, x: 0.5, y: 0.7, degrees: 0))
+let delta = pinch.replacing(.magnify(.changed, x: 0.6, y: 0.7, amount: 0.1))
+check(!debt.permits(delta, on: a), "a gesture must start first")
+debt.record(pinch, on: a)
+debt.record(rotate, on: a)
+check(debt.permits(delta, on: a), "matching gesture")
+check(!debt.permits(delta, on: b), "stale peer")
+check(!debt.permits(.init(event: delta.event, generation: "gx", videoEpoch: epoch), on: a), "stale generation")
+check(!debt.permits(.init(event: delta.event, generation: "retina", videoEpoch: UUID()), on: a), "stale epoch")
+debt.record(delta, on: a)
+check(debt.release(on: b).isEmpty, "wrong peer cannot release")
+let endings = debt.release(on: a)
+check(endings.count == 2 && endings.allSatisfy { $0.videoEpoch == epoch && $0.generation == "retina" }, "release on original screen")
+if case .magnify(.ended, 0.6, 0.7, 0) = endings[0].event {} else { fatalError("pinch end") }
+if case .rotate(.ended, 0.5, 0.7, 0) = endings[1].event {} else { fatalError("rotation end") }
+check(debt.release(on: a).isEmpty && !debt.permits(delta, on: a), "balanced release")
 print("PASS",count)
