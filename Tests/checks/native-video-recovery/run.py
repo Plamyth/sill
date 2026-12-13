@@ -504,6 +504,17 @@ do {
 }
 do {
     let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
+    v.start(e, p, frame: frame(31))
+    v.setPictureInPictureActive(true); v.setPresentationForeground(false); v.prepareForAppBackground()
+    v.receiveFrame(frame(32, keyframe: false), keyframe: false, epoch: e.id, peer: ObjectIdentifier(p))
+    v.setPictureInPictureActive(false)
+    v.receiveFrame(frame(33, keyframe: false), keyframe: false, epoch: e.id, peer: ObjectIdentifier(p))
+    v.resumeFromAppBackground(); v.setPresentationForeground(true); finishFlushes()
+    check("백그라운드에서 PiP 종료 후 복귀하면 새 기준 프레임부터 복구",
+          v.proof == nil && v.cache == nil && v.requests == 1)
+}
+do {
+    let v = HEVCRegression(), e = VideoEpoch(id: UUID()), p = Peer()
     v.start(e, p, frame: frame(9)); v.setPresentationForeground(false)
     v.receiveFrame(frame(10, keyframe: false), keyframe: false, epoch: e.id, peer: ObjectIdentifier(p))
     v.deferDisplay = true
@@ -577,7 +588,10 @@ do {
     v.start(e, p, frame: frame(50)); v.setPresentationForeground(false)
     v.receiveFrame(frame(51, keyframe: false), keyframe: false, epoch: e.id, peer: ObjectIdentifier(p))
     v.deferDisplay = true; v.setPresentationForeground(true); finishFlushes()
-    v.onNeedsKeyframe = {
+    v.onPresentation = { ticket in
+        guard ticket == nil else { return }
+        v.onPresentation = { ticket in v.proof = ticket }
+        v.proof = nil
         v.setPresentation(epoch: next, peer: ObjectIdentifier(p), modern: true)
         v.receiveParameters(ParameterSets(), epoch: next.id, peer: ObjectIdentifier(p))
     }
@@ -626,7 +640,7 @@ result.update(source_sha256=source_sha, exit=run.returncode,
 print(f"현재 소스: {result['checks']}개 중 {len(result['failures'])}개 실패; SHA-256 {source_sha}")
 for failure in result['failures']:
     print('  실패: '+failure)
-if run.returncode != 0 or result['failures'] or result['checks'] != 67:
+if run.returncode != 0 or result['failures'] or result['checks'] != 68:
     raise SystemExit(run.returncode or 1)
 
 if args.avfoundation:

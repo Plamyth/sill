@@ -787,6 +787,7 @@ final class HEVCDisplayView: UIView {
         } else {
             guard pictureInPictureBinding != nil else { return }
             pictureInPictureBinding = nil
+            if appIsBackgrounded { awaitLiveKeyframe() }
         }
         if canRenderNativeMedia { restoreNativePresentation() }
         else { suspendNativePresentation() }
