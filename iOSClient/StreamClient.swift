@@ -1628,10 +1628,18 @@ final class StreamClient: ObservableObject {
         if isSecondaryScene {
             guard let target = secondaryTarget, target.macID == pending.display.macID,
                   secondaryPeerIsAllowed(peer, macID: session?.macID),
-                  list.displays?.filter({ $0.id == pending.display.displayID && $0.role == nil }).count == 1 else { return }
+                  let selected = list.displays?.filter({ $0.id == pending.display.displayID }),
+                  selected.count == 1, selected[0].role == nil else { return }
+            let physicalUUID = IPadSecondaryDisplayRecovery.physicalUUID(selected[0].stableIdentity)
+            if pending.origin == .automatic, let expected = secondaryRecovery.choice?.physicalUUID,
+               physicalUUID != expected {
+                cancelSecondaryDisplayRecovery()
+                return
+            }
             secondarySelection = (ObjectIdentifier(peer), pending.display.inventoryID, pending.display.displayID, epoch.id)
             secondaryRecovery.remember(.init(target: target, launchID: pending.display.launchID,
-                inventory: pending.display.inventoryID, display: pending.display.displayID))
+                inventory: pending.display.inventoryID, display: pending.display.displayID,
+                physicalUUID: physicalUUID))
         }
         #endif
         if pending.origin == .human {
@@ -2807,7 +2815,10 @@ final class StreamClient: ObservableObject {
         guard list.displaySelection == 1, list.presentationInput == 1,
               let revision = list.selectionRevision, !revision.isEmpty, revision.utf8.count <= 128,
               let id = secondaryRecovery.resolve(target: secondaryTarget, launchID: list.launchID,
-                inventory: list.displayInventoryID, physical: (list.displays ?? []).filter { $0.role == nil }.map(\.id)),
+                inventory: list.displayInventoryID, physical: (list.displays ?? []).filter { $0.role == nil }.map(\.id),
+                identities: (list.displays ?? []).filter { $0.role == nil }.compactMap { display in
+                    IPadSecondaryDisplayRecovery.physicalUUID(display.stableIdentity).map { (id: display.id, uuid: $0) }
+                }),
               list.displays?.filter({ $0.id == id }).count == 1 else {
             cancelSecondaryDisplayRecovery()
             return
