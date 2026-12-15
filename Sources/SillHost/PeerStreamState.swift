@@ -8,6 +8,7 @@ struct PeerStreamState {
         let operation: UUID
         let source: StreamSource
         let display: DisplaySelection?
+        let physicalDisplay: DisplayInfo?
     }
 
     let incarnation: UUID
@@ -36,7 +37,13 @@ struct PeerStreamState {
             guard let display, inventory.contains(display) else { return nil }
         } else if display != nil { return nil }
         sequence &+= 1
-        let ticket = Ticket(incarnation: incarnation, operation: UUID(), source: source, display: display)
+        let physical = display.flatMap { selection -> DisplayInfo? in
+            let matches = inventory.infos.filter { $0.id == selection.displayID }
+            guard matches.count == 1, matches[0].role == nil else { return nil }
+            return matches[0]
+        }
+        let ticket = Ticket(incarnation: incarnation, operation: UUID(), source: source, display: display,
+                            physicalDisplay: physical)
         pending = ticket
         self.source = .none
         epoch = nil
@@ -69,6 +76,11 @@ struct PeerStreamState {
         display = nil
         epoch = nil
         failure = reason
+    }
+
+    mutating func refreshDisplayInventory(_ revision: UUID) {
+        guard !closed, pending == nil, source == .desktop, epoch != nil else { return }
+        display?.inventoryID = revision
     }
 
     mutating func acknowledgeCurrentSelection() {

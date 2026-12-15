@@ -15,6 +15,7 @@ final class PeerStreamSession {
     private var desired: PeerStreamState.Ticket?
     private var transportEpoch: UUID?
     private var displayIdentity: String?
+    private var selectedPhysicalDisplay: DisplayInfo?
     private var recoveryAttempted = false
     private var captureAttempt: UUID?
     private var stoppedCapture: UUID?
@@ -79,6 +80,7 @@ final class PeerStreamSession {
                 display.flatMap { snapshot.identity(of: $0.displayID) } == displayIdentity)),
            driver.currentBounds() == description?.bounds {
             cancelLaunch()
+            refreshDisplay(in: snapshot)
             state.acknowledgeCurrentSelection()
             onChanged?()
             driver.requestKeyframe()
@@ -167,6 +169,8 @@ final class PeerStreamSession {
                 guard state.commit(ticket, epoch: epoch) else { continue }
                 appliedConfigurationRevision = configurationVersion
                 description = resolved
+                selectedPhysicalDisplay = ticket.physicalDisplay
+                refreshDisplay(in: currentInventory)
                 commit?(epoch, publication, { [weak driver] in Task { @MainActor in driver?.requestKeyframe() } })
                 onChanged?()
             } catch {
@@ -202,6 +206,24 @@ final class PeerStreamSession {
         restartPresentedSource()
     }
 
+    // An unrelated monitor can change the inventory without replacing this stream.
+    // Renew only the catalog binding. Existing requests still carry the old revision.
+    private func refreshDisplay(in snapshot: DisplayInventory) {
+        guard let revision = snapshot.revision, state.display?.inventoryID != revision,
+              let id = currentDisplayID, let original = selectedPhysicalDisplay, original.id == id,
+              let identity = displayIdentity, snapshot.identity(of: id) == identity,
+              snapshot.infos.filter({ $0.id == id }).count == 1,
+              let info = snapshot.infos.first(where: { $0.id == id }), info.role == nil,
+              info.stableIdentity == original.stableIdentity, info.width == original.width, info.height == original.height,
+              let bounds = info.bounds, bounds.isValid, original.bounds == bounds,
+              let epoch = state.epoch, epoch.source == .desktop, description?.displayID == id,
+              epoch.geometry.x == bounds.x, epoch.geometry.y == bounds.y,
+              epoch.geometry.width == bounds.width, epoch.geometry.height == bounds.height,
+              inputRect(generation: epoch.generation, epoch: epoch.id) ==
+                CGRect(x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height) else { return }
+        state.refreshDisplayInventory(revision)
+    }
+
     func catalogChanged() {
         guard !state.closed, state.pending == nil, let description else { return }
         let snapshot = inventory()
@@ -216,6 +238,7 @@ final class PeerStreamSession {
         }
         if bounds != description.bounds || appliedConfigurationRevision != configurationRevision ||
            (captureAttempt != nil && captureAttempt == stoppedCapture) { restartPresentedSource() }
+        else { refreshDisplay(in: snapshot) }
     }
 
     func privacyChanged() { restartPresentedSource() }
