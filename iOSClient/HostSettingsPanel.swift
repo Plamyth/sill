@@ -809,51 +809,44 @@ struct HostSettingsPanel: View {
                     }
                 }
                 Footnote(text: "\(mac)에서 스트리밍하는 모든 기기에 적용됩니다. 스트리밍이 잠시 재시작됩니다.")
-                // Send Audio (docs/audio-plan.md §7.7): after the closing footer, whose "the stream restarts"
-                // is not true of it (the sound has a stream of its own), like Direct Wireless after it. Set
-                // from here for every device, as Quality is (Noah, 2026-10-27: the plan's Q8 revised): the
-                // Mac saves it and tells every device; an older Mac that refuses it sends it back, with the
-                // warning haptic. Why no sound comes, when the Mac says, under it. A beta: a tag after its
-                // title ("Mac 소리 전송, 베타" to VoiceOver) and the footnote's first word; Mute, right under it,
-                // this device's own, carries none. A Mac without sound (nil: Sill for Mac 0.5.1 and older)
-                // shows the row off and disabled, its footnote saying to update Sill there, as the panel
-                // says for what else an older Mac lacks.
-                let send = shown.sendAudio
-                Rows {
-                    Toggle(isOn: binding(send ?? false) { HostSettingsChange(sendAudio: $0) }) {
-                        HStack(spacing: 8) {
-                            Text("Mac 소리 전송").foregroundStyle(Palette.text)
-                            BetaTag()
-                            PendingSpinner(since: client.settings.pendingSince(.sendAudio))
+                if client.sound.audioRoute.upstream && !client.isSecondaryScene {
+                    let send = shown.sendAudio
+                    Rows {
+                        Toggle(isOn: binding(send ?? false) { HostSettingsChange(sendAudio: $0) }) {
+                            HStack(spacing: 8) {
+                                Text("Mac 소리 전송").foregroundStyle(Palette.text)
+                                BetaTag()
+                                PendingSpinner(since: client.settings.pendingSince(.sendAudio))
+                            }
                         }
-                    }
-                    .disabled(send == nil)
-                    .accessibilityLabel("Mac 소리 전송, 베타")
-                    .accessibilityInputLabels(["Mac 소리 전송"])
-                    .accessibilityHint(send == nil ? "이 기능을 사용하려면 \(mac)의 CCR Sill을 업데이트하세요." : "")
-                    .rowFrame()
-                    // Mute, right under Send Audio (Noah, 2026-10-27): this device's own (`soundMuted`,
-                    // off by default, remembered, never sent), the only control of the Mac's sound on the
-                    // device since the bars' Sound button went. For every Mac with sound, Send Audio on
-                    // or off, so a device can keep itself silent before any device turns the sound on,
-                    // and the row never comes and goes with the switch above it; none for a Mac without
-                    // sound, whose Send Audio row says to update it.
-                    if client.macHasSound {
-                        RowDivider()
-                        Toggle(isOn: Binding(get: { client.soundMuted }, set: { client.setSoundMuted($0) })) {
-                            Text("이 기기 음소거").foregroundStyle(Palette.text)
-                        }
-                        .accessibilityLabel("\(mac)의 소리 음소거")
-                        .accessibilityInputLabels(["이 기기 음소거", "\(mac)의 소리 음소거"])
+                        .disabled(send == nil)
+                        .accessibilityLabel("Mac 소리 전송, 베타")
+                        .accessibilityInputLabels(["Mac 소리 전송"])
+                        .accessibilityHint(send == nil ? "이 기능을 사용하려면 \(mac)의 CCR Sill을 업데이트하세요." : "")
                         .rowFrame()
-                        .id(Self.muteID)
+                        // Mute, right under Send Audio (Noah, 2026-10-27): this device's own (`soundMuted`,
+                        // off by default, remembered, never sent), the only control of the Mac's sound on the
+                        // device since the bars' Sound button went. For every Mac with sound, Send Audio on
+                        // or off, so a device can keep itself silent before any device turns the sound on,
+                        // and the row never comes and goes with the switch above it; none for a Mac without
+                        // sound, whose Send Audio row says to update it.
+                        if client.macHasSound {
+                            RowDivider()
+                            Toggle(isOn: Binding(get: { client.soundMuted }, set: { client.setSoundMuted($0) })) {
+                                Text("이 기기 음소거").foregroundStyle(Palette.text)
+                            }
+                            .accessibilityLabel("\(mac)의 소리 음소거")
+                            .accessibilityInputLabels(["이 기기 음소거", "\(mac)의 소리 음소거"])
+                            .rowFrame()
+                            .id(Self.muteID)
+                        }
                     }
+                    .id(Self.sendAudioID)
+                    if send == true, let note = state.audioNote {
+                        Footnote(text: note, warning: true)
+                    }
+                    Footnote(text: Self.sendAudioFooter(send, muted: client.soundMuted, mac: mac, device: device))
                 }
-                .id(Self.sendAudioID)
-                if send == true, let note = state.audioNote {
-                    Footnote(text: note, warning: true)
-                }
-                Footnote(text: Self.sendAudioFooter(send, muted: client.soundMuted, mac: mac, device: device))
                 // Direct Wireless Connection: how devices reach the Mac, not how it streams; after the
                 // closing footer, whose "the stream restarts" is not true of it, and last, the least
                 // changed row with the longest footer (the compact halves' 259 pt shows the rest
@@ -1163,7 +1156,7 @@ struct HostSettingsPanel: View {
     /// (#393) landed, these went into its device part and the Stop row into its header (set-070-b).
     @ViewBuilder private var recordingRows: some View {
         let row = client.recordingRow
-        let soundRow = RecordingPolicy.soundRow(macHasSound: client.macHasSound, sendAudio: client.settings.displayed?.sendAudio)
+        let soundRow = RecordingPolicy.soundRow(macHasSound: client.sound.audioRoute.upstream && !client.isSecondaryScene && client.macHasSound, sendAudio: client.settings.displayed?.sendAudio)
         let dimmed: Bool = { if case .startDimmed = row { return true } else { return false } }()
         Rows {
             Button {
@@ -1196,6 +1189,10 @@ struct HostSettingsPanel: View {
                 .disabled(soundRow == .dimmed)
                 .rowFrame()
                 .onChange(of: recordSound) { _, _ in client.noteAction() }
+            } else if client.recordingPlaybackID != nil, client.recording.phase == .idle {
+                RowDivider()
+                Toggle("이번 녹화에 Mac 소리 포함", isOn: $client.includePlaybackInNextRecording)
+                    .rowFrame()
             }
         }
         .id(Self.recordingRowsID)

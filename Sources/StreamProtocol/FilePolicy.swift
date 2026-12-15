@@ -665,29 +665,29 @@ public enum FilesCopy {
     /// `message`: the other end's own words for a reason this build does not know (cleaned here).
     public static func reasonLine(_ reason: String, mac: String, device: String, name: String? = nil,
                                   message: String? = nil) -> String {
-        let file = name.map { "“\($0)”" } ?? "The file"
+        let file = name.map { "“\($0)”" } ?? "파일"
         switch FileReason(rawValue: reason) {
-        case .off?: return "\(mac) doesn’t take files now."
-        case .notPaired?: return "Files go only between paired devices."
-        case .locked?: return "\(mac) is locked. Unlock it to send files."
-        case .busy?: return "Another transfer with \(mac) is still going. Try again when it’s done."
-        case .tooMany?: return "That’s more than \(FilePolicy.maxFiles) files. Send fewer at a time."
-        case .tooBig?: return "That’s more than \(FilePolicy.maxBytes / 1_000_000_000) GB. Send less at a time."
-        case .noRoom?: return "There isn’t enough room on \(mac) for these files."
-        case .rate?: return "Too many at once. Try again in a moment."
-        case .declined?: return "\(device) declined the files."
-        case .noAnswer?: return "Nobody answered on \(device)."
-        case .stalled?: return "The transfer stopped moving. Send it again."
-        case .damaged?: return "\(file) didn’t arrive whole. Send it again."
-        case .lost?: return "The connection to \(mac) ended. Send it again."
-        case .cantSave?: return "\(mac) couldn’t save \(name.map { "“\($0)”" } ?? "the files")."
-        case .cantRead?: return "Sill couldn’t read \(name.map { "“\($0)”" } ?? "the file") on this \(device)."
-        case .nothingChosen?: return "No files were chosen on \(mac)."
-        case .background?: return "Sending stopped when Sill left the screen. Send it again."
-        case .cancelled?: return "The transfer was stopped."
+        case .off?: return "\(mac)에서 파일 받기가 꺼져 있습니다."
+        case .notPaired?: return "페어링된 기기끼리만 파일을 주고받을 수 있습니다."
+        case .locked?: return "\(mac)의 잠금을 해제한 뒤 보내세요."
+        case .busy?: return "\(mac)에서 다른 파일을 전송하고 있습니다. 전송이 끝나면 다시 시도하세요."
+        case .tooMany?: return "한 번에 최대 \(FilePolicy.maxFiles)개까지 보낼 수 있습니다."
+        case .tooBig?: return "한 번에 최대 \(FilePolicy.maxBytes / 1_000_000_000) GB까지 보낼 수 있습니다."
+        case .noRoom?: return "\(mac)에 파일을 저장할 공간이 부족합니다."
+        case .rate?: return "전송 요청이 많습니다. 잠시 후 다시 시도하세요."
+        case .declined?: return "\(device)에서 파일 받기를 거절했습니다."
+        case .noAnswer?: return "\(device)에서 응답하지 않았습니다."
+        case .stalled?: return "전송이 멈췄습니다. 다시 보내세요."
+        case .damaged?: return "\(file) 전송 중 일부 데이터가 누락되었습니다. 다시 보내세요."
+        case .lost?: return "\(mac) 연결이 끊겼습니다. 다시 보내세요."
+        case .cantSave?: return "\(mac)에서 \(file) 저장에 실패했습니다."
+        case .cantRead?: return "이 \(device)에서 \(file) 읽기에 실패했습니다."
+        case .nothingChosen?: return "\(mac)에서 선택한 파일이 없습니다."
+        case .background?: return "Sill이 백그라운드로 전환되어 전송이 중단됐습니다. 다시 보내세요."
+        case .cancelled?: return "전송이 취소되었습니다."
         case nil:
             let own = SafeText.label(message ?? "", limit: 200)
-            return own.isEmpty ? "\(mac) couldn’t take the files." : own
+            return own.isEmpty ? "\(mac)에서 파일을 받지 못했습니다." : own
         }
     }
 

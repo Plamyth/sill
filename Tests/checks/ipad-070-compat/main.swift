@@ -67,4 +67,22 @@ check(endings.count == 2 && endings.allSatisfy { $0.videoEpoch == epoch && $0.ge
 if case .magnify(.ended, 0.6, 0.7, 0) = endings[0].event {} else { fatalError("pinch end") }
 if case .rotate(.ended, 0.5, 0.7, 0) = endings[1].event {} else { fatalError("rotation end") }
 check(debt.release(on: a).isEmpty && !debt.permits(delta, on: a), "balanced release")
+let raw = Array(repeating: [Int16.min, Int16.max], count: 480).flatMap { $0 }
+let packet = raw.withUnsafeBufferPointer { AudioPacket.pack(sampleRate: 48_000, channels: 2, samples: $0) }
+let pcm = AudioPacket.unpack(packet)!
+let split = RecordedSound.stereo(samples: pcm.samples, rate: pcm.sampleRate, channels: pcm.channels)!
+check(split.left.count == 480 && split.left.first == -1 && split.right.last == Float(Int16.max) / 32768, "stereo PCM")
+check(RecordedSound.stereo(samples: Array(raw.dropLast()), rate: 48_000, channels: 2) == nil, "truncated audio")
+check(RecordedSound.stereo(samples: raw, rate: 44_100, channels: 2) == nil, "unsupported recording sample rate")
+check(RecordedSound.stereo(samples: raw, rate: 48_000, channels: 1) == nil, "wrong channel count")
+var movie = RecordingTimeline<Data>(withSound: true)
+_ = movie.begin(.atNextKeyframe, sets: Data([1]), preroll: [], lastKeyframe: nil, seeds: [], light: 1)
+_ = movie.frame(id: 1, stamp: 500, isKeyframe: true, arrival: 1)
+movie.audioFormat(epoch: -1, .init(framesPerPacket: split.left.count, primingFrames: 0))
+let (_, segment) = movie.audio(epoch: -1, seq: 0, index: 0, segmentStart: true, stamp: 500)
+check(segment.contains(.packet(index: 0, from: 0, count: 480, fadeIn: true, hold: 240)), "first recording packet")
+let (_, next) = movie.audio(epoch: -1, seq: 1, index: 0, segmentStart: false, stamp: 500.010)
+check(next.first == .tail(fadeOut: false), "consecutive samples")
+check(movie.audio(epoch: -1, seq: 1, index: 0, segmentStart: false, stamp: 500.010).1.isEmpty, "duplicate recording packet")
+check(FilesCopy.reasonLine("busy", mac:"Mac", device:"iPad").contains("전송"), "local file error")
 print("PASS",count)

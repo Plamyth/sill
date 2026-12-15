@@ -38,6 +38,7 @@ final class StreamRecorder: @unchecked Sendable {
         var timeZone: TimeZone = .current
         /// The movie gets a sound track (RecordingPolicy.recordsSound, at "1").
         var withSound: Bool
+        var playbackID: UUID? = nil
         /// Gives a new movie its folder's protection.
         var protect: (URL) -> Void = { _ in }
         /// The folder's volume's available capacity for important usage; nil when it cannot be read.
@@ -116,6 +117,7 @@ final class StreamRecorder: @unchecked Sendable {
     private var frames: [Int: (data: Data, key: Bool)] = [:]
     /// The sound's decoders, by epoch.
     private var decoders: [Int: AudioDecoder] = [:]
+    private var playbackSequence: UInt32 = 0
     private let pcmFormat: CMAudioFormatDescription?
     private var frameBytes: Int64 = 0
     private var soundFrames: Int64 = 0
@@ -151,7 +153,7 @@ final class StreamRecorder: @unchecked Sendable {
     func begin(sets: Data?, lastKeyframe: Frame?, audioFormat: AudioFormat?) {
         tapSets = sets
         if let k = lastKeyframe { seeds.append((k.stamp, k.arrival)) }
-        if let f = audioFormat, setup.withSound { queue.async { [self] in takeFormat(f) } }
+        if let f = audioFormat, setup.withSound, setup.playbackID == nil { queue.async { [self] in takeFormat(f) } }
     }
 
     /// A kind 0. On `sill.net`.
@@ -193,9 +195,32 @@ final class StreamRecorder: @unchecked Sendable {
         }
     }
 
+    func recordsPlayback(_ id: UUID) -> Bool {
+        setup.withSound && setup.playbackID == id
+    }
+
+    // The subscription is pinned at the end of the countdown. A later subscription never enters this film.
+    func playback(_ data: Data, stamp: Double, subscription: UUID) {
+        guard live, !tapStopped, recordsPlayback(subscription), data.count == 5 + 480 * 4 else { return }
+        let arrival = CACurrentMediaTime()
+        queue.async { [self] in
+            guard let packet = AudioPacket.unpack(data),
+                  let pcm = RecordedSound.stereo(samples: packet.samples, rate: packet.sampleRate, channels: packet.channels),
+                  let time = timeline.clock.sound(stamp: stamp), let now = timeline.clock.stop(arrival: arrival),
+                  abs(time - now) <= 2 else { return }
+            if timeline.formats[-1] == nil {
+                timeline.audioFormat(epoch: -1, .init(framesPerPacket: pcm.left.count, primingFrames: 0))
+            }
+            let (_, writes) = timeline.audio(epoch: -1, seq: playbackSequence, index: 0,
+                                              segmentStart: playbackSequence == 0, stamp: stamp)
+            playbackSequence &+= 1
+            if !writes.isEmpty { sound(writes, decoded: [0: pcm]) }
+        }
+    }
+
     /// A kind 43, parsed, with the header's stamp. On `sill.net`.
     func audio(_ message: AudioMessage, stamp: Double) {
-        guard !tapStopped, setup.withSound else { return }
+        guard !tapStopped, setup.withSound, setup.playbackID == nil else { return }
         switch message {
         case .format(let f):
             queue.async { [self] in takeFormat(f) }

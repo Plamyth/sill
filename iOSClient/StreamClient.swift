@@ -168,7 +168,11 @@ final class StreamClient: ObservableObject {
         play: { [weak self] packet, requestID in
             self?.playRemoteAudioPacket(packet, requestID: requestID)
         },
-        changed: { [weak self] status in self?.remoteAudioStatus = status })
+        changed: { [weak self] status in
+            self?.remoteAudioStatus = status
+            if case .listening = status { return }
+            self?.includePlaybackInNextRecording = false
+        })
 
     private func playRemoteAudioPacket(_ packet: Data, requestID: UUID) {
         #if os(iOS)
@@ -2201,6 +2205,7 @@ final class StreamClient: ObservableObject {
     @Published var recordingNote: RecordingNote?
     /// The recording's recorder, from "1" until its stop; its endings' observers; what its count and its
     /// "Starting…" scheduled (cancelled by a newer generation). Main thread.
+    @Published var includePlaybackInNextRecording = false
     var recorder: StreamRecorder?
     var recordingObservers: [NSObjectProtocol] = []
     var recordingGeneration = 0

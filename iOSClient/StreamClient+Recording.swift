@@ -51,12 +51,20 @@ extension StreamClient {
     /// How long a recording's note stays over the stream and in Settings.
     static let recordingNoteLifetime: TimeInterval = 4
 
-    /// Whether the next recording records the Mac's sound (RecordingPolicy.recordsSound): Record Sound on and the
-    /// Mac's Send Audio on. Main thread.
+    var recordingPlaybackID: UUID? {
+        #if os(iOS)
+        guard !isSecondaryScene, !sound.audioRoute.upstream, case .listening(let id) = remoteAudioStatus,
+              desiredAudioPermits(.playback) else { return nil }
+        return id
+        #else
+        return nil
+        #endif
+    }
+
     var recordsSound: Bool {
         #if os(iOS)
-        // CCR playback consent is scoped to the player. Only stock kind 43 feeds the film.
-        guard sound.audioRoute.upstream, !isSecondaryScene else { return false }
+        guard !isSecondaryScene else { return false }
+        if !sound.audioRoute.upstream { return includePlaybackInNextRecording && recordingPlaybackID != nil }
         #endif
         return RecordingPolicy.recordsSound(switchOn: UserDefaults.standard.object(forKey: Self.recordSoundKey) as? Bool ?? true,
                                      sendAudio: settings.displayed?.sendAudio)
@@ -124,6 +132,8 @@ extension StreamClient {
             return
         }
         var setup = StreamRecorder.Setup(folder: folder, start: Date(), withSound: recordsSound)
+        if setup.withSound { setup.playbackID = recordingPlaybackID }
+        includePlaybackInNextRecording = false
         setup.device = Self.deviceWord
         setup.protect = { SillDocuments.protect($0, in: .recordings) }
         setup.freeSpace = { SillDocuments.availableCapacity() }
@@ -257,6 +267,7 @@ extension StreamClient {
         guard recording.phase != .idle, recording.phase != .finishing else { return }
         recordingGeneration += 1
         removeRecordingObservers()
+        includePlaybackInNextRecording = false
         recordingStart.heldAsk?.cancel()
         recordingStart.next?.cancel()
         recordingStart = RecordingStart()

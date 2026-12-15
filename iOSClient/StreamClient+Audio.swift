@@ -197,6 +197,7 @@ extension StreamClient {
         guard ccrAudio || header.kind == .remoteAudioState else { return false }
         #if os(iOS)
         let admission = audioAdmission.ticket(for: ObjectIdentifier(origin))
+        let tap = ccrAudio ? recordingTap : nil
         #endif
         DispatchQueue.main.async {
             guard self.connection === origin else { return }
@@ -214,6 +215,16 @@ extension StreamClient {
             #endif
             if ccrAudio {
                 self.remoteAudioControl.receiveAudio(data, from: peer)
+                #if os(iOS)
+                if let tap, tap === self.recorder, let id = self.recordingPlaybackID, tap.recordsPlayback(id) {
+                    self.queue.async { [self] in
+                        guard link.connection === origin, recordingTap === tap else { return }
+                        audioAdmission.withAdmission(admission) {
+                            tap.playback(data, stamp: header.timestamp, subscription: id)
+                        }
+                    }
+                }
+                #endif
             } else if let state = Wire.decode(RemoteAudioState.self, from: data) {
                 self.remoteAudioControl.receive(state, from: peer)
             }
