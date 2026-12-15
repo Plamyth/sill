@@ -151,10 +151,11 @@ struct CanvasWorkspace: View {
 
     private var relay: CanvasRelay { CanvasRelay(address:relayAddress,token:relayToken) }
 
-    var body: some View {
-        let renderedExportID = renderedExport.id
-        VStack(spacing: 0) {
-            toolbar.zIndex(1)
+    // Keep these type boundaries stable. Building all the sheets and modifiers as one
+    // concrete SwiftUI type overflowed the main thread stack on iPad in Release.
+    private var workspaceLayout: AnyView {
+        AnyView(VStack(spacing: 0) {
+            AnyView(toolbar).zIndex(1)
             if canvasVaultBlocked {
                 Text(VaultBlockRecoveryError.publicationConflict.localizedDescription)
                     .font(.footnote).foregroundStyle(.orange)
@@ -219,7 +220,11 @@ struct CanvasWorkspace: View {
             }
         }
         .background(Color.black)
-        .preferredColorScheme(.dark)
+        .preferredColorScheme(.dark))
+    }
+
+    private var workspaceLifecycle: AnyView {
+        AnyView(workspaceLayout
         .sheet(item:canvasEditorBinding,onDismiss:{ synchronizeCanvasEditorSheet() }) { canvasEditorContent($0) }
         .onChange(of:documentUIBusy,initial:true) { _,busy in
             store.documentPresentationBusy = busy
@@ -231,7 +236,11 @@ struct CanvasWorkspace: View {
         .onChange(of:store.hierarchyFocusOwner) { _,owner in
             if let expected = renderedExport.owner, owner != expected { cancelRenderedExportPreparation() }
         }
-        .onDisappear { cancelRenderedExportPreparation(); cancelCanvasConflictRead(); dismissCanvasEditorSheet(); inkSpacingTask?.cancel(); inkSpacing.invalidatePending(); store.cancelInkMath(); store.cancelInkShape(); inkTextEditing.invalidatePending(); dictation.cancel(); store.cancelLink(); store.clearLinkSelection(); store.saveNow() }
+        .onDisappear { cancelRenderedExportPreparation(); cancelCanvasConflictRead(); dismissCanvasEditorSheet(); inkSpacingTask?.cancel(); inkSpacing.invalidatePending(); store.cancelInkMath(); store.cancelInkShape(); inkTextEditing.invalidatePending(); dictation.cancel(); store.cancelLink(); store.clearLinkSelection(); store.saveNow() })
+    }
+
+    private var workspaceStateChanges: AnyView {
+        AnyView(workspaceLifecycle
         .onChange(of:scenePhase) { _,phase in
             if phase != .active {
                 cancelRenderedExportPreparation()
@@ -249,7 +258,11 @@ struct CanvasWorkspace: View {
         .onChange(of:store.inkSelection) { _,_ in inkTextEditing.invalidatePending() }
         .onChange(of:relayAddress) { _,_ in advanceCanvasConflictEpoch(); noteConflictGeneration &+= 1; store.setNoteConnection(address:relayAddress,token:relayToken); store.setDocumentConnection(address:relayAddress,token:relayToken) }
         .onChange(of:diagramMode) { _,_ in store.clearLinkSelection() }
-        .onChange(of:relayToken) { _,_ in advanceCanvasConflictEpoch(); noteConflictGeneration &+= 1; store.setNoteConnection(address:relayAddress,token:relayToken); store.setDocumentConnection(address:relayAddress,token:relayToken) }
+        .onChange(of:relayToken) { _,_ in advanceCanvasConflictEpoch(); noteConflictGeneration &+= 1; store.setNoteConnection(address:relayAddress,token:relayToken); store.setDocumentConnection(address:relayAddress,token:relayToken) })
+    }
+
+    private var workspaceSync: AnyView {
+        AnyView(workspaceStateChanges
         .task {
             store.filePreview = { await SceneRenderer.png(scene:$0) }
             store.refreshFileWorkspace()
@@ -302,7 +315,11 @@ struct CanvasWorkspace: View {
                 guard projectionGeneration.owns(generation), !Task.isCancelled else { return }
                 projectionMessage = "관제 이벤트 연결을 시작할 수 없습니다. 주소와 연결 상태를 확인하세요."
             }
-        }
+        })
+    }
+
+    private var workspaceDocuments: AnyView {
+        AnyView(workspaceSync
         .alert("손글씨 찾기", isPresented:$handwritingSearchOpen) {
             TextField("찾을 글자", text:$handwritingQuery)
             Button("찾기") {
@@ -352,7 +369,11 @@ struct CanvasWorkspace: View {
                     Button("취소") { workspaceDocumentsOpen = false }
                 } }
             }
-        }
+        })
+    }
+
+    private var workspaceSheets: AnyView {
+        AnyView(workspaceDocuments
         .sheet(isPresented:$connectionOpen) { connectionSheet }
         .sheet(isPresented:$inspectorOpen,onDismiss: {
             if let pending = pendingCommentEdit {
@@ -388,7 +409,12 @@ struct CanvasWorkspace: View {
             ControlRoomCardDetail(reference:reference,projection:readProjection,message:projectionMessage)
         }
         .sheet(item:Binding(get: { store.proposedNode.map(IdentifiedUUID.init) },
-                            set: { store.proposedNode = $0?.id })) { _ in proposalSheet }
+                            set: { store.proposedNode = $0?.id })) { _ in proposalSheet })
+    }
+
+    var body: some View {
+        let renderedExportID = renderedExport.id
+        workspaceSheets
         .fileExporter(isPresented:$exportOpen,
                       document:store.isDocumentSource ? SceneFile(document:store.document) : SceneFile(scene:store.scene),contentType:.json,
                       defaultFilename:"canvas-\(store.isDocumentSource ? store.document.id : store.scene.id)") { result in
