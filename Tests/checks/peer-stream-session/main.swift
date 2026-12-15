@@ -240,6 +240,15 @@ struct Checks {
         check(scopedPeer.state.display?.inventoryID == scoped.revision &&
               scopedPeer.epoch == repositioned && driver.starts == 2,
               "after verified restart, unrelated changes renew Dock for the new frame")
+        target.bounds?.x = 32
+        driver.rect.origin.x = 32
+        refresh("other/start")
+        scopedPeer.catalogChanged()
+        refresh("other/while-pending")
+        await settle()
+        check(scopedPeer.state.display?.inventoryID == scoped.revision &&
+              scopedPeer.epoch != repositioned && driver.starts == 3,
+              "a second inventory change before the capture starts keeps the ticket's physical frame")
         await scopedPeer.close()
 
         let displayDriver = FakeCapture()
