@@ -200,10 +200,6 @@ extension StreamClient {
 
     /// The chip's Cancel (and Stop Sending): DeviceFiles' transfer, or the Photos picker's items still loading,
     /// whose send is then dropped (`filesLocalToken`).
-    func cancelFiles() {
-        if let out = fileOut { cancelFiles(serial: out.serial) }
-    }
-
     func cancelFiles(serial: Int) {
         guard let out = fileOut, out.serial == serial, !out.isOver else { return }
         if out.isLocal {

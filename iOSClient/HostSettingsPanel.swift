@@ -1545,9 +1545,9 @@ struct HostSettingsPanel: View {
                 filesButton(DeviceFilesCopy.sendFiles(mac: mac), systemImage: "doc", enabled: rows.enabled) { filesPickerShown = true }
                 RowDivider()
                 filesButton(DeviceFilesCopy.sendPhotos(mac: mac), systemImage: "photo.on.rectangle", enabled: rows.enabled) { photosPickerShown = true }
-                if OutgoingFiles.holdsMoves(client.fileOut) {
+                if let transfer = client.fileOut, OutgoingFiles.holdsMoves(transfer) {
                     RowDivider()
-                    filesButton(DeviceFilesCopy.stopSending, systemImage: "xmark.circle", enabled: true) { client.cancelFiles() }
+                    filesButton(DeviceFilesCopy.stopSending, systemImage: "xmark.circle", enabled: true) { client.cancelFiles(serial: transfer.serial) }
                 }
             }
             .id(Self.filesRowsID)

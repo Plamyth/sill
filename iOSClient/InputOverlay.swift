@@ -1097,8 +1097,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
 
     /// The Pencil's tip landed, at `time`: fingers say nothing from here (a resting palm), whichever
     /// way the stroke goes. As a pen: the down with its pressure and tilt. A down off the picture
-    /// (no `reading`) is no down, as for the mouse; the Mac then takes the stroke's moves as a
-    /// hover's.
+    /// (no `reading`) cannot start a remote stroke. The receiver admits moves only after a down.
     private func pencilDown(_ reading: PenStrokes.Reading?, at time: TimeInterval) -> Bool {
         pen.touching(true, time)
         guard penStrokes.touchBegan(penMode: pen.asPen(), at: time) == .pen else { return false }
