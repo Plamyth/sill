@@ -36,8 +36,8 @@ MUTANTS = [
     ("a change across a gap is motion", CONTROL, "if watched, let before = previous, before != p { changedAt = now }",
      "if let before = previous, before != p { changedAt = now }"),
     # Which inputs move the pointer
-    ("a scroll gesture moves nothing", CONTROL, "        case .pointer, .scroll, .scrollGesture: return true\n        case .text, .key: return false\n",
-     "        case .pointer, .scroll: return true\n        case .text, .key, .scrollGesture: return false\n"),
+    ("a scroll gesture moves nothing", CONTROL, "        case .pointer, .scroll, .scrollGesture, .magnify, .rotate: return true\n        case .text, .key: return false\n",
+     "        case .pointer, .scroll, .magnify, .rotate: return true\n        case .text, .key, .scrollGesture: return false\n"),
     ("an undecodable payload moves the pointer", CONTROL, ".map(movesPointer) ?? false", ".map(movesPointer) ?? true"),
     # The fraction
     ("inside judged after rounding", CONTROL, "let inside = x >= 0 && x < 1 && y >= 0 && y < 1",
@@ -55,8 +55,10 @@ MUTANTS = [
     ("a non-finite position", POINTER, "guard inside == true, let x, let y, x.isFinite, y.isFinite", "guard inside == true, let x, let y"),
     ("inside left out of the JSON when false", POINTER, "self.x = x; self.y = y; self.inside = inside; self.seen = seen",
      "self.x = x; self.y = y; self.inside = inside == false ? nil : inside; self.seen = seen"),
-    ("kind 26 numbered 29", MESSAGE, "    case macPointer = 26 ", "    case macPointer = 29 "),
-    ("kind 26 numbered 30", MESSAGE, "    case macPointer = 26 ", "    case macPointer = 30 "),
+    # Numbers no plan will take (250 to 254): a kind renumbered onto a taken one does not compile, so the
+    # next kind moves none of these (docs/audio-plan.md §3.1).
+    ("kind 26 numbered 251", MESSAGE, "    case macPointer = 26 ", "    case macPointer = 251 "),
+    ("kind 26 numbered 252", MESSAGE, "    case macPointer = 26 ", "    case macPointer = 252 "),
 ]
 caught = 0
 for name, rel, old, new in MUTANTS:

@@ -112,6 +112,7 @@ func AXUIElementSetMessagingTimeout(_ app: Int, _ seconds: Float) {}
     var processIdentifier: Int32 = 42
     var bundleIdentifier: String? = "com.example.app"
     var launchDate: Date? = Date(timeIntervalSince1970: 100)
+    var bundleURL: URL? = URL(fileURLWithPath: "/inert/app")
     var isTerminated = false
     private var hidden = false
     var isHidden: Bool {
@@ -244,6 +245,54 @@ __PRODUCTION_NATIVE__
         func check(_ b: Bool, _ label: String) { checks += 1; precondition(b, label) }
         let request = ActivateApplication(requestID: UUID(uuidString: "00000000-0000-0000-0000-000000000247")!, bundleID: "com.example.app", generation: "g", videoEpoch: UUID(), displayID: 1, displayInventoryID: UUID())
         let target = CGRect(x: -1000, y: 0, width: 1000, height: 800)
+        if CommandLine.arguments.contains("--dock-reused-only") {
+            var failures = 0
+            let other = CGRect(x: 0, y: 0, width: 1600, height: 1000)
+            for state in ["local", "transfer", "two AX", "two visible", "mixed IDs", "mixed unreadable", "helper", "changed owner", "revoked", "no focus"] {
+                NativeState.reset()
+                var allowed = true, r = request
+                r.moveWindowToSelectedDisplay = true
+                NativeState.window(14242, x: 200)
+                NativeState.window(14254, x: state == "local" ? target.minX + 20 : 30)
+                for w in NativeState.windows { w.isOnScreen = false }
+                if state == "helper" { NativeState.windows[1].shareable = false }
+                NSWorkspace.shared.createsWindow = false
+                NativeState.frontOrder = []
+                NativeState.onOpen = {
+                    if state == "revoked" { allowed = false }
+                    if state == "no focus" { NativeState.focus = false }
+                    NativeState.axCount = state == "two AX" ? 2 : 1
+                    NativeState.soleAXID = 14254
+                    NativeState.frontOrder = [14254]
+                    let w = NativeState.windows[1]
+                    w.isOnScreen = true
+                    w.shareable = true
+                    if state == "changed owner" { w.owningApplication?.bundleIdentifier = "other" }
+                    if state == "two visible" { NativeState.windows[0].isOnScreen = true }
+                    if state == "mixed IDs" || state == "mixed unreadable" {
+                        NativeState.window(15555, x: target.minX + 20)
+                        NativeState.frontOrder = [14254, 15555]
+                        if state == "mixed unreadable" {
+                            NativeState.frames[14254] = nil
+                            NativeState.frontOrder = [15555, 14254]
+                        }
+                        NativeState.axCount = 2
+                    }
+                }
+                let result = await NativeDisplayApplicationActivation(bundleID: r.bundleID, sizer: WindowSizer(),
+                    displayFrames: { [1:target, 3:other] }).perform(r, bounds:target, current:{ allowed })
+                let success = state == "local" || state == "transfer"
+                let expected = state == "local" ? ["raise", "key", "activate"] :
+                    (state == "transfer" || state == "no focus" ? ["move", "raise", "key", "activate"] : [])
+                let ok = (result == .activated) == success && NativeState.effects == expected &&
+                    NSWorkspace.shared.opens == 1 && (!success || NativeState.requestedActivation) &&
+                    NativeState.frames[14242]?.minX == 200
+                if !ok { failures += 1 }
+                print("\(ok ? "PASS" : "FAIL") cached window \(state) status=\(result) effects=\(NativeState.effects)")
+            }
+            if failures > 0 { exit(1) }
+            return
+        }
         let reviewOnly = CommandLine.arguments.contains("--dock-review-only")
         if reviewOnly || CommandLine.arguments.contains("--dock-readiness-only") {
             var failures = 0

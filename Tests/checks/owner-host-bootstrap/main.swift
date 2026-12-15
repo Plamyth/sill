@@ -2042,9 +2042,49 @@ private func expectThrows(_ expression: @autoclosure () throws -> Void, file: St
     catch { expectTrue(true, file: file, line: line) }
 }
 
+private func checkRouteAdmissionProvenance() {
+    let key = Data([1]), ordinary = Data([2])
+    let candidate = TrustSnapshot.OwnerCandidate(principal: "fixture owner", generation: UUID(), name: "Fixture")
+    var t = TrustSnapshot()
+    t.remoteAccess = true
+    t.paired[ordinary] = "Paired"
+    t.ownerKnown.insert(key)
+    t.ownerCandidates[key] = candidate
+    let grant = TrustSnapshot.OwnerGrant(principal: candidate.principal, generation: candidate.generation, epoch: t.ownerBootstrapEpoch)
+    let proven = ClientRoute.home(.lan, peer: .init(fingerprint: key, name: candidate.name, ownerAdmission: grant))
+    let plainRoute = ClientRoute.home(.lan, peer: nil)
+    let noProof = ClientRoute.home(.lan, peer: .init(fingerprint: key, name: nil))
+    let regular = ClientRoute.home(.lan, peer: .init(fingerprint: ordinary, name: "Paired"))
+    let vpn = ClientRoute.remote(origin: .vpn, label: "VPN", fingerprint: key, name: candidate.name, ownerAdmission: grant)
+    let internet = ClientRoute.remote(origin: .internet, label: "Internet", fingerprint: key, name: candidate.name, ownerAdmission: grant)
+    expectTrue(t.stillServes(regular))
+    expectTrue(t.stillServes(plainRoute))
+    expectFalse(t.stillServes(proven))
+    t.ownerAuthorized[key] = grant
+    expectTrue(t.stillServes(proven))
+    expectTrue(t.stillServes(vpn))
+    expectFalse(t.stillServes(internet))
+    expectFalse(t.stillServes(noProof))
+    t.internetAccess = true
+    expectTrue(t.stillServes(internet))
+    var rotated = t
+    rotated.ownerBootstrapEpoch = UUID()
+    expectFalse(rotated.stillServes(proven))
+    var replaced = t
+    replaced.ownerCandidates[key] = .init(principal: candidate.principal, generation: UUID(), name: candidate.name)
+    expectFalse(replaced.stillServes(vpn))
+    t.remoteAccess = false
+    expectFalse(t.stillServes(proven))
+    expectFalse(t.stillServes(vpn))
+    expectTrue(t.stillServes(regular))
+    t.paired.removeValue(forKey: ordinary)
+    expectFalse(t.stillServes(regular))
+}
+
 @main
 private struct OwnerHostBootstrapCheck {
     @MainActor static func main() async {
+        checkRouteAdmissionProvenance()
         let checks = OwnerBootstrapChecks()
         checks.testWireAndALPNIsolation()
         await checks.testMissingAndZeroExpiryFollowApprovedSchema()

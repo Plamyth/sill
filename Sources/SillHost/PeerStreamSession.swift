@@ -60,7 +60,8 @@ final class PeerStreamSession {
         let snapshot = inventory()
         let display: DisplaySelection?
         if request.source == .desktop {
-            let id = state.display?.displayID ?? snapshot.infos.first(where: \.isMain)?.id
+            let id = state.display?.displayID ?? snapshot.infos.first(where: { $0.isMain && $0.role == nil })?.id
+                ?? snapshot.infos.first(where: { $0.role == "sillHeadless" })?.id
             display = id.flatMap { id in snapshot.revision.map { DisplaySelection(displayID: id, inventoryID: $0) } }
         } else { display = nil }
         select(source: request.source, display: display, origin: request.origin, revision: request.selectionRevision)
@@ -193,8 +194,7 @@ final class PeerStreamSession {
     }
 
     func updateViewport(_ value: Viewport) {
-        guard value.width.isFinite, value.height.isFinite, value.width > 0, value.height > 0,
-              value.width <= 32768, value.height <= 32768 else { return }
+        guard ViewportBounds.refusal(value) == nil else { return }
         let changedFPS = (viewport?.fps ?? 60) != (value.fps ?? 60)
         viewport = value
         // Panel size and scale never resize or move a Mac window.

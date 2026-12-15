@@ -8,12 +8,12 @@ def block(text, marker):
  while depth:
   depth+=(text[end]=='{')-(text[end]=='}');end+=1
  return text[start:end]
-paths=sorted((root/'Sources/StreamProtocol').glob('*.swift'))+[root/'Sources/SillHost'/name for name in ['StreamServer.swift','SentryAdmission.swift','PeerInputQueue.swift','MenuMirror.swift','MenuFormat.swift','MenuPolicy.swift','StreamCoordinator.swift']]+[here/name for name in ['Fixture.swift','main.swift','run.py']]
+paths=sorted((root/'Sources/StreamProtocol').glob('*.swift'))+[root/'Sources/SillHost'/name for name in ['StreamServer.swift','SentryAdmission.swift','PeerInputQueue.swift','LockPolicy.swift','MenuMirror.swift','MenuFormat.swift','MenuPolicy.swift','StreamCoordinator.swift']]+[here/name for name in ['Fixture.swift','main.swift','run.py']]
 hashes={str(p.relative_to(root)):hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
 server=(root/'Sources/SillHost/StreamServer.swift').read_text()
 coordinator=(root/'Sources/SillHost/StreamCoordinator.swift').read_text()
 helpers='import Foundation\nimport StreamProtocol\n'+server[server.index('final class SourcePublicationAdmission:'):server.index('/// Advertises _sill._tcp')]
-helpers+='\n'+(root/'Sources/SillHost/SentryAdmission.swift').read_text()+'\n'+(root/'Sources/SillHost/PeerInputQueue.swift').read_text()
+helpers+='\n'+(root/'Sources/SillHost/SentryAdmission.swift').read_text()+'\n'+(root/'Sources/SillHost/PeerInputQueue.swift').read_text()+'\n'+(root/'Sources/SillHost/LockPolicy.swift').read_text()
 fixture=(here/'Fixture.swift').read_text().replace('__EXECUTE_PRESS__',block(coordinator,'mirror.executePress = {')).replace('__REVOKE_PRESS__',block(coordinator,'for id in self.connections.keys where !self.server.sentryAdmission.allowsActions(id) {'))
 program='\n'.join([helpers,(root/'Sources/SillHost/MenuMirror.swift').read_text().replace('private ',''),(root/'Sources/SillHost/MenuFormat.swift').read_text(),(root/'Sources/SillHost/MenuPolicy.swift').read_text(),fixture,(here/'main.swift').read_text()])
 protocol='\n'.join(p.read_text() for p in sorted((root/'Sources/StreamProtocol').glob('*.swift')))

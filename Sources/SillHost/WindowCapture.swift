@@ -5,14 +5,36 @@ import CoreMedia
 
 /// Runs one ScreenCaptureKit stream (a window or a display) and hands out 420f pixel buffers.
 /// The coordinator stops and restarts it whenever the client picks a different source.
+///
+/// A start and a stop are waited for at most `startAnswer` and `stopAnswer` (AnswerWithin): on 2026-11-29 a Mac's
+/// capture service stopped answering (−3805, its connection interrupted), a new stream's start never answered, and the
+/// coordinator's switch, which awaited it, never ended (CaptureRestart). A stop that comes for a stream while its start
+/// is waited for fails that start, so the switch learns of it at once; `onStopped` is for a stream that had started.
 final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
-    private var stream: SCStream?
     private var privacy: DesktopCapturePrivacy?
+    /// The running stream, or the one being started. Set, read and taken under `streamLock`: its frames and its stop
+    /// come on ScreenCaptureKit's threads, a start and a stop on the coordinator's.
+    private var current: SCStream?
+    /// The start being waited for, and how to fail it (a stop of its stream meanwhile). Under `streamLock`.
+    private var starting: (stream: SCStream, fail: (Error) -> Void)?
     private let streamLock = NSLock()
     private let queue = DispatchQueue(label: "sill.capture", qos: .userInteractive)
     var onFrame: ((CVPixelBuffer, CMTime) -> Void)?
-    /// The stream ended on its own (window closed, permission revoked). Called on an SCK thread.
+    /// The stream ended on its own after it had started (the system stopped it, its window or display went, its
+    /// connection to the capture service was lost, a person stopped it at the Mac). Called on an SCK thread.
     var onStopped: ((Error) -> Void)?
+    /// A start answered: the stream runs (CaptureRestart counts how long). Called before `start` returns, off the main
+    /// actor.
+    var onStarted: (() -> Void)?
+    /// Why the last start failed (ScreenCaptureKit's error, or AnswerWithin.NoAnswer); nil after one that answered, or
+    /// once forgotten (`forgetStartFailure`). Written by `start`, read by the coordinator after awaiting it.
+    private(set) var lastStartFailure: Error?
+    /// How long a start and a stop are waited for: a start answers in a few hundred milliseconds, a stop in tens; one
+    /// that has not in this long is taken for one that never will.
+    static let startAnswer: TimeInterval = 5
+    static let stopAnswer: TimeInterval = 3
+
+    func forgetStartFailure() { lastStartFailure = nil }
 
     /// `showsCursor`: draw the Mac cursor into the frames. The host passes false: the client draws
     /// the pointer itself (with the Mac's current shape, sent separately), so the video never
@@ -25,8 +47,15 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     /// staged window's rectangle, so the device gets the window and nothing else. Nil (the default,
     /// and the whole default path) leaves the configuration exactly as it was.
     @MainActor
+    ///
+    /// `width` and `height` are the caller's: the content's points at the knob held to the display's
+    /// own pixel scale (CaptureScale), since ScreenCaptureKit draws a window at its display's scale
+    /// and never scales it up (`scalesToFit` is left false: a window is only ever scaled down). So a
+    /// window asked a pixel larger than it is, an odd side rounded up to even, is drawn 1:1 at the
+    /// buffer's top-left with one black column or row past it (`CaptureScale.windowPixels`).
+    /// `scaleWords` end the line ("capturing at 1x, the display's own (2x asked)").
     func start(filter: SCContentFilter, width: Int, height: Int, fps: Int, showsCursor: Bool, sourceRect: CGRect? = nil,
-               desktopDisplay: SCDisplay? = nil) async throws {
+               scaleWords: String? = nil, desktopDisplay: SCDisplay? = nil) async throws {
         let config = SCStreamConfiguration()
         config.width = width
         config.height = height
@@ -52,22 +81,42 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
         catch { privacy?.stop(); throw error }
         let stream = SCStream(filter: prepared?.0 ?? filter, configuration: config, delegate: self)
         // Register before starting: a stop error that arrives during start must not be swallowed
-        // by the identity check in didStopWithError.
-        streamLock.withLock { self.stream = stream; self.privacy = privacy }
+        // by the identity check in didStopWithError. It fails the start (`starting`).
+        streamLock.withLock { current = stream; self.privacy = privacy }
         framesSeen = 0
         do {
             try stream.addStreamOutput(self, type: .screen, sampleHandlerQueue: queue)
-            try await stream.startCapture()
+            try await AnswerWithin.wait(seconds: Self.startAnswer, what: "a start") { (answer: @escaping (Result<Void, Error>) -> Void) in
+                self.streamLock.withLock { self.starting = (stream, { answer(.failure($0)) }) }
+                stream.startCapture { error in if let error { answer(.failure(error)) } else { answer(.success(())) } }
+            } late: { result, behind in
+                // Answered after the wait gave up on it: a stream that started then is stopped, and none of its frames
+                // is used (it is not `current`).
+                if case .success = result { stream.stopCapture { _ in } }
+                print("Capture: ScreenCaptureKit answered a start \(AnswerWithin.words(CaptureRestart.tenths(behind))) late; "
+                      + (Self.succeeded(result) ? "that stream was stopped." : "it had failed."))
+            }
             if let revision = prepared?.1 { privacy?.attach(stream, revision: revision) }
         } catch {
             privacy?.stop()
             streamLock.withLock {
-                if self.stream === stream { self.stream = nil; self.privacy = nil }
+                if starting?.stream === stream { starting = nil }
+                if current === stream { current = nil; self.privacy = nil }
             }
+            lastStartFailure = error
             throw error
         }
+        streamLock.withLock { if starting?.stream === stream { starting = nil } }
+        lastStartFailure = nil
         let crop = sourceRect.map { String(format: " sourceRect (%.0f,%.0f,%.0f,%.0f)", $0.minX, $0.minY, $0.width, $0.height) } ?? ""
-        print("Capture started: \(width)×\(height) @\(fps) fps, cursor \(showsCursor ? "in" : "out"), filter \(filter.contentRect.size) scale \(filter.pointPixelScale)" + crop)
+        print("Capture started: \(width)×\(height) @\(fps) fps, cursor \(showsCursor ? "in" : "out"), filter \(filter.contentRect.size) scale \(filter.pointPixelScale)"
+              + crop + (scaleWords.map { ", " + $0 } ?? ""))
+        onStarted?()
+    }
+
+    private static func succeeded(_ result: Result<Void, Error>) -> Bool {
+        if case .success = result { return true }
+        return false
     }
 
     private var framesSeen = 0
@@ -77,21 +126,29 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
 
     @MainActor
     func stop() async {
-        let (stream, privacy) = streamLock.withLock {
-            let old = (self.stream, self.privacy)
-            self.stream = nil; self.privacy = nil
-            return old
+        let (stream, privacy): (SCStream?, DesktopCapturePrivacy?) = streamLock.withLock {
+            let s = current
+            let privacy = self.privacy
+            current = nil; self.privacy = nil
+            if let s, starting?.stream === s { starting = nil }
+            return (s, privacy)
         }
         privacy?.stop()
         guard let stream else { return }
-        try? await stream.stopCapture()
+        do {
+            try await AnswerWithin.wait(seconds: Self.stopAnswer, what: "a stop") { (answer: @escaping (Result<Void, Error>) -> Void) in
+                stream.stopCapture { error in if let error { answer(.failure(error)) } else { answer(.success(())) } }
+            }
+        } catch let noAnswer as AnswerWithin.NoAnswer {
+            print("Capture: \(noAnswer.description); going on without it (none of that stream's frames is used).")
+        } catch {}   // a stop that failed: the stream had stopped already
         // stopCapture returning does not mean the sample-handler queue has drained. Wait for it,
         // so no late frame reaches the next encoder at the old size.
         await withCheckedContinuation { (c: CheckedContinuation<Void, Never>) in queue.async { c.resume() } }
     }
 
     func stream(_ stream: SCStream, didOutputSampleBuffer sampleBuffer: CMSampleBuffer, of type: SCStreamOutputType) {
-        let current = streamLock.withLock { (self.stream === stream, self.privacy?.admission) }
+        let current = streamLock.withLock { (self.current === stream, self.privacy?.admission) }
         guard current.0, type == .screen else { return }
         guard let attachments = CMSampleBufferGetSampleAttachmentsArray(sampleBuffer, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
               let statusRaw = attachments.first?[.status] as? Int,
@@ -109,19 +166,22 @@ final class WindowCapture: NSObject, SCStreamOutput, SCStreamDelegate {
     }
 
     func stream(_ stream: SCStream, didStopWithError error: Error) {
-        let (current, privacy) = streamLock.withLock {
-            guard stream === self.stream else { return (false, Optional<DesktopCapturePrivacy>.none) }
+        // Taken under the lock: the current stream's stop, the stop of the one being started (which fails its start, for
+        // the switch that awaits it to decide), or one of a stream already replaced or stopped.
+        let (taken, fail, privacy): (Bool, ((Error) -> Void)?, DesktopCapturePrivacy?) = streamLock.withLock {
+            guard current === stream else { return (false, nil, nil) }
             let privacy = self.privacy
-            self.stream = nil; self.privacy = nil
-            return (true, privacy)
+            current = nil; self.privacy = nil
+            guard let s = starting, s.stream === stream else { return (true, nil, privacy) }
+            starting = nil
+            return (true, s.fail, privacy)
         }
         privacy?.admission.invalidate()
         Task { @MainActor in privacy?.stop() }
-        print("Capture stream stopped (\(current ? "current" : "replaced")): \(error) — \((error as NSError).userInfo)")
-        guard current else { return }   // a stream we already replaced
+        let which = !taken ? "replaced" : fail != nil ? "starting" : "current"
+        print("Capture stream stopped (\(which)): \(error) — \((error as NSError).userInfo)")
+        guard taken else { return }   // a stream we already replaced
+        if let fail { fail(error); return }
         onStopped?(error)
     }
 }
-
-/// HEVC wants even dimensions.
-func evenPixels(_ v: CGFloat) -> Int { Int(v.rounded(.down)) & ~1 }

@@ -18,7 +18,7 @@ struct NSScreen {
     var localizedName: String
 }
 
-enum VirtualStage { static let vendorID: UInt32 = 12345 }
+enum VirtualStage { static let vendorID = DesktopDisplays.sillVendor }
 enum ExtendedDesktop { static let name = "iPad 확장 화면" }
 
 enum OS {
@@ -26,12 +26,14 @@ enum OS {
     static var rects: [UInt32: CGRect] = [:]
     static var uuids: [UInt32: String] = [:]
     static var vendors: [UInt32: UInt32] = [:]
+    static var products: [UInt32: UInt32] = [:]
     static var inactive: Set<UInt32> = []
     static var boundsReads: [UInt32] = []
 }
 
 func fakeCGDisplayIsActive(_ id: UInt32) -> UInt32 { OS.inactive.contains(id) ? 0 : 1 }
 func fakeCGDisplayVendorNumber(_ id: UInt32) -> UInt32 { OS.vendors[id] ?? 0 }
+func fakeCGDisplayModelNumber(_ id: UInt32) -> UInt32 { OS.products[id] ?? 0 }
 func fakeCGMainDisplayID() -> UInt32 { 1 }
 func fakeCGDisplayBounds(_ id: UInt32) -> CGRect {
     OS.boundsReads.append(id)
@@ -43,8 +45,15 @@ func fakeCGDisplayCreateUUIDFromDisplayID(_ id: UInt32) -> Unmanaged<CFUUID>? {
 }
 
 final class Catalog {
+    struct Topology { var version: UInt64? = 1 }
+    var topology = Topology()
+    var inventoryTopologyVersion: UInt64? = 1
+    var resolvedDesktopDisplay: SCDisplay?
     var displays: [SCDisplay] = []
     var extendedDesktopID: UInt32?
+    var ownedDesktopID: () -> CGDirectDisplayID? = { nil }
+    var sillsAsVirtualDesktop = false
+    var stageDisplayIDs: Set<UInt32> = []
     var displayInventory = DisplayInventory()
     var changes = 0
     var onDisplaysChanged: (() -> Void)?
@@ -103,6 +112,12 @@ struct OldDisplayInfo: Codable, Equatable {
         catalog.onDisplaysChanged = { catalog.changes += 1 }
         let displays = [SCDisplay(displayID: 2, width: 2160, height: 3840), SCDisplay(displayID: 1)]
         catalog.updateDisplays(displays)
+        catalog.resolvedDesktopDisplay = SCDisplay(displayID: 1)
+        expect(catalog.display(id: 2)?.displayID == 2, "Dock lookup follows the requesting scene, not the global desktop")
+        expect(catalog.display(id: 303) == nil, "unknown display cannot borrow global desktop")
+        catalog.topology.version = 2
+        expect(catalog.display(id: 1) == nil, "stale topology cannot fall back to global desktop")
+        catalog.topology.version = 1
         let infos = catalog.displayInventory.infos
         expect(infos.map(\.id) == [1, 2] && OS.boundsReads == [1, 2], "actual getter sorts and reads CG bounds per admitted display")
         expect(infos[0].width == 3840 && infos[0].bounds?.width == 1920, "HiDPI pixels separate from layout")
@@ -167,6 +182,53 @@ struct OldDisplayInfo: Codable, Equatable {
         expect(catalog.displayInventory.infos.map(\.id) == [1, 7], "unowned nonphysical display excluded")
         let virtual = catalog.displayInventory.infos[1]
         expect(virtual.stableIdentity == nil && virtual.role == "ipadExtendedDesktop" && virtual.bounds?.x == 1920, "owned virtual role geometry preserved without stable identity")
+        let desktop = SCDisplay(displayID: 9, width: 2880, height: 1800)
+        let candidates = [SCDisplay(displayID: 1), SCDisplay(displayID: 7), SCDisplay(displayID: 8), desktop]
+        for id: UInt32 in [0, 7, 8, 9] {
+            OS.vendors[id] = DesktopDisplays.sillVendor
+            OS.products[id] = DesktopDisplays.desktopProduct
+        }
+        OS.uuids[9] = uuid2
+        OS.rects[9] = CGRect(x: -1440, y: 30, width: 1440, height: 900)
+        catalog.updateDisplays(candidates)
+        expect(catalog.displayInventory.infos.map(\.id) == [1, 7], "matching vendor and product alone never confer ownership")
+        catalog.ownedDesktopID = { 9 }
+        catalog.updateDisplays(candidates)
+        expect(catalog.displayInventory.infos.map(\.id) == [1, 7, 9], "only the owned Sill desktop joins the inventory")
+        let headless = catalog.displayInventory.infos[2]
+        expect(headless.role == "sillHeadless" && headless.stableIdentity == nil && catalog.displayInventory.identity(of: 9) != nil,
+               "headless has a capture identity but no persistent hardware identity")
+        expect(headless.bounds == DisplayBounds(x: -1440, y: 30, width: 1440, height: 900) &&
+               catalog.display(id: 9)?.width == 2880 && catalog.display(id: 8) == nil, "CG layout and exact SC lookup")
+        let selection = DisplaySelection(displayID: 9, inventoryID: catalog.displayInventory.revision!)
+        catalog.sillsAsVirtualDesktop = true
+        catalog.updateDisplays(candidates)
+        expect(!catalog.displayInventory.contains(selection), "role change alone expires the old selection")
+        catalog.updateDisplays([desktop])
+        expect(catalog.displayInventory.infos.first?.role == "sillVirtualDesktop" &&
+               catalog.displayInventory.infos.first?.stableIdentity == nil, "owned virtual desktop without a physical screen")
+        catalog.ownedDesktopID = { nil }
+        catalog.updateDisplays([desktop])
+        expect(catalog.displayInventory.infos.isEmpty && catalog.display(id: 9) == nil, "retired desktop disappears even if still listed by SC")
+        catalog.ownedDesktopID = { 9 }
+        OS.inactive = [9]
+        catalog.updateDisplays([desktop])
+        expect(catalog.displayInventory.infos.isEmpty && catalog.display(id: 9) == nil, "inactive owned desktop excluded")
+        OS.inactive = []
+        OS.products[9] = DesktopDisplays.stageProduct
+        catalog.updateDisplays([desktop])
+        expect(catalog.displayInventory.infos.isEmpty, "stage rejected even at the owned ID")
+        OS.products[9] = DesktopDisplays.desktopProduct
+        OS.vendors[9] = 12345
+        catalog.updateDisplays([desktop])
+        expect(catalog.displayInventory.infos.isEmpty, "other vendor rejected even at the owned ID")
+        catalog.ownedDesktopID = { 0 }
+        catalog.updateDisplays([SCDisplay(displayID: 0)])
+        expect(catalog.displayInventory.infos.isEmpty, "zero desktop ID rejected")
+        catalog.ownedDesktopID = { 7 }
+        catalog.updateDisplays(candidates)
+        expect(catalog.displayInventory.infos.map(\.id) == [1, 7] && catalog.displayInventory.infos[1] == virtual,
+               "extension ownership wins when IDs overlap")
         for rect in [CGRect.zero, CGRect(x: 0, y: 0, width: 32769, height: 10),
                      CGRect(x: 0, y: 0, width: -1, height: 10),
                      CGRect(x: CGFloat.infinity, y: 0, width: 1, height: 1),

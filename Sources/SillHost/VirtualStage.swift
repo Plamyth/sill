@@ -4,20 +4,23 @@ import ApplicationServices
 import ScreenCaptureKit
 import StreamProtocol
 
-/// `--virtual-display`: the one owner of the virtual display and of the window moved onto it.
+/// `--virtual-display`: the one owner of the window moved onto Sill's display for it, and of what
+/// that display is for (its size, its menu bar, when it is made again); the display itself is made,
+/// listed and removed by SillDisplays, as every display of Sill's.
 ///
 /// Why: ScreenCaptureKit only delivers frames when a window repaints, and macOS stops repainting
 /// a window that is fully covered, so a streamed window buried on the Mac froze on the device. A
-/// window alone on its own display is never covered. The stage creates that display (private
-/// `CGVirtualDisplay`, see VirtualDisplay.swift), moves the picked window onto it with
+/// window alone on its own display is never covered. The stage has that display made (private
+/// `CGVirtualDisplay`, see VirtualDisplay.swift, through SillDisplays), moves the picked window onto it with
 /// Accessibility (no activation: AX position/size writes do not raise or focus anything), and
 /// hands the coordinator a display filter plus the crop rectangle of the window on it. On
 /// deselect, switch, last client leaving, loss of the display or exit it puts the window back
 /// exactly where it was and removes the display.
 ///
 /// Geometry: the display is not sized to the client's panel but to an *envelope* — a square whose
-/// side is the panel's longer edge ÷ 0.5 (the smallest Aa scale), plus the menu bar — and reused
-/// as long as the wanted window fits, so a rotation or an Aa step only re-places the window and
+/// side is the panel's longer edge ÷ 0.5 (the smallest Aa scale), 800 points at least (an iPhone's
+/// 754 came up at 1x: VirtualDisplaySize), plus the menu bar — and reused as long as the wanted
+/// window fits, so a rotation or an Aa step only re-places the window and
 /// restarts the pipeline; no display is recreated and nothing flashes on the Mac. The encoded
 /// frame is always exactly the window's rectangle (`sourceRect`), so the envelope is invisible on
 /// the device. To get the task's literal "display sized to the panel", make `envelope` return
@@ -51,9 +54,17 @@ final class VirtualStage {
         case moveRefused(AXError)
         case notOnDisplay(CGRect)
         case windowMissing
+        /// This Mac read locked as the display was about to be made (LockPolicy: no virtual display while
+        /// locked). Never counted as a creation failure; the coordinator streams nothing of the window.
+        case locked
+        /// The guard for #380 holds (DisplayMakeGuard): Sill stopped while making a display two runs in a row, and
+        /// makes none by itself until Try Again. Never counted as a creation failure; the window streams where it is.
+        case guarded
 
         var description: String {
             switch self {
+            case .locked: return "locked (this Mac is locked: no virtual display is made)"
+            case .guarded: return "guarded (\(DisplayMakeGuard.stageSummary), so it makes none by itself until Try Again)"
             case .disabled(let why): return "virtual display disabled: \(why)"
             case .accessibilityOff: return "accessibilityOff (Accessibility permission is needed to move the window)"
             case .screenRecordingOff: return "screenRecordingOff (Screen Recording is needed to capture the display; without it ScreenCaptureKit also hangs while a virtual display exists)"
@@ -80,14 +91,20 @@ final class VirtualStage {
             case .moveRefused: return "the app refused the move"
             case .notOnDisplay: return "the window didn’t move"
             case .windowMissing: return "the window went away"
+            case .locked: return "this Mac is locked"
+            case .guarded: return DisplayMakeGuard.stageSummary
             }
         }
     }
 
     // MARK: State
 
-    private(set) var display: VirtualDisplay?
-    private(set) var scDisplay: SCDisplay?
+    /// Every display Sill makes (SillDisplays): the stage's own is its `.stage` role's, made, listed, lost and removed
+    /// there; what goes on it, and when it is made again, stay here.
+    let displays: SillDisplays
+    /// The stage's display (SillDisplays' `.stage`), and ScreenCaptureKit's listing of it once it has one.
+    var display: VirtualDisplay? { displays.display(.stage) }
+    var scDisplay: SCDisplay? { displays.listed(.stage) }
     private(set) var placement: WindowSizer.Placement?
     /// The size the window actually took on the display, and the size that was asked for.
     private(set) var placedSize: CGSize?
@@ -124,8 +141,6 @@ final class VirtualStage {
     /// Set when staging must not be attempted again this run (API missing, repeated failures).
     var disabledReason: String?
     private var creationFailures = 0
-    /// Bumped per display created, so a late termination callback for an old display is ignored.
-    private var generation = 0
     /// Where the Mac cursor was before the host first drove it onto the virtual display.
     private var cursorBefore: CGPoint?
     /// The window `releaseWindow` last sent home. The window list shows an AX move only once the
@@ -134,27 +149,36 @@ final class VirtualStage {
     /// the display, found no AX window at that frame and warned about a window already on its way
     /// home (System Settings, twice, 2026-09-23), so `evictForeignWindows` asks this element instead.
     private var lastReleased: (windowID: CGWindowID, element: AXUIElement)?
+    /// The window `releaseWindow` last sent home, and the display it left: `releaseHome` removes that display only once the
+    /// window server shows the window off it (StageRelease), so macOS never moves it to the main display as the display goes.
+    private var homeward: (placement: WindowSizer.Placement, from: CGDirectDisplayID?)?
     /// The window server tore the display down on its own (sleep, display arbitration). Main actor.
     var onLost: (() -> Void)?
     /// Called just before the stage warps the cursor home (`releaseWindow`): that motion is Sill's,
     /// not the Mac's user taking over the pointer (PointerWatch.sillMoved). Before the warp, never
     /// after, for the reason InputInjector's `watch` gives. Main actor.
     var onWarp: (() -> Void)?
+    /// The coordinator's lock (LockPolicy, docs/locked-mac-plan.md): no display is made while it says
+    /// locked (`Failure.locked`), and the cursor is never warped while `mayWarp` says no (off console the
+    /// cursor is the console's, another user's). Unset: as ever. The guard for #380 is SillDisplays'
+    /// (`displays.makeGuard`): its marker around every display made here, and none made while it holds
+    /// (`Failure.guarded`).
+    var mayMakeDisplay: (() -> Bool)?
+    var mayWarp: (() -> Bool)?
 
     let sizer: WindowSizer
     let catalog: WindowCatalog
 
-    /// Display bounds: 320 is VirtualDisplay's floor; 4096 keeps the 2× backing store at or under
-    /// 8192 px, its ceiling.
-    static let minSide: CGFloat = 320
-    static let maxSide: CGFloat = 4096
     /// Fixed identity, so System Settings › Displays keeps one remembered "Sill" entry across runs
-    /// (the probe used serial 0xF00D and does not collide).
-    static let vendorID: UInt32 = 0x5111, productID: UInt32 = 0x0001, serialNum: UInt32 = 1
+    /// (the probe used serial 0xF00D and does not collide): the stage role's (SillDisplayRole).
+    nonisolated static let vendorID: UInt32 = SillDisplayRole.stage.vendor, productID: UInt32 = SillDisplayRole.stage.product,
+                           serialNum: UInt32 = SillDisplayRole.stage.serial
 
-    init(sizer: WindowSizer, catalog: WindowCatalog) {
+    init(sizer: WindowSizer, catalog: WindowCatalog, displays: SillDisplays) {
         self.sizer = sizer
         self.catalog = catalog
+        self.displays = displays
+        displays.onLost[.stage] = { [weak self] in self?.displayLost() }
     }
 
     var isStaged: Bool { display != nil && placement != nil }
@@ -195,25 +219,21 @@ final class VirtualStage {
     // MARK: Geometry (pure; the numbers in CLAUDE.md come from these)
 
     /// The size the window should have on the virtual display, in Mac points: the client's panel
-    /// divided by its text scale (Aa Off or a bad scale count as 1.0), or the window's own size
-    /// when no viewport has arrived yet.
+    /// divided by its text scale (Aa Off or a bad scale count as 1.0), each side held to 1…65536, the
+    /// most a host takes, so a full-screen window's crop keeps the panel's shape (VirtualDisplaySize,
+    /// pure, where the rule and its reasons are), or the window's own size when no viewport has
+    /// arrived yet. The placement fits it to the display (`dest` in `prepare`).
     static func windowSize(for v: Viewport?, own: CGSize) -> CGSize {
-        guard let v, v.width > 0, v.height > 0 else { return own }
-        let s = (v.scale ?? 1) > 0 ? (v.scale ?? 1) : 1
-        return CGSize(width: (v.width / s).rounded(), height: (v.height / s).rounded())
+        VirtualDisplaySize.windowSize(panel: v.map { CGSize(width: $0.width, height: $0.height) },
+                                      scale: v?.scale.map { CGFloat($0) }, own: own)
     }
 
     /// The display size (without the menu bar) that fits this panel at every Aa scale and in both
-    /// orientations: a square of the longer edge ÷ 0.5 (the slider's smallest step). No viewport →
-    /// the window's own size.
+    /// orientations: a square of the longer edge ÷ 0.5 (the slider's smallest step), every side 800
+    /// to 4096 points (VirtualDisplaySize, pure, where the rule and its reasons are). No viewport →
+    /// the window's own size, held the same way.
     static func envelope(for v: Viewport?, windowSize: CGSize) -> CGSize {
-        guard let v, v.width > 0, v.height > 0 else { return clamp(windowSize) }
-        let side = ceil(max(v.width, v.height) / 0.5)
-        return clamp(CGSize(width: side, height: side))
-    }
-
-    static func clamp(_ s: CGSize) -> CGSize {
-        CGSize(width: min(max(s.width, minSide), maxSide), height: min(max(s.height, minSide), maxSide))
+        VirtualDisplaySize.envelope(panel: v.map { CGSize(width: $0.width, height: $0.height) }, windowSize: windowSize)
     }
 
     /// The NSScreen for a display ID, as the area below its menu bar in CG (top-left) coordinates.
@@ -271,8 +291,12 @@ final class VirtualStage {
     /// failure undoes what it did (window restored, a display that never worked destroyed) so the
     /// coordinator can fall back to plain window capture.
     /// `refreshHz` is the stream's rate: the display is made at it (a 120 Hz display for a
-    /// ProMotion device), and recreated when it changes.
-    func prepare(window: SCWindow, wanted: CGSize, envelope: CGSize, captureScale: CGFloat, refreshHz: Int = 60) async throws -> Prepared {
+    /// ProMotion device), and recreated when it changes. `home`: the way home for a window the
+    /// coordinator had sized in regular mode (the virtual display turned on while it streamed), the
+    /// frame it would have gone back to (WindowRestore), not the size the device gave it; nil takes
+    /// the window's frame as it is found. Only a window not already staged takes it.
+    func prepare(window: SCWindow, wanted: CGSize, envelope: CGSize, captureScale: CGFloat, refreshHz: Int = 60,
+                 home: CGRect? = nil) async throws -> Prepared {
         self.refreshHz = refreshHz
         // (1) A run-level decision already made.
         if let why = disabledReason { throw Failure.disabled(why) }
@@ -286,7 +310,7 @@ final class VirtualStage {
         if let current = placement, current.windowID == window.windowID {
             p = current                                       // same window: keep its original frame
         } else if let fresh = sizer.placement(for: window) {
-            p = fresh
+            p = home.map { fresh.homed(at: $0) } ?? fresh
         } else {
             throw Failure.axWindowNotFound
         }
@@ -442,7 +466,7 @@ final class VirtualStage {
             if oversized, attempt == 0 {
                 // The app took a bigger size than asked (its minimum). Grow the display to it once;
                 // the window lands on a real display for a moment while the display is recreated.
-                print("\(p.appName) insists on \(Int(live.width))×\(Int(live.height)) pt (asked \(Int(wanted.width))×\(Int(wanted.height))); growing the virtual display.")
+                print("\(p.appName) insists on \(ViewportBounds.whole(live.size)) pt (asked \(ViewportBounds.whole(wanted))); growing the virtual display.")
                 do {
                     try await ensureDisplay(atLeast: live.size)
                 } catch {
@@ -503,41 +527,45 @@ final class VirtualStage {
     /// so one grown to an app's minimum is not grown a second time after a rate change. Throws
     /// with the display destroyed if it never came up or SCK never saw it.
     private func ensureDisplay(atLeast env: CGSize) async throws {
-        var env = Self.clamp(env)
-        env.height = min(env.height, Self.maxSide - menuInset)   // the menu bar counts toward the 8192 px ceiling
+        var env = VirtualDisplaySize.clamp(env)
+        env.height = min(env.height, VirtualDisplaySize.maxSide - menuInset)   // the menu bar counts toward the 8192 px ceiling
         if let d = display, d.isAlive, scDisplay != nil, Int(d.refreshHz) == refreshHz,
            CGFloat(d.widthPt) >= env.width, CGFloat(d.heightPt) - menuInset >= env.height {
             Stats.shared.bump("vd.reused")
             return
         }
         if let d = display {
-            env = Self.clamp(CGSize(width: max(env.width, CGFloat(d.widthPt)), height: max(env.height, CGFloat(d.heightPt) - menuInset)))
+            env = VirtualDisplaySize.clamp(CGSize(width: max(env.width, CGFloat(d.widthPt)), height: max(env.height, CGFloat(d.heightPt) - menuInset)))
         }
         // Recreating under a staged window (rate change, envelope grew) would let the window server
         // dump it anywhere on a real display until the new one is up: send it home first. prepare
         // re-records the placement and re-places the window once the new display is listed.
         if placement != nil { releaseWindow() }
+        // A locked Mac makes no display: off console one joined the console's display set (2026-10-31). Two runs in a
+        // row ended while making a display (#380): none until Try Again. Otherwise the guard's marker from just before
+        // the old display goes (#380's stops came right after "Removed virtual display N", a remake) until the new one
+        // is up or failed (SillDisplays: `make`'s throw, `waitUntilOnline`).
+        let mayMake = mayMakeDisplay?() ?? true, guarded = displays.guardHolds
+        if mayMake, !guarded { displays.willMake(.stage) }
         destroyDisplay()
-
+        if !mayMake { throw Failure.locked }
+        if guarded { throw Failure.guarded }
         let t0 = Date()
         let d: VirtualDisplay
         do {
-            d = try VirtualDisplay(name: "Sill", widthPt: Int(env.width), heightPt: Int(env.height + menuInset), scale: 2,
-                                   refreshHz: Double(refreshHz), vendorID: Self.vendorID, productID: Self.productID, serialNum: Self.serialNum)
+            // Made where every display of Sill's is (SillDisplays): the stage's identity, its lost callback (`displayLost`),
+            // its ID among the catalog's stage displays, never one of the Desktop's stops even once gone.
+            d = try displays.make(.stage, widthPt: Int(env.width), heightPt: Int(env.height + menuInset), scale: 2,
+                                  refreshHz: Double(refreshHz))
         } catch {
             creationFailures += 1
             if creationFailures >= 2 { disabledReason = "creating the display failed \(creationFailures) times (\(error))" }
             throw Failure.displayCreate(error)
         }
         creationFailures = 0
-        generation += 1
-        let gen = generation
-        display = d
         let created = Self.ms(since: t0)
-        // Fires on the display's private queue; the stage lives on the main actor.
-        d.onTerminated = { [weak self] in Task { @MainActor [weak self] in self?.lost(generation: gen) } }
 
-        let online = await d.waitUntilOnline(timeout: 3)
+        let online = await displays.waitUntilOnline(d, timeout: 3)
         let onlineMs = Self.ms(since: t0)
         if !online {
             if d.bounds.width == 0 {
@@ -566,23 +594,18 @@ final class VirtualStage {
             }
         }
 
-        // ScreenCaptureKit lists new displays a little after CoreGraphics does. Bounded: without
-        // Screen Recording this call has been seen to never return while a virtual display exists.
+        // ScreenCaptureKit lists new displays a little after CoreGraphics does (SillDisplays.waitUntilListed, 3 s at most:
+        // without Screen Recording this call has been seen to never return while a virtual display exists).
         let t1 = Date()
-        var listed: SCDisplay?
-        while Date().timeIntervalSince(t1) < 3 {
-            let remaining = max(0.2, 3 - Date().timeIntervalSince(t1))
-            if let c = await WindowCatalog.shareableContent(excludingDesktopWindows: true, onScreenWindowsOnly: true, timeout: remaining),
-               let found = c.displays.first(where: { $0.displayID == d.displayID }) { listed = found; break }
-            try? await Task.sleep(for: .milliseconds(100))
-        }
-        guard let listed, display === d else {
+        guard await displays.waitUntilListed(d, as: .stage, timeout: 3) != nil else {
             destroyDisplay()
             throw Failure.notListedBySCK
         }
-        scDisplay = listed
         Stats.shared.bump("vd.created")
-        print("Virtual display \(d.widthPt)×\(d.heightPt) pt @2× id \(d.displayID): created \(created) ms, online \(onlineMs) ms, "
+        // The mode it came up at, not the one asked for: a display macOS kept at 1x read "@2×" here
+        // until 2026-10-27 (the line before this one said so, "online but not at …").
+        let b = d.bounds
+        print("Virtual display \(Int(b.width))×\(Int(b.height)) pt @\(d.currentScale)× id \(d.displayID): created \(created) ms, online \(onlineMs) ms, "
               + "listed by ScreenCaptureKit after \(Self.ms(since: t1)) ms, menu bar \(Int(menuInset)) pt\(insetMeasured ? "" : " (assumed)")")
     }
 
@@ -594,6 +617,9 @@ final class VirtualStage {
         let bounds = CGDisplayBounds(d.displayID)
         let keep = keeping ?? placement?.windowID
         guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else { return }
+        let stagedOnScreen = placement.map { p in
+            list.contains { ($0[kCGWindowNumber as String] as? CGWindowID) == p.windowID }
+        } ?? false
         for info in list {
             guard (info[kCGWindowLayer as String] as? Int) == 0,
                   (info[kCGWindowAlpha as String] as? Double ?? 1) > 0,
@@ -602,6 +628,9 @@ final class VirtualStage {
                   let b = info[kCGWindowBounds as String] as? NSDictionary,
                   let rect = CGRect(dictionaryRepresentation: b as CFDictionary),
                   rect.width >= 100, rect.height >= 100, rect.intersects(bounds) else { continue }
+            // When the staged window went off screen because the user clicked another native tab of the
+            // same app (#366), that tab is the staged window now, not a stranger to evict.
+            if keeping == nil, !stagedOnScreen, let p = placement, pid == p.pid { continue }
             let name = (info[kCGWindowName as String] as? String) ?? ""
             if name.lowercased().contains("layerprobe") { continue }
             let owner = (info[kCGWindowOwnerName as String] as? String) ?? "?"
@@ -643,6 +672,20 @@ final class VirtualStage {
         fullScreen = false
     }
 
+    /// The staged window switched to another native tab (`window`, issue #366): same app, already on
+    /// this virtual display at the staged frame. Adopts the new tab's window ID and element while
+    /// keeping the tab group's original home frame on the real display, so the group is neither sent
+    /// home nor re-moved.
+    func adoptTab(_ window: SCWindow) -> Bool {
+        guard let current = placement, let d = display, d.isAlive,
+              let fresh = sizer.placement(for: window) else { return false }
+        let adopted = fresh.homed(at: current.originalFrame)
+        placement = adopted
+        EmergencySnapshot.set((adopted.element, adopted.originalFrame))
+        catalog.stagedWindowID = adopted.windowID
+        return true
+    }
+
     // MARK: Teardown (synchronous, idempotent; the signal handler calls these)
 
     /// Puts the staged window back where it was and forgets it. The display stays.
@@ -653,10 +696,11 @@ final class VirtualStage {
                      : "Could not restore \(p.appName) — \(p.title) to \(Self.fmt(p.originalFrame)); it is on a real display but not where it was")
             Stats.shared.bump("vd.restored")
             lastReleased = (p.windowID, p.element)   // for the eviction scan that may follow at once
+            homeward = (p, display?.displayID)        // for `releaseHome`: the display waits for it to leave
         }
         // The Mac cursor followed the device onto the virtual display: bring it back where it was
         // (or to the middle of the main display) so it is not stranded on a screen about to vanish.
-        if let d = display, d.isAlive, let here = CGEvent(source: nil)?.location, CGDisplayBounds(d.displayID).contains(here) {
+        if mayWarp?() ?? true, let d = display, d.isAlive, let here = CGEvent(source: nil)?.location, CGDisplayBounds(d.displayID).contains(here) {
             let main = CGDisplayBounds(CGMainDisplayID())
             onWarp?()
             CGWarpMouseCursorPosition(cursorBefore ?? CGPoint(x: main.midX, y: main.midY))
@@ -673,31 +717,86 @@ final class VirtualStage {
     }
 
     /// Removes the display. Call `releaseWindow()` first while both displays exist, so the window
-    /// goes exactly where it was instead of wherever the window server dumps it.
-    func destroyDisplay() {
-        if let d = display {
-            let id = d.displayID
-            display = nil
-            scDisplay = nil
-            d.destroy()
-            print("Removed virtual display \(id)")
+    /// goes exactly where it was instead of wherever the window server dumps it; `releaseHome` also
+    /// waits for the window to have left. `note` ends the line ("Google Chrome home after 38 ms").
+    func destroyDisplay(note: String? = nil) {
+        if let id = displays.remove(.stage) {
+            print("Removed virtual display \(id)" + (note.map { " (\($0))" } ?? ""))
         }
-        display = nil
-        scDisplay = nil
     }
 
-    /// Window home, then display gone.
+    /// Window home, then display gone, in one go: the teardowns (Quit, the signals, a shutdown mid-switch), which cannot
+    /// wait. The ways out that go on running take `releaseHome`.
     func release() {
         releaseWindow()
         destroyDisplay()
     }
 
-    /// The window server tore the display down (sleep, another display arriving). The object is
-    /// dead; the window is already on some real display, so put it where it belongs.
-    private func lost(generation gen: Int) {
-        guard gen == generation, display != nil else { return }   // destroy() may fire this too; ignore our own
-        display = nil
-        scDisplay = nil
+    /// Window home, then the display gone once the window server shows the window off it (StageRelease): the ways out
+    /// that go on running (the Desktop or nothing picked, Virtual Display turned off, a staging or a capture that failed,
+    /// the off-console view, a lock mid-switch). A window sent home from this display just before (a staging that failed
+    /// sends it home itself) is waited for too. The display waits at most `StageRelease.commitDeadline`; once it has gone
+    /// the window is watched for `StageRelease.afterLook` and put back once if macOS moved it. A teardown during the wait
+    /// (Quit, a signal) removes the display itself, and this way out ends there. A pick of another window keeps the
+    /// display (`releaseWindow` alone), as before.
+    func releaseHome() async {
+        releaseWindow()
+        guard let d = display, d.isAlive, let w = homeward, w.from == d.displayID else {
+            destroyDisplay()
+            return
+        }
+        let stageBounds = CGDisplayBounds(d.displayID)
+        let t0 = Date()
+        var settled: CGRect?
+        var left = false
+        while true {
+            let listed = WindowSizer.liveBounds(of: w.placement.windowID)
+            let decision = StageRelease.decide(elapsed: Date().timeIntervalSince(t0), listed: listed,
+                                               home: w.placement.originalFrame, stage: stageBounds)
+            if case .remove(let off) = decision {
+                left = off
+                if off { settled = listed }
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(Int(StageRelease.pollInterval * 1000)))
+            // A teardown removed the display meanwhile (it is gone, or no longer this one), or a staging holds it again.
+            guard display === d, d.isAlive, placement == nil else { return }
+        }
+        let name = "\(w.placement.appName)"
+        destroyDisplay(note: left ? "\(name) home after \(Self.ms(since: t0)) ms"
+                                  : "\(name) was still on it after \(Self.ms(since: t0)) ms")
+        homeward = nil
+        let p = w.placement
+        Task { @MainActor [weak self] in await self?.lookAfterRemoval(p, settled: settled) }
+    }
+
+    /// After its display was removed, the window that left it is watched for `StageRelease.afterLook` and put back once if
+    /// macOS moved it (or it never left in time). Not once it streams again (staged, or picked in regular mode, which may
+    /// size it for a device) or is closed; another window staged meanwhile does not stop it.
+    private func lookAfterRemoval(_ p: WindowSizer.Placement, settled: CGRect?) async {
+        let t0 = Date()
+        while Date().timeIntervalSince(t0) < StageRelease.afterLook {
+            try? await Task.sleep(for: .milliseconds(Int(StageRelease.afterPoll * 1000)))
+            if placement?.windowID == p.windowID || catalog.stagedWindowID == p.windowID || catalog.activeWindowID == p.windowID { return }
+            let listed = WindowSizer.liveBounds(of: p.windowID)
+            switch StageRelease.afterRemoval(listed: listed, settled: settled, home: p.originalFrame) {
+            case .stay: continue
+            case .gone: return
+            case .putBack:
+                let ok = sizer.restore(p)
+                print((ok ? "Put \(p.appName) — \(p.title) back at \(Self.fmt(p.originalFrame))"
+                          : "Could not put \(p.appName) — \(p.title) back at \(Self.fmt(p.originalFrame))")
+                      + ": macOS had moved it to \(listed.map(Self.fmt) ?? "?") as Sill's display went.")
+                Stats.shared.bump("vd.putBack")
+                return
+            }
+        }
+    }
+
+    /// The window server tore the display down (sleep, another display arriving): SillDisplays has forgotten it (its
+    /// lost callback, for the stage's newest display alone: `destroy()` fires it too, and that is ignored there). The
+    /// object is dead; the window is already on some real display, so put it where it belongs.
+    private func displayLost() {
         releaseWindow()
         Stats.shared.bump("vd.lost")
         onLost?()

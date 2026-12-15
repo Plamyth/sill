@@ -17,6 +17,20 @@ struct DisplayInventory {
     private(set) var requiresSelection = false
     private var signatures: [String] = []
 
+    func visibleToPeer(virtualDesktop: Bool) -> Self {
+        guard !virtualDesktop else { return self }
+        let kept = infos.indices.filter { infos[$0].role != "sillVirtualDesktop" }
+        guard kept.count != infos.count else { return self }
+        var filtered = self
+        filtered.infos = kept.map { infos[$0] }
+        filtered.signatures = kept.map { signatures.indices.contains($0) ? signatures[$0] : "" }
+        if let selectedID, !filtered.infos.contains(where: { $0.id == selectedID }) {
+            filtered.selectedID = nil
+            filtered.requiresSelection = true
+        }
+        return filtered
+    }
+
     mutating func invalidate() {
         revision = nil
         selectedID = nil

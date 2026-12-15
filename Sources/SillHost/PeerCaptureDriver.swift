@@ -55,7 +55,7 @@ final class NativePeerCaptureDriver: PeerCaptureDriver {
 
     func resolve(source: StreamSource, display: DisplaySelection?, identity: String?,
                  config: HostConfig, viewport: Viewport?) async throws -> PeerCaptureDescription {
-        let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
+        guard let content = await WindowCatalog.shareableContent(excludingDesktopWindows: false, onScreenWindowsOnly: false, timeout: 3) else { throw Failure.unavailable }
         let filter: SCContentFilter
         let screen: SCDisplay?
         let bounds: CGRect
@@ -86,7 +86,8 @@ final class NativePeerCaptureDriver: PeerCaptureDriver {
         }
         guard bounds.width.isFinite, bounds.height.isFinite, bounds.width > 0, bounds.height > 0 else { throw Failure.invalidGeometry }
         let quality = config.effective(away: false)
-        let scale = min(max(quality.captureScale, 0.5), software ? 1 : 2)
+        let knob = min(max(quality.captureScale, 0.5), software ? 1 : 2)
+        let scale = CaptureScale.effective(knob: knob, displayScale: CGFloat(filter.pointPixelScale))
         func pixels(_ points: CGFloat) -> Int { max(2, min(16384, Int(points * scale)) & ~1) }
         let description = PeerCaptureDescription(source: source, bounds: bounds, width: pixels(bounds.width),
             height: pixels(bounds.height), displayID: screen?.displayID, windowPID: pid, title: title,

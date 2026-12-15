@@ -1,9 +1,14 @@
 #!/usr/bin/env python3
 """Run the production privacy lifecycle with inert capture and application adapters."""
+import argparse
 import hashlib
 import importlib.util
 from pathlib import Path
 import subprocess
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--local", action="store_true", help="run with inert adapters on this Mac instead of the configured Mini")
+args = parser.parse_args()
 
 ROOT = Path(__file__).resolve().parents[3]
 spec = importlib.util.spec_from_file_location('focus_checks', ROOT/'Tests/checks/host-input-focus-fence/run.py')
@@ -33,8 +38,12 @@ print('RAM input released; no source checkout',flush=True)
 raise SystemExit(result.returncode)
 '''
 print('sent_sha256='+hashlib.sha256(program.encode()).hexdigest(),flush=True)
-result = subprocess.run(['/Users/ambrion/.local/bin/mini','run','--cwd','/Users/sin-wonho','--','python3','-B','-c',runner],
-                        input=program,text=True,timeout=180)
+if args.local:
+    result = subprocess.run(['xcrun', 'swift', '-swift-version', '5', '-'],
+                            input=program, text=True, timeout=120)
+else:
+    result = subprocess.run(['/Users/ambrion/.local/bin/mini','run','--cwd','/Users/sin-wonho','--','python3','-B','-c',runner],
+                            input=program,text=True,timeout=180)
 assert before == {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths}
 print('source_hashes_unchanged='+str(before),flush=True)
 raise SystemExit(result.returncode)

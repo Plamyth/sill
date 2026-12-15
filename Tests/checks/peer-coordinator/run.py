@@ -9,7 +9,7 @@ with tempfile.TemporaryDirectory(prefix='peer-coordinator-') as temporary:
              '--manifest-cache','none','-Xswiftc','-enable-testing','-Xswiftc','-DPEER_STREAM_CONTRACT']
     subprocess.run(command,cwd=root,env=env,check=True)
     modules=next(scratch.glob('*/release/Modules')); out=modules.parent
-    objects=sorted((out/'StreamProtocol.build').glob('*.o'))+sorted((out/'SillHostCore.build').glob('*.o'))+sorted((out/'AudioSilence.build').rglob('*.o'))
+    objects=sorted((out/'StreamProtocol.build').glob('*.o'))+sorted((out/'SillHostCore.build').glob('*.o'))+sorted((out/'SillAudio.build').glob('*.o'))+sorted((out/'AudioSilence.build').rglob('*.o'))
     description=json.loads((out/'description.json').read_text())
     args=next(c['otherArguments'] for c in description['swiftCommands'].values() if c['moduleName']=='SillHostCore')
     package=args[args.index('-package-name')+1]

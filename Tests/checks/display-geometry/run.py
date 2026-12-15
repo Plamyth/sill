@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import argparse
 from pathlib import Path
 import json
 import os
@@ -18,16 +19,24 @@ def block(source, marker):
     return source[start:end]
 
 
-route = json.loads(subprocess.check_output([
-    '/Users/ambrion/.local/bin/storage-route', 'path', 'development-output', '--project', 'CCR-Vision'
-]))
-output = Path(route['path']) / 'spatial-monitors-20261209/host'
+parser = argparse.ArgumentParser(description='Run the host display geometry check.')
+parser.add_argument('--output', type=Path, help='Write this run to an isolated output directory.')
+args = parser.parse_args()
+if args.output is not None:
+    output = args.output.resolve()
+else:
+    route = json.loads(subprocess.check_output([
+        '/Users/ambrion/.local/bin/storage-route', 'path', 'development-output', '--project', 'CCR-Vision'
+    ]))
+    output = Path(route['path']) / 'spatial-monitors-20261209/host'
 scratch = output / 'geometry-check'
 scratch.mkdir(parents=True, exist_ok=True)
 environment = dict(os.environ, DEVELOPER_DIR='/Applications/Xcode.app/Contents/Developer')
 catalog = (ROOT / 'Sources/SillHost/WindowCatalog.swift').read_text()
-getter = block(catalog, 'private func updateDisplays(').replace('private ', '')
-for name in ['CGDisplayIsActive', 'CGDisplayVendorNumber', 'CGMainDisplayID',
+getter = block(catalog, 'func display(id:') + '\n' + block(catalog, 'private func updateDisplays(').replace('private ', '')
+getter += '\n' + block(catalog, 'static func role(of id:')
+getter += '\n' + block(catalog, 'func role(of id: CGDirectDisplayID) ->')
+for name in ['CGDisplayIsActive', 'CGDisplayVendorNumber', 'CGDisplayModelNumber', 'CGMainDisplayID',
              'CGDisplayBounds', 'CGDisplayCreateUUIDFromDisplayID']:
     getter = getter.replace(name + '(', 'fake' + name + '(')
 fixture = (HERE / 'main.swift').read_text().replace(

@@ -45,12 +45,16 @@ disconnected = block(coordinator, 'server.onClientDisconnected =')
 fixture = fixture.replace('// DISCONNECT_DESKTOP', disconnected[disconnected.index('self.extendedDesktop.release(id)'):disconnected.index('if let lane =')].replace('self.', ''))
 fixture = fixture.replace('// ONLINE_WAIT_METHOD', block(desktop, 'private static func waitUntilOnline(').replace('private static', 'static', 1))
 fixture = fixture.replace('// CATALOG_METHODS', '\n'.join(block(catalog, signature) for signature in [
-    'func setExtendedDesktopDisplay(', 'static func admitsDisplay('
+    'func setExtendedDesktopDisplay(', 'static func admitsDisplay(', 'func selectDisplay('
 ]))
 inputs = {
     'ExtendedDesktop.swift': desktop.split('// MARK: macOS display adapter')[0].replace('import StreamProtocol\n', ''),
-    'Viewport.swift': 'import Foundation\n' + block((ROOT / 'Sources/StreamProtocol/Viewport.swift').read_text(), 'public struct Viewport:'),
+    'Viewport.swift': 'import Foundation\n' + '\n'.join(
+        block((ROOT / 'Sources/StreamProtocol/Viewport.swift').read_text(), signature)
+        for signature in ['public struct Viewport:', 'public struct ViewportScreen:', 'public struct ViewportRoom:', 'public enum ViewportBounds']
+    ),
     'DisplayInventory.swift': (ROOT / 'Sources/SillHost/DisplayInventory.swift').read_text().replace('import StreamProtocol\n', ''),
+    'DisplayBounds.swift': (ROOT / 'Sources/StreamProtocol/DisplayBounds.swift').read_text(),
     'Fixtures.swift': fixture,
     'main.swift': (HERE / 'main.swift').read_text(),
 }

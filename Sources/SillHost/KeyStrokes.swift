@@ -3,8 +3,9 @@ import StreamProtocol
 
 // A device's key (kind 8's `.key`: a USB HID usage going down or up, with UIKeyModifierFlags bits) as
 // the keyboard events InputInjector posts for it: the Mac's virtual key, and the flags each carries.
-// Beside it, the check a quarter of a second after each key's up (`KeyUpCheck`) and what of the input
-// with nowhere to land still goes (`DroppedInput`).
+// Beside it, the check a quarter of a second after each key's up (`KeyUpCheck`), what of the input
+// with nowhere to land still goes (`DroppedInput`), and what still goes of a device the Mac no longer
+// serves (`RevokedInput`).
 //
 // The flags are what a keyboard would give (2026-09-27, the stuck command after Spotlight). The Mac
 // keeps the modifier state of the source InputInjector posts from in the HID system's state table:
@@ -54,7 +55,7 @@ package struct KeyStrokes: Sendable {
     package typealias Device = ObjectIdentifier
 
     /// Every key whose down went to the Mac and whose up has not, with the device that pressed it
-    /// (the last to, if two did). Only usages with a Mac key (`virtualKeys`), so at most 82.
+    /// (the last to, if two did). Only usages with a Mac key (`virtualKeys`), so at most 84.
     package private(set) var down: [UInt16: Device] = [:]
 
     package init() {}
@@ -181,7 +182,10 @@ package struct KeyStrokes: Sendable {
     package static let command: UInt64 = 0x10_0000
 
     /// USB HID usage (UIKeyboardHIDUsage on the client) → macOS virtual keycode (Carbon kVK_*).
-    /// Only the keys a phone keyboard can send; anything else is dropped and counted.
+    /// Only the keys a phone keyboard can send; anything else is dropped and counted. The ISO keyboards'
+    /// two extra keys since 2026-11-29 (ISOKeys: a Mac before dropped them, and a Spanish keyboard's ⌥º, the
+    /// backslash, with them), each the Mac key macOS makes of its usage from one of Apple's keyboards:
+    /// Non-US # is \'s key, as on every Mac, the one key two usages share.
     package static let virtualKeys: [UInt16: UInt16] = [
         // Letters, 0x04…0x1D = A…Z
         0x04: 0, 0x05: 11, 0x06: 8, 0x07: 2, 0x08: 14, 0x09: 3, 0x0A: 5, 0x0B: 4, 0x0C: 34,
@@ -201,6 +205,7 @@ package struct KeyStrokes: Sendable {
         0x2F: 33,   // [
         0x30: 30,   // ]
         0x31: 42,   // \
+        0x32: 42,   // Non-US # (an ISO keyboard's key left of Return): \'s key (kVK_ANSI_Backslash), as macOS makes it
         0x33: 41,   // ;
         0x34: 39,   // '
         0x35: 50,   // `
@@ -208,6 +213,7 @@ package struct KeyStrokes: Sendable {
         0x37: 47,   // .
         0x38: 44,   // /
         0x39: 57,   // Caps Lock
+        0x64: 10,   // Non-US \ (Apple's ISO keyboards' key left of 1: § on a British one, º on a Spanish one): kVK_ISO_Section, as macOS makes it
         // F1…F12
         0x3A: 122, 0x3B: 120, 0x3C: 99, 0x3D: 118, 0x3E: 96, 0x3F: 97,
         0x40: 98, 0x41: 100, 0x42: 101, 0x43: 109, 0x44: 103, 0x45: 111,
@@ -243,8 +249,10 @@ package struct KeyStrokes: Sendable {
 /// (InputInjector.checkModifiersLeft, #38).
 package struct KeyUpCheck: Sendable {
     /// Each key whose down went to the Mac and whose up has not (by its Mac keycode, which names one
-    /// key: KeyStrokes' table has no two alike): the modifiers the down carried, and those the table
-    /// held that this host had not put there (the Mac's own keyboard), which its up leaves alone.
+    /// key: KeyStrokes' table has no two alike but \ and Non-US #, one Mac key, as on every Mac; both down
+    /// at once leave the last down here, the first up is checked against it and the second is not): the
+    /// modifiers the down carried, and those the table held that this host had not put there (the Mac's
+    /// own keyboard), which its up leaves alone.
     private var downs: [UInt16: (carried: UInt64, outside: UInt64)] = [:]
     /// The checks armed and not read yet, by number, with the modifiers each reads for. A down meanwhile
     /// that finds them in the table cannot tell an up that left them from the Mac's own keyboard, and
@@ -309,5 +317,56 @@ package enum DroppedInput {
         case .pointer(.rightUp, _, _): return rightDown
         default: return false
         }
+    }
+}
+
+/// Input from a device the Mac no longer serves (security scan finding 10): its pairing removed, Remote
+/// Access or internet access turned off, Require pairing turned on (StreamServer.closeSessions, which
+/// marks its session revoked as it says goodbye), or one that left while its input was held for an
+/// activation (StreamCoordinator). None of it lands, but the up of a key or a button that device
+/// pressed and the Mac still has down, a button's where the pointer is: nothing new reaches the Mac
+/// from it in the quarter of a second until its connection closes, or from the input held for it (up
+/// to 0.6 s), and nothing it pressed stays down there for want of its up (a modifier would make every
+/// later click a ⌘-click, a button every later move a drag). The keys it still holds when it leaves go
+/// up as any leaving device's do (KeyStrokes.release), and so does a button it holds (`buttonsLetGo`).
+package enum RevokedInput {
+    /// What a revoked session's receive loop still hands on (StreamServer, on its network queue): a
+    /// key's up, or a button's, which may let go of something the device holds. Its downs, moves,
+    /// scrolls, scroll gestures and text, and every other message it sends, go no further.
+    package static func mayLetGo(_ event: InputEvent) -> Bool {
+        switch event {
+        case .key(_, false, _), .pointer(.leftUp, _, _), .pointer(.rightUp, _, _): return true
+        default: return false
+        }
+    }
+
+    /// Whether the coordinator still posts it (as it comes, as the input held for an activation is
+    /// replayed, or as a switch drops what was held): the up of a key or a button that `device`
+    /// pressed and the Mac still has down. `keyOwner`: the device whose down of that key went last
+    /// (KeyStrokes.down), nil while it is up; `leftOwner` and `rightOwner` likewise for the buttons
+    /// (InputInjector). A key or a button another device pressed since stays down: that device lets go
+    /// of it. Downs, moves, scrolls and text never go.
+    package static func stillGoes(_ event: InputEvent, from device: KeyStrokes.Device,
+                                  keyOwner: (UInt16) -> KeyStrokes.Device?,
+                                  leftOwner: KeyStrokes.Device?, rightOwner: KeyStrokes.Device?) -> Bool {
+        switch event {
+        case .key(let usage, false, _): return keyOwner(usage) == device
+        case .pointer(.leftUp, _, _): return leftOwner == device
+        case .pointer(.rightUp, _, _): return rightOwner == device
+        default: return false
+        }
+    }
+
+    /// A device left (its connection closed): which of its buttons go up as it goes, where the pointer
+    /// is, after its keys (InputInjector.releaseKeys). A device the Mac no longer served (`revoked`) lets
+    /// go of a button whose down it made last (`leftOwner`, `rightOwner`, nil while the button is up):
+    /// its up would still have gone (`stillGoes`), but its connection closed first (a drag the Mac's user
+    /// cut off), and left down the button would make every later move, any device's, a drag. Any other
+    /// device's buttons stay as they are when it leaves, as before: its session may go on over another
+    /// connection (a move to the cable or to Wi-Fi), whose up lets go of it.
+    package static func buttonsLetGo(by device: KeyStrokes.Device, revoked: Bool,
+                                     leftOwner: KeyStrokes.Device?, rightOwner: KeyStrokes.Device?) -> [PointerAction] {
+        guard revoked else { return [] }
+        return (leftOwner == device ? [.leftUp] : []) + (rightOwner == device ? [.rightUp] : [])
     }
 }
