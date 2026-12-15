@@ -74,8 +74,8 @@ struct IPadSceneSlots {
 
 /// Existing wire numbers, checked against StreamMessageKind by the focused check. No new protocol.
 enum IPadInteractivePolicy {
-    static let outgoing: Set<UInt8> = [8, 9, 10, 12, 23, 25, 27, 44, 211, 212, 227]
-    static let incoming: Set<UInt8> = [2, 4, 5, 11, 13, 14, 18, 22, 24, 26, 202, 203, 228]
+    static let outgoing: Set<UInt8> = [8, 9, 10, 12, 23, 25, 27, 44, 45, 211, 212, 227]
+    static let incoming: Set<UInt8> = [2, 4, 5, 11, 13, 14, 18, 22, 24, 26, 50, 202, 203, 228]
 
     static func allowsMessage(_ bytes: Data) -> Bool {
         bytes.count >= 14 && bytes.first.map(outgoing.contains) == true

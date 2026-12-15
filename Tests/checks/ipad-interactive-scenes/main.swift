@@ -17,14 +17,15 @@ for raw in UInt8.min...UInt8.max {
 check(a.sent.count == 256, "primary transport unchanged")
 check(Set(b.sent.compactMap(\.first)) == IPadInteractivePolicy.outgoing, "secondary sends only admitted video/input/app controls")
 check(IPadInteractivePolicy.allowsMessage(packet(227)), "secondary app activation uses kind227")
-for kind: UInt8 in [4,5,24,228] {
+check(IPadInteractivePolicy.allowsMessage(packet(45)), "Pencil uses the physical scene input permit")
+for kind: UInt8 in [4,5,24,50,228] {
     check(IPadInteractivePolicy.acceptsInbound(kind), "secondary admits own app catalog/result \(kind)")
 }
 check(!IPadInteractivePolicy.allowsMessage(Data()), "no empty message")
-for kind: UInt8 in [6,7,15,17,19,21,28,32,47,200,204,206,209,210,213,217,221,223,225] {
+for kind: UInt8 in [6,7,15,17,19,21,28,32,34,47,49,200,204,206,209,210,213,217,221,223,225] {
     check(!IPadInteractivePolicy.allowsMessage(packet(kind)), "no secondary side effect \(kind)")
 }
-for kind: UInt8 in [0,1,16,19,20,32,33,43,201,205,207,208,214,218,222,224,226] {
+for kind: UInt8 in [0,1,16,19,20,32,33,34,43,49,201,205,207,208,214,218,222,224,226] {
     check(!IPadInteractivePolicy.acceptsInbound(kind), "no legacy/audio/service dispatch \(kind)")
 }
 let epoch = UUID(), oldPermit = UUID(), newPermit = UUID()

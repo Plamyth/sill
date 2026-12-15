@@ -162,8 +162,8 @@ class UIView: NSObject {
     result=run('check',[out/'check']).strip()
     # Assert immutable wire numbers are still the real enum's numbers (not renumbered fixtures).
     kinds=dict((n,int(v)) for n,v in re.findall(r'case (\w+) = (\d+)',(root/'Sources/StreamProtocol/StreamMessage.swift').read_text()))
-    assert {kinds[n] for n in ['input','viewport','ping','clientStats','hello','pressMenuItem','fetchMenu','keyframeRequest','selectDisplay','fetchCatalog','activateApplication']} == {8,9,10,12,23,25,27,44,211,212,227}
-    assert {kinds[n] for n in ['appIcon','appList','macMenu','applicationActivationResult']} == {4,5,24,228}
+    assert {kinds[n] for n in ['input','viewport','ping','clientStats','hello','pressMenuItem','fetchMenu','keyframeRequest','pen','selectDisplay','fetchCatalog','activateApplication']} == {8,9,10,12,23,25,27,44,45,211,212,227}
+    assert {kinds[n] for n in ['appIcon','appList','macMenu','cursorKind','applicationActivationResult']} == {4,5,24,50,228}
     app=(root/'iOSClient/SillApp.swift').read_text()
     gate=block(app,'private var interactiveEntryAllowed:')
     assert 'guard isOfficialApp, IPadInteractiveSceneFeature.enabled' in gate and 'guard case .normal = CanvasRuntime.launch' in gate
@@ -178,9 +178,14 @@ class UIView: NSObject {
     assert '.onDisappear' not in block(ui, 'struct IPadInteractiveSceneRoot:')
     assert '.onAppear { scenes.claim' not in ui
     assert 'Button("새 원격 창"' in screen and '.disabled(!canOpenWorkspaceWindow)' in screen
-    assert 'if !client.isSecondaryScene { canvasPresented = true }' in screen
+    canvas=block(screen, 'private func openCanvasWorkspace(')
+    assert screen.count('openCanvas: openCanvasWorkspace') == 2 and screen.count('canvasPresented = true') == 1
+    assert canvas.index('guard !client.isSecondaryScene else { return }') < canvas.index('client.stopRecording(.cancel)') < canvas.index('client.stopRecording(.leftScreen)') < canvas.index('canvasPresented = true')
     assert 'guard !isSecondaryScene' in block(client, 'var canSelectIPadExtendedDesktop:')
-    assert 'guard !open || !client.isSecondaryScene' in block(screen, 'private func setSettings(')
+    assert 'if open { openSettings() }' in block(screen, 'private func setSettings(')
+    opening=block(screen, 'private func openSettings(')
+    assert opening.index('guard !client.isSecondaryScene, !settingsOpen else { return }') < opening.index('settingsOpen = true')
+    assert screen.count('settingsOpen = true') == 1
     remote = (root/'iOSClient/StreamClient+Remote.swift').read_text()
     assert 'stopWorkspaceCapacityRetry(reason: Goodbye.busy)' in block(remote,'func remoteDialFailed(')
     assert 'stopWorkspaceCapacityRetry(reason: goodbye?.reason)' in block(remote,'func sessionEnded(')
