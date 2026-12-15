@@ -6,6 +6,36 @@ import UIKit
 
 // MARK: - The Mac's sound (docs/audio-plan.md §7.5)
 
+#if os(iOS)
+/// Main queue, per window. Once CCR is identified, loss of a capability never enables stock playback.
+struct UpstreamAudioRoute {
+    private weak var peer: NWConnection?
+    private var ccr = false
+    private var listed = false
+    var pendingFormat: AudioFormat?
+    var upstream: Bool { listed && !ccr }
+
+    mutating func awaitingCatalog(from origin: NWConnection) -> Bool {
+        if peer !== origin {
+            self = UpstreamAudioRoute()
+            peer = origin
+        }
+        return !listed
+    }
+
+    mutating func observe(_ list: WindowList, from origin: NWConnection) -> Bool {
+        _ = awaitingCatalog(from: origin)
+        listed = true
+        if list.remoteAudio != nil || list.audioPrivacy != nil || list.audioForwarding != nil ||
+           list.microphone != nil || list.inputGeneration != nil || list.videoEpoch != nil {
+            ccr = true
+            pendingFormat = nil
+        }
+        return upstream
+    }
+}
+#endif
+
 extension StreamClient {
     /// Where this device's mute is kept: local, per device, remembered across launches.
     static let soundMutedKey = "Sill.soundMuted"
@@ -41,28 +71,66 @@ extension StreamClient {
         UIAccessibility.post(notification: .announcement, argument: "헤드폰 연결이 해제되어 소리를 껐습니다.")
     }
 
-    /// Kind 43 keeps the current peer and CCR playback admission before reaching the sound queue.
-    /// A Mac advertising CCR's subscribed output stays on that output, never both playback engines.
+    #if os(iOS)
+    /// Main queue, before the CCR ticket check. A stock Mac has no CCR ticket to renew.
+    func observeUpstreamAudioCatalog(_ list: WindowList, from peer: NWConnection) -> Bool {
+        guard connection === peer, !isSecondaryScene else { return false }
+        let upstream = sound.audioRoute.observe(list, from: peer)
+        guard upstream else { return false }
+        if let format = sound.audioRoute.pendingFormat {
+            sound.audioRoute.pendingFormat = nil
+            deliverUpstreamAudio(.format(format), stamp: 0, from: peer, tap: nil)
+        }
+        return true
+    }
+    #endif
+
+    /// Kind 43 only. CCR's subscribed packets stay on kind 33.
     func receiveAudio(_ header: StreamHeader, _ data: Data, from origin: NWConnection) {
-        guard header.kind == .upstreamAudio else { return } // wire 43; CCR AudioPacket stays on wire 33
-        #if os(iOS)
-        let admission = audioAdmission.ticket(for: ObjectIdentifier(origin))
-        #endif
-        DispatchQueue.main.async {
-            guard self.connection === origin else { return }
+        guard header.kind == .upstreamAudio, let message = AudioMessage.parse(data) else { return }
+        let tap = recordingTap
+        let stamp = header.timestamp
+        DispatchQueue.main.async { [self] in
+            guard connection === origin else { return }
             #if os(iOS)
-            guard self.audioAdmission.isCurrent(admission), self.desiredAudioPermits(.playback),
-                  !self.remoteAudioStatus.available, !self.desiredAudio.selection.microphone else { return }
-            switch self.microphonePhase {
-            case .unavailable, .off: break
-            default: return
+            guard !isSecondaryScene else { return }
+            // The Mac sends the format only once per epoch. Hold it, never samples, until its first list.
+            if sound.audioRoute.awaitingCatalog(from: origin) {
+                if case .format(let format) = message { sound.audioRoute.pendingFormat = format }
+                return
             }
             #endif
-            guard let message = AudioMessage.parse(data) else { return }
-            switch message {
-            case .format(let f): self.sound.format(f)
-            case .packets(let p): self.sound.packets(p, stamp: header.timestamp)
+            deliverUpstreamAudio(message, stamp: stamp, from: origin, tap: tap)
+        }
+    }
+
+    private func deliverUpstreamAudio(_ message: AudioMessage, stamp: Double, from origin: NWConnection, tap: StreamRecorder?) {
+        #if os(iOS)
+        guard sound.audioRoute.upstream, !remoteAudioStatus.available, !desiredAudio.selection.microphone else { return }
+        switch microphonePhase {
+        case .unavailable, .off: break
+        default: return
+        }
+        #endif
+        switch message {
+        case .format(let f):
+            #if os(iOS)
+            sound.format(f, resumeSession: true)
+            #else
+            sound.format(f)
+            #endif
+        case .packets(let p): sound.packets(p, stamp: stamp)
+        }
+        // Keep all recording taps on sill.net. A delayed packet cannot enter a later recording.
+        if case .packets = message, tap == nil { return }
+        queue.async { [self] in
+            guard link.connection === origin else { return }
+            if case .format(let format) = message {
+                lastAudioFormat = format
+            } else if recordingTap !== tap {
+                return
             }
+            recordingTap?.audio(message, stamp: stamp)
         }
     }
 
@@ -129,6 +197,7 @@ extension StreamClient {
         guard ccrAudio || header.kind == .remoteAudioState else { return false }
         #if os(iOS)
         let admission = audioAdmission.ticket(for: ObjectIdentifier(origin))
+        let tap = ccrAudio ? recordingTap : nil
         #endif
         DispatchQueue.main.async {
             guard self.connection === origin else { return }
@@ -145,7 +214,26 @@ extension StreamClient {
             }
             #endif
             if ccrAudio {
+                #if os(iOS)
+                guard let tap, tap === self.recorder, let id = self.recordingPlaybackID, tap.recordsPlayback(id) else {
+                    self.remoteAudioControl.receiveAudio(data, from: peer)
+                    return
+                }
+                self.remoteAudioControl.receiveAudio(data, from: peer) { packet, subscription in
+                    guard subscription == id else { return }
+                    self.playRemoteAudioPacket(packet, requestID: id) { [weak self] samples, rate, channels in
+                        guard let self else { return }
+                        self.queue.async {
+                            guard self.link.connection === origin, self.recordingTap === tap else { return }
+                            self.audioAdmission.withAdmission(admission) {
+                                tap.playback(samples, rate: rate, channels: channels, stamp: header.timestamp, subscription: id)
+                            }
+                        }
+                    }
+                }
+                #else
                 self.remoteAudioControl.receiveAudio(data, from: peer)
+                #endif
             } else if let state = Wire.decode(RemoteAudioState.self, from: data) {
                 self.remoteAudioControl.receive(state, from: peer)
             }

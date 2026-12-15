@@ -77,24 +77,8 @@ struct CanvasRelay {
         case .normal: break
         }
         #endif
-        guard let documents = FileManager.default.urls(for:.documentDirectory,
-                                                       in:.userDomainMask).first else { return storedConnection() }
-        let file = documents.appendingPathComponent("canvas-relay.json")
-        if let data = try? Data(contentsOf:file),
-           let value = try? JSONDecoder().decode(Connection.self,from:data),
-           valid(value) {
-            let query: [String:Any] = [kSecClass as String:kSecClassGenericPassword,
-                                       kSecAttrService as String:keychainService,
-                                       kSecAttrAccount as String:"local"]
-            SecItemDelete(query as CFDictionary)
-            var insert = query
-            insert[kSecValueData as String] = data
-            insert[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
-            if SecItemAdd(insert as CFDictionary,nil) == errSecSuccess {
-                try? FileManager.default.removeItem(at:file)
-                return (value.address,value.token)
-            }
-        }
+        // Documents is writable by other apps through Files. A document named
+        // canvas-relay.json must never replace the paired relay or its keychain item.
         return storedConnection()
     }
 

@@ -27,12 +27,38 @@ struct SillApp: App {
     }
     #endif
 
+    @State private var legacyRelayWarning = false
+    init() {
+        guard isOfficialApp else { return }
+        #if DEBUG
+        guard case .normal = CanvasRuntime.launch else { return }
+        #endif
+        do {
+            let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
+                                                      appropriateFor: nil, create: true)
+            try SillDocuments.isolateLegacyRelay(in: SillDocuments.documents, support: support)
+        } catch {
+            _legacyRelayWarning = State(initialValue: true)
+        }
+        // What a quit left of the files waiting to go to a Mac (Sill's own copies: DeviceFiles.outbox), and of
+        // files from a Mac that never came whole (SillDocuments.incoming).
+        DeviceFiles.cleanOutbox()
+        DeviceFiles.cleanIncoming()
+    }
+
     var body: some Scene {
         #if os(iOS)
         WindowGroup("CCR Sill", id: "ipad-interactive", for: IPadSceneSlot.self) { $slot in
-            if interactiveEntryAllowed {
-                IPadInteractiveSceneRoot(slot: slot, scenes: interactiveScenes)
-            } else { primaryContent }
+            Group {
+                if interactiveEntryAllowed {
+                    IPadInteractiveSceneRoot(slot: slot, scenes: interactiveScenes)
+                } else { primaryContent }
+            }
+            .alert("이전 그림판 연결 파일을 보호하지 못했습니다", isPresented: $legacyRelayWarning) {
+                Button("확인", role: .cancel) {}
+            } message: {
+                Text("파일 앱의 CCR Sill 폴더에 canvas-relay.json이 남아 있다면 공유하지 마세요. 저장 공간을 확인하고 앱을 다시 열어 주세요.")
+            }
         } defaultValue: { .workspace(UUID()) }
         #else
         WindowGroup { primaryContent }

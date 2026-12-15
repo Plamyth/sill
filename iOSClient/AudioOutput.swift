@@ -1,6 +1,7 @@
 import AVFAudio
 import Foundation
 import QuartzCore
+import SillAudio
 import StreamProtocol
 import UIKit
 
@@ -40,6 +41,9 @@ final class AudioOutput {
 
     /// Headphones taken out (the route's old device unavailable): the client mutes and says so. Main thread.
     var onRouteMuted: (() -> Void)?
+    #if os(iOS)
+    var audioRoute = UpstreamAudioRoute()
+    #endif
 
     // On `queue`.
     private var model = AudioPlayout()
@@ -266,12 +270,15 @@ final class AudioOutput {
     }
 
     /// A kind 43 format: the session's first hands the frames kept before it to the model first.
-    func format(_ f: AudioFormat) {
+    func format(_ f: AudioFormat, resumeSession: Bool = false) {
         let before = formatSeenLock.withLock { () -> [(stamp: Double, arrival: Double)] in
             defer { formatSeen = true; framesBeforeFormat = [] }
             return formatSeen ? [] : framesBeforeFormat
         }
         queue.async { [self] in
+            // CCR tears down the player on a new peer or source. Only a newly admitted stock
+            // format may resume it. Mute, foreground and the shared audio lease still govern output.
+            if resumeSession { sessionLive = true }
             for frame in before { model.frame(stamp: frame.stamp, arrival: frame.arrival) }
             receive(f)
         }

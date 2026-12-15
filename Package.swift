@@ -5,6 +5,7 @@ let package = Package(
     name: "Sill",
     platforms: [.macOS(.v14), .iOS(.v17), .visionOS("2.5")],
     products: [
+        .library(name: "SillAudio", targets: ["SillAudio"]),
         .library(name: "StreamProtocol", targets: ["StreamProtocol"]),
         // The CLI keeps the product name SillHost, so `swift run -c release SillHost …` and
         // .build/release/SillHost are what they always were.
@@ -14,6 +15,7 @@ let package = Package(
         // No product for SillHostCore: the iOS project links this package and must never see it.
     ],
     targets: [
+        .target(name: "SillAudio"),
         .target(name: "StreamProtocol"),
         // The Mac host itself (capture, encode, network, input, virtual display), shared by the CLI
         // and the menu bar app; they reach it through `package` access. The folder keeps its old

@@ -1,3 +1,5 @@
+// Legacy standalone checks compile this file without the SillAudio product.
+#if !canImport(SillAudio)
 import AudioToolbox
 #if os(iOS)
 import CoreAudio   // UnsafeMutableAudioBufferListPointer, which AudioToolbox brings with it on macOS only
@@ -131,3 +133,4 @@ final class AudioDecoder {
         return noErr
     }
 }
+#endif
