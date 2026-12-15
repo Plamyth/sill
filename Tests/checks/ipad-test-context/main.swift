@@ -74,8 +74,9 @@ if ProcessInfo.processInfo.environment["CCR_CHECK_SUITE"] == "1" {
     check(context.id == identity && context.commit == commit && context.tree == tree, "immutable source identity")
     check(context.relayAddress == address && context.token == token, "immutable relay connection")
     for file in CanvasRuntime.StateFile.allCases {
-        check(try CanvasRuntime.isolatedURL(file,in:context) ==
-              base.root.appendingPathComponent("state").appendingPathComponent(file.rawValue), "all isolated paths")
+        let expected = base.root.appendingPathComponent("state", isDirectory:true).appendingPathComponent(file.rawValue)
+        let resolved = try CanvasRuntime.isolatedURL(file,in:context)
+        check(resolved == expected, "all isolated paths \(resolved.absoluteString) vs \(expected.absoluteString)")
     }
     check(!files.fileExists(atPath:base.root.appendingPathComponent("state").path), "validation does not create state")
     for change: [String:Any] in [["schema":"wrong"], ["id":UUID().uuidString], ["id":3],
@@ -171,8 +172,10 @@ if mode == "normal" {
     check(try CanvasRuntime.stateURL(.pdfExcerptRecovery,pdfExcerptRecoveryOverride:override) == override, "PDF creation has its own injectable state file")
     try files.removeItem(at:support.appendingPathComponent("CanvasVaultCheckpoint.json"))
     keychainData = try JSONSerialization.data(withJSONObject:["address":address,"token":token])
-    _ = CanvasRelay.loadConnection()
-    check(keychainCalls > 0, "normal relay uses existing import/keychain path with counted stand-ins")
+    let beforeLoad = keychainCalls
+    let paired = CanvasRelay.loadConnection()
+    check(paired?.address == address && paired?.token == token, "Files cannot replace the paired relay")
+    check(keychainCalls == beforeLoad + 1, "normal relay only reads Keychain, never deletes or adds from Documents")
     check(CheckpointInitialization().vaultSceneID == identity && UserDefaults.standard.reads == 1,
           "normal checkpoint retains existing standard defaults fallback")
     try originalBytes[CanvasRuntime.StateFile.allCases.firstIndex(of:.checkpoint)!]
@@ -209,13 +212,22 @@ if mode == "normal" {
         let receiptBytes = try Data(contentsOf:receiptURL)
         let receipt = try JSONSerialization.jsonObject(with:receiptBytes) as! [String:Any]
         check(Set(receipt.keys) == Set(["schema", "id", "commit", "tree", "bundleID", "build", "storageRoot",
-                                      "relayAddress", "executableSHA256", "processID"]), "receipt exact schema fields, no token")
+                                      "relayAddress", "executableSHA256", "codeImages", "loadedCodeImagePaths", "codeImageUUIDs", "processID"]), "receipt exact schema fields, no token")
         for (key, value) in ["schema":"ccr.ipad-test-runtime/v1", "id":identity.uuidString.lowercased(),
                             "commit":commit, "tree":tree, "bundleID":"com.ambrion.sillcanvas.ipad.helper",
                             "build":"42", "storageRoot":state.path, "relayAddress":address,
                             "executableSHA256":ProcessInfo.processInfo.environment["CCR_CHECK_EXECUTABLE_SHA256"]!] {
             check(receipt[key] as? String == value, "runtime receipt exact " + key)
         }
+        let image = "HelperExecutable"
+        let hashes = receipt["codeImages"] as? [String:String]
+        let paths = receipt["loadedCodeImagePaths"] as? [String:String]
+        let uuids = receipt["codeImageUUIDs"] as? [String:String]
+        check(hashes == [image:ProcessInfo.processInfo.environment["CCR_CHECK_EXECUTABLE_SHA256"]!],
+              "receipt checks the current executable's bytes")
+        check(paths == [image:URL(fileURLWithPath:CommandLine.arguments[0]).resolvingSymlinksInPath().standardizedFileURL.path],
+              "receipt reads the actual loaded path")
+        check(uuids?.count == 1 && uuids?[image]?.count == 32, "receipt includes the one loaded Mach-O UUID")
         check((receipt["processID"] as? NSNumber)?.int32Value == getpid(), "receipt actual helper processID")
         check(!String(decoding:receiptBytes,as:UTF8.self).contains(token), "receipt never contains relay token")
         let inode = try files.attributesOfItem(atPath:receiptURL.path)[.systemFileNumber] as! NSNumber
