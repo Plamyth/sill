@@ -120,7 +120,10 @@ final class NativeDisplayApplicationActivation {
             return Operation.Window(id: window.windowID, pid: window.owningApplication?.processID ?? 0,
                                     frame: frame, isVisible: visible, isApplicationWindow: appWindow, sourceBounds: source,
                                     frontRank: !incompleteOrder && !duplicates.contains(window.windowID) && rank?.pid == window.owningApplication?.processID ? rank?.rank : nil,
-                                    isFrontmostForApplication: uniqueMinimized || uniqueVisible || isFirst)
+                                    isFrontmostForApplication: uniqueMinimized || uniqueVisible || isFirst,
+                                    dormant: minimizedStates[window.windowID] == false && !window.isOnScreen &&
+                                        window.owningApplication?.bundleIdentifier == bundleID && !incompleteOrder &&
+                                        front != nil && frontByPID[pid] == nil)
         }
         if let revealed, let app = application {
             let owned = windows.filter { $0.owningApplication?.processID == app.processIdentifier && WindowCatalog.isShareableWindow($0) }
@@ -267,6 +270,7 @@ final class NativeDisplayApplicationActivation {
             }
         }
         var observedPreDispatchIDs: Set<UInt32> = []
+        var reopenIDs: Set<UInt32> = []
         let operation = Operation(runningPIDs: {
             let pids = self.runningPIDs()
             if let app = self.application, pids != [app.processIdentifier] { report("native-pid-identity") }
@@ -278,12 +282,18 @@ final class NativeDisplayApplicationActivation {
                 guard request.windowID == nil, self.revealed == nil, self.application?.processIdentifier == pid,
                       let beforeOpen = await self.snapshot(current: current) else { return nil }
                 observedPreDispatchIDs.formUnion(beforeOpen.map(\.id))
+                if self.needsWindowOrder, self.application?.isHidden == false {
+                    reopenIDs = Set(beforeOpen.filter { $0.pid == pid && $0.dormant }.map(\.id))
+                }
                 guard !beforeOpen.contains(where: { $0.pid == pid && $0.isApplicationWindow }), self.axWindowCount(pid) == 0 else { return nil }
             }
             guard current(), self.runningPIDs() == expected,
                   let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: self.bundleID), current() else { return nil }
             let options = NSWorkspace.OpenConfiguration()
-            options.activates = false
+            if !reopenIDs.isEmpty {
+                guard self.application?.bundleURL == url, self.application?.isHidden == false else { return nil }
+            }
+            options.activates = !reopenIDs.isEmpty
             options.createsNewApplicationInstance = false
             let opened: NSRunningApplication? = await withCheckedContinuation { continuation in
                 var pending: CheckedContinuation<NSRunningApplication?, Never>? = continuation
@@ -293,6 +303,7 @@ final class NativeDisplayApplicationActivation {
                     reply?.resume(returning: nil)
                 }
                 guard current(), self.runningPIDs() == expected,
+                      reopenIDs.isEmpty || (self.application?.isHidden == false && self.application?.bundleURL == url),
                       expected.isEmpty || expected.first.map({ self.axWindowCount($0) == 0 }) == true,
                       current() else {
                     pending = nil; timer.cancel(); continuation.resume(returning: nil); return
@@ -330,6 +341,10 @@ final class NativeDisplayApplicationActivation {
         }, resolve: { window in
             guard let sc = self.windowsByID[window.id], sc.owningApplication?.processID == window.pid else { return nil }
             guard let element = self.sizer.element(for: sc, input: true, allowTitleMismatch: true) else { return nil }
+            if reopenIDs.contains(window.id) {
+                guard sc.owningApplication?.bundleIdentifier == self.bundleID,
+                      let live = self.axWindows(window.pid), live.count == 1, CFEqual(live[0], element) else { return nil }
+            }
             if let revealed = self.revealed, !CFEqual(revealed.element, element) { return nil }
             if let restored = self.restoredElement {
                 guard restored.id == window.id, restored.pid == window.pid, CFEqual(restored.element, element) else { return nil }
@@ -343,7 +358,7 @@ final class NativeDisplayApplicationActivation {
             AXUIElementSetMessagingTimeout(element, 0.05)
             return AXUIElementSetAttributeValue(element, kAXFrontmostAttribute as CFString, kCFBooleanTrue) == .success
         }, focused: { WindowSizer.hasKeyboardFocus($0, pid: $1) }, pause: { try? await Task.sleep(for: .milliseconds(100)) }, reportFailure: report,
-        preDispatchWindowIDs: { observedPreDispatchIDs }, restore: { window in
+        preDispatchWindowIDs: { observedPreDispatchIDs }, reopenIDs: { reopenIDs }, restore: { window in
             await self.restore(window, bounds: bounds, moving: request.moveWindowToSelectedDisplay == true, current: current)
         }, frameInDisplay: { self.inDisplay($0, bounds: bounds) },
         resize: { WindowSizer.setSize($0, $1) == .success })

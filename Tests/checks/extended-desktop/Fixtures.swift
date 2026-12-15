@@ -52,6 +52,11 @@ final class CoordinatorFixture {
     var shuttingDown = false
     var appKitLoop = true
     var synthetic = false
+    var viewports: [ObjectIdentifier: Viewport] = [:]
+    var newestViewport: ObjectIdentifier?
+    var desktopAsker: ObjectIdentifier?
+    var virtualDesktopShown = false
+    func virtualDesktopViewport(_ v: Viewport, before: Viewport?, from id: ObjectIdentifier) {}
     var independentStreamsEnabled = false
     var peerStreams: [ObjectIdentifier: PeerFixture] = [:]
     var extendedDesktopEligible: Set<ObjectIdentifier> = []
@@ -88,6 +93,9 @@ final class CatalogFixture {
     struct Display { let displayID: UInt32 }
     var displays: [Display] = []
     var extendedDesktopID: UInt32?
+    struct TopologyFixture { var version: UInt64? }
+    var topology = TopologyFixture(version: 1)
+    var inventoryTopologyVersion: UInt64? = 1
     var displayInventory = DisplayInventory()
     var onDisplaysChanged: (() -> Void)?
     var clientCount = 0
@@ -98,6 +106,9 @@ final class CatalogFixture {
         let screen: Screen? = Screen(localizedName: name)
         let display = (width: 1350, height: 890)
         let index = 0
+        // Inject stand-in hardware metadata; the product initializer below stays unchanged.
+        let stableIdentity = id == 1 && id != extendedDesktopID ? "cgdisplay:mock-panel" : nil
+        let bounds = DisplayBounds(x: id == 1 ? 0 : 1350, y: 0, width: 1350, height: 890)
         // DISPLAY_INFO_CONSTRUCTION
     }
     // CATALOG_METHODS

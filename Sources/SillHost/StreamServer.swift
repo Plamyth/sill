@@ -37,7 +37,10 @@ final class SourcePublicationAdmission: @unchecked Sendable {
 /// `SILL_TEST_ORIGIN=vpn|internet` makes loopback sources classify as that origin, so the origin
 /// gate can refuse a test client; `SILL_TEST_REMOTE_ORIGIN=vpn|internet` does so at the remote door
 /// alone, so one loopback host serves a device away from home (the remote door) beside one at home
-/// (the home door, where loopback stays loopback): docs/remote-bundle-plan.md's H8 and S4. `SILL_TEST_MIN_DEVICE_VERSION=1.2` raises the device floor
+/// (the home door, where loopback stays loopback): docs/remote-bundle-plan.md's H8 and S4. At the
+/// remote door a loopback client is a relay on this Mac, away from home, without either
+/// (OriginPolicy.atRemoteDoor, issue #326); `SILL_TEST_REMOTE_ORIGIN=lan` makes it this network
+/// instead, a device at home that dialled the remote door ("by address"). `SILL_TEST_MIN_DEVICE_VERSION=1.2` raises the device floor
 /// (DeviceGate) from "0", so the gate below runs, and `SILL_TEST_GOODBYE='<JSON>'` makes its
 /// refusals send that kind 22 payload instead (a reason this build does not know, for the device's
 /// tests). `SILL_TEST_LOOPBACK=1` makes both doors listen on 127.0.0.1 alone, so a test host takes
@@ -76,6 +79,7 @@ final class StreamServer {
     private final class PeerVideo {
         var admission = VideoEpochAdmission.stopped
         var publication: SourcePublicationAdmission?
+        var capture: LockGate.PeerCapture?
         var lastParameterSets: Data?
         var streaming = false
         var lastRemoteKeyframeRequest: TimeInterval = 0
@@ -98,6 +102,12 @@ final class StreamServer {
         var inflight = 0          // every message still unacknowledged (backpressure for delta drops)
         var inflightFrames = 0    // video frames only
         var oldestUnackedFrameAt: TimeInterval?   // last time a frame was drained, or queued from 0 (dead-peer detection)
+        /// When each frame it has not taken was handed to its connection (Backlog.FrameTimes, by the clock of system
+        /// uptime): the ceiling's oldest wait, and at home the time cap's (HomePacing.homeLate).
+        var frameTimes = Backlog.FrameTimes()
+        /// It was dropped (`evicts`, or away its silence): its one line printed, its connection cancelled, nothing more
+        /// queued for it, until its state handler forgets it.
+        var evicted = false
         /// When it was admitted (registered), which is when the dead-peer grace starts.
         var connectedAt = Date().timeIntervalSince1970
         var needsKeyframe = true
@@ -106,6 +116,8 @@ final class StreamServer {
         /// them, so a report the rate limit skips still shows its spike. Only newer clients send maxima.
         var worstFrameAgeSincePrint = -1
         var worstRttSincePrint = -1
+        /// The sound's packets too late to play (ClientStats.audioLate) reported since that line.
+        var audioLateSincePrint = 0
         /// Which door and from where: `.home(origin, peer:)` decided at `.ready`, or the remote door's.
         var route = ClientRoute.home(.loopback, peer: nil)
         /// The device's own name from its last ClientStats, cleaned (SafeText), for its stats line
@@ -118,6 +130,15 @@ final class StreamServer {
         var link: ClientLink.Route?
         /// The last header received from it (remote clients: silence eviction).
         var lastHeardAt = Date().timeIntervalSince1970
+        /// When its connection last took something the Mac sent, or something was queued with nothing waiting: how long
+        /// its sends have been stuck (run 9 of PR #400, DarkenPolicy.Departure.stuckFor). A send that failed (the end
+        /// itself) is no progress, and is remembered (`sendFailed`), so a link stuck before a reset still reads stuck
+        /// whichever the network queue hands on first.
+        var lastProgressAt = Date().timeIntervalSince1970
+        var sendFailed = false
+        /// The Mac itself closed it (run 9): for silence, a stalled link, or its own user's cut; nil for the device's
+        /// or the network's end.
+        var endedByMac: DarkenPolicy.Departure.ByMac?
         /// No keyframe has reached it since it was admitted or the stream changed: a remote client's
         /// next one goes out whatever its queue holds, and no client's skipped frames count against
         /// its link meanwhile (LinkJudge: that wait is the connect or a restart, not the link).
@@ -133,12 +154,13 @@ final class StreamServer {
         /// registration): no radio to keep awake, so no ticks.
         var onCable = false
         /// Bytes handed to the connection that it has not taken yet (`.contentProcessed`), every
-        /// message `inflight` counts: every client's, which its link judge reads (the home branch of
-        /// `broadcast` never does); and, remote clients only, the keyframes among them it is still
-        /// taking (sequence number and size, oldest first), with their bytes. Usually none or one;
-        /// two when a keyframe comes while another is still being taken: a restarted stream's first
-        /// (a pick, a rotation, a settings change), or the next one on a link that takes a keyframe
-        /// longer than the time between two.
+        /// message `inflight` counts and the sound's (`sendAudio`, which `inflight` leaves out):
+        /// every client's, which its link judge reads (the home branch of `broadcast` never does),
+        /// and away `paceRemote`'s budget; and, remote clients only, the keyframes among them it is
+        /// still taking (sequence number and size, oldest first), with their bytes. Usually none or
+        /// one; two when a keyframe comes while another is still being taken: a restarted stream's
+        /// first (a pick, a rotation, a settings change), or the next one on a link that takes a
+        /// keyframe longer than the time between two.
         var pendingBytes = 0
         var keyframesInFlight: [(seq: Int, bytes: Int)] = []
         var keyframeBytesInFlight = 0
@@ -146,6 +168,8 @@ final class StreamServer {
         /// Remote clients: the smallest backlog since the keyframes it was taking were all taken,
         /// which starts at what they left behind them (the frames that queued while they were).
         var backlogFloor = 0
+        /// Home clients: frame pacing, in-flight keyframe wave and deferred recovery requests.
+        var homePacing = HomePacing()
         /// Its link (docs/remote-bundle-plan.md §6): this second's frames sent and withheld (not
         /// those before its first keyframe) and the bytes its connection took, closed by the sweep
         /// each second into the judge.
@@ -167,6 +191,12 @@ final class StreamServer {
         var configuredCraftExchange: ConfiguredCraftExchange?
         var forwardingObserved = false
         var presentationInput = false
+        /// The Mac no longer serves it (`closeSessions`: its pairing removed, Remote Access or internet
+        /// access off, Require pairing on), set as it is told goodbye: until its connection closes (at
+        /// most `within`, 0.25 s), its receive loop hands on nothing but the up of a key or a button
+        /// (RevokedInput.mayLetGo), which the coordinator posts only if it lets go of something this
+        /// device holds down on the Mac. Security scan finding 10.
+        var revoked = false
         /// The input messages (kind 8) read from it. Every kind 26 sent to it carries the count, so the
         /// device can drop one the host built before it read that device's latest input
         /// (docs/pointer-visibility-plan.md §3.3).
@@ -177,8 +207,47 @@ final class StreamServer {
         /// Only this connection's explicit, current opt-in authorizes Mac sound.
         var remoteAudioEnabled = false
         var remoteAudioAfterSequence: UInt64 = .max
+        /// The codec of the Mac's sound it gets, from its hello (`AudioCodec.choose`); nil for a device
+        /// that plays none (every device before 2026-09-27, a test client without --audio), which is
+        /// sent no kind 43.
+        var audioCodec: String?
+        /// The epoch whose format it was sent: a packet of another epoch goes after that epoch's format.
+        var audioEpochSent: Int?
+        /// Sound messages handed to its connection and not taken yet (`audioCap`).
+        var audioUnsent = 0
+        var homeRequests = HomePacing.Requests()
+        /// Its hello said it shows a Mac's off-console view (`Hello.offConsoleView`; docs/off-console-plan.md):
+        /// it is sent the view's window list (`broadcastList`), every other device the plain one.
+        var viewsOffConsole = false
+        /// Its clipboard subscription takes images while this Mac's Include images is on (HostClipboard's
+        /// word, `setClipboardImages`): only then may its kind 32 be up to 12 MiB
+        /// (StreamMessage.maxClientPayload(for:clipboardImages:)).
+        var clipboardImages = false
+        /// The clipboard's image path (`sendClipboardImage`): the newest image waiting for its connection to
+        /// be idle, and the bytes of the one crossing it (handed over, not taken yet). While either is
+        /// there its frames are withheld (`imageBusy`).
+        var pendingImage: Data?
+        var imageBytesInFlight = 0
+        var imageBusy: Bool { pendingImage != nil || imageBytesInFlight > 0 }
+        /// Since when an image has waited for it or crossed it without a break (ClipboardPolicy.imageStalls).
+        var imageSince: TimeInterval?
+        /// The bytes of its kinds 34 and 49 handed to FileHub and not dealt with yet (`onFileMessage`): past
+        /// `fileBacklog` its receive loop waits for the hub, so a device that ignores its window (FileFlow)
+        /// holds no more than that of this Mac's memory, and a slow volume slows only its own sender.
+        var filesQueued = 0
+        var readPaused = false
+        /// Its hello said it takes files from the Mac (`Hello.files`; docs/files-plan.md §5.1): FileHub may offer
+        /// it files and answer its pick. Read by the coordinator through the hello itself.
+        var takesFiles = false
+        /// One part of a file of the Mac's on its way to it (kind 34, from FileHub): it waits here, never more
+        /// than one, until the connection holds little and the picture needs nothing (`pumpFileSlot`).
+        var fileSlot: Data?
         init(_ c: NWConnection) { connection = c }
     }
+
+    /// How much of one device's files may wait for FileHub before its receive loop waits too: four times
+    /// the largest window a well-behaved device keeps (FileFlow.homeIdle), so one never meets it.
+    static let fileBacklog = 4 * FileFlow.homeIdle
 
     /// The network queue: both doors, their connections, the verify blocks and the timers.
     let queue: DispatchQueue
@@ -319,11 +388,33 @@ final class StreamServer {
     var onForwardingControl: ((ForwardingExchange, NWConnection, ClientRoute, AudioForwardingCatalog.Role) -> Void)?
     var onProviderControl: ((ProviderExchange, NWConnection, ClientRoute) -> Void)?
     var onConfiguredCraftControl: ((ConfiguredCraftExchange, NWConnection, ClientRoute) -> Void)?
+    /// The Mac no longer serves this client (`closeSessions`), in the same queue turn as its receive
+    /// loop stops handing on its input, before any message of it read later: the coordinator then
+    /// drops whatever of it still waits (RevokedInput). Called on the network queue.
+    var onClientRevoked: ((NWConnection) -> Void)?
     /// A connected home client's link changed with its connection's path. Only reported, never
     /// acted on: the menu card shows it. Called on the network queue.
     var onClientRouteChanged: ((NWConnection, ClientLink.Route?) -> Void)?
-    /// A message from a client (selectSource, launchApp). Called on the network queue.
-    var onMessage: ((StreamMessage, NWConnection) -> Void)?
+    /// A message from a client (selectSource, launchApp), with the lock's reading as it arrived (the
+    /// gate's, LockPolicy.restrictive). Called on the network queue.
+    var onMessage: ((StreamMessage, NWConnection, LockPolicy.Reading) -> Void)?
+    /// Kinds 34 and 49 from a client (FileHub, docs/files-plan.md §7.2), with the lock's reading as they
+    /// arrived, never through `onMessage`; the last argument is called once the message is dealt with (on
+    /// any queue). Nil (the harnesses): they go to `onMessage`, which ignores them. Called on the network queue.
+    var onFileMessage: ((StreamMessage, NWConnection, LockPolicy.Reading, @escaping () -> Void) -> Void)?
+    /// A part of the Mac's own file that `sendFilePart` held was handed to the device's connection: FileHub reads
+    /// the next. Never while one waits, so at most one part of a file is ever in Sill's own queue for a device.
+    /// Called on the network queue.
+    var onFileRoom: ((NWConnection) -> Void)?
+    /// A locked Mac (LockPolicy, docs/locked-mac-plan.md): SessionLock's gate, set before `start()`. From
+    /// the moment it reads locked, the server sends no picture of the Mac but its placeholder, no thumbnail,
+    /// icon, app list, sound, clipboard, pointer or cursor shape (`LockPolicy.withheld`), whatever the main
+    /// actor is doing; and the Mac's pointer is not even read. The default never locks (the harnesses).
+    var lockGate = LockGate()
+    /// An icon or the installed apps the gate withheld: a send that left the coordinator just before the
+    /// Mac read locked. The connection it was for, nil for a broadcast's (every device): the unlock sends
+    /// that device every icon and the apps again. Called on the network queue.
+    var onCatalogWithheld: ((ObjectIdentifier?) -> Void)?
     var onMicrophoneMessage: ((StreamMessage, NWConnection) -> Void)?
     private let microphoneReplies = MicrophoneReplyMailbox()
     /// A client fell behind and lost a delta frame; the encoder should produce a keyframe now
@@ -332,8 +423,9 @@ final class StreamServer {
     var onPeerKeyframeNeeded: ((NWConnection) -> Void)?
     /// Number of connected clients changed. Called on the network queue. Zero means the host can idle.
     var onClientCountChanged: ((Int) -> Void)?
-    /// One connection ended (before `onClientCountChanged`), for per-client state such as its rate.
-    var onClientDisconnected: ((NWConnection) -> Void)?
+    /// One connection ended (before `onClientCountChanged`), for per-client state such as its rate, with how it ended
+    /// (run 9 of PR #400: who closed it, when it was last heard, how long its sends were stuck: DarkenPolicy.dropped).
+    var onClientDisconnected: ((NWConnection, DarkenPolicy.Departure) -> Void)?
     /// The listener failed. Called on the network queue after "Listener failed: …" is printed.
     /// Unset, the process exits(1) as it always has (the CLI); the menu bar app sets it and keeps
     /// running with the failure in its menu. Set it only before `start()`.
@@ -358,6 +450,16 @@ final class StreamServer {
     /// the source and a device is sent it, at the stream's frame rate; every device that is not
     /// moving it is sent where it is (kind 26). Set before `start()`.
     var pointerWatch: PointerWatch?
+    /// How many registered devices play the Mac's sound (their hello lists a codec this host makes),
+    /// whenever that changes: a hello, a device leaving. Called on the network queue.
+    var onAudioListenersChanged: ((Int) -> Void)?
+    var onAudioPeersChanged: ((Set<ObjectIdentifier>) -> Void)?
+    private var audioListeners = Set<ObjectIdentifier>()
+    private var audioRoute: UUID?
+    private var audioRecipients: [ObjectIdentifier: UUID] = [:]
+    /// The current epoch's format message, for a device whose first packet of the epoch is next. On
+    /// `queue`.
+    private var audioFormat: (epoch: Int, data: Data)?
 
     /// The oldest device version served (DeviceGate): the shipped "0" admits every device and
     /// nothing waits for a hello. TEST ONLY: SILL_TEST_MIN_DEVICE_VERSION on a host that does not
@@ -425,7 +527,7 @@ final class StreamServer {
         // The Mac's pointer, unless the frame-rate sampler has it while it moves.
         let reported = pointerSampler == nil ? samplePointer(now: now) : []
         let data = StreamMessage(kind: .tick, timestamp: now, isKeyframe: false, payload: Data()).serialized()
-        for (id, client) in clients where client.role.isViewer && client.connection.state == .ready {
+        for (id, client) in clients where client.role.isViewer && client.connection.state == .ready && !client.evicted {
             guard admissionIsCurrent(client) else { continue }
             // A kind 26 just sent keeps its link awake this turn.
             if reported.contains(id) { continue }
@@ -465,6 +567,12 @@ final class StreamServer {
 
     @discardableResult
     private func samplePointer(now: TimeInterval) -> Set<ObjectIdentifier> {
+        // A locked Mac's pointer is never read, nor sent (LockPolicy): off console it is the console's.
+        if lockGate.locked {
+            for client in clients.values { client.lastPointer = nil }
+            setPointerSampler(interval: nil)
+            return []
+        }
         guard let watch = pointerWatch else { setPointerSampler(interval: nil); return [] }
         let legacy = clients.compactMap { id, client in
             client.videoLane == .legacy && client.connection.state == .ready ? id : nil
@@ -727,11 +835,12 @@ final class StreamServer {
     }()
 
     /// TEST ONLY: SILL_TEST_REMOTE_ORIGIN (see the type's doc comment), SILL_TEST_ORIGIN's twin for
-    /// the remote door alone. Read once, and only by a host that does not advertise.
+    /// the remote door alone, which also takes "lan": a loopback client there is then this network, at
+    /// home, rather than a relay on this Mac. Read once, and only by a host that does not advertise.
     static let testRemoteOrigin: OriginPolicy.Origin? = {
         guard let value = ProcessInfo.processInfo.environment["SILL_TEST_REMOTE_ORIGIN"], !value.isEmpty else { return nil }
-        guard value == "vpn" || value == "internet" else {
-            print("SILL_TEST_REMOTE_ORIGIN=\(value) ignored: vpn or internet.")
+        guard value == "vpn" || value == "internet" || value == "lan" else {
+            print("SILL_TEST_REMOTE_ORIGIN=\(value) ignored: vpn, internet or lan.")
             return nil
         }
         return OriginPolicy.Origin(rawValue: value)
@@ -740,9 +849,11 @@ final class StreamServer {
     /// Where `c` comes from: its endpoint's address (and the interface a link-local one is scoped
     /// to), the local address it arrived at (`currentPath.localEndpoint`, which names the
     /// interface through `InterfaceSnapshot`; `availableInterfaces` listed en0 and lo0 for one
-    /// loopback connection, so it is not used), classified by OriginPolicy. On a test host,
-    /// SILL_TEST_ORIGIN turns a loopback source into that origin (and SILL_TEST_REMOTE_ORIGIN, at the
-    /// remote door: `remoteDoor`). On `queue`, at `.preparing` or later (the path exists from then on).
+    /// loopback connection, so it is not used), classified by OriginPolicy; at the remote door
+    /// (`remoteDoor`) a source that is this Mac itself is a relay on it (`atRemoteDoor`). On a test
+    /// host, SILL_TEST_ORIGIN turns a loopback source into that origin (and SILL_TEST_REMOTE_ORIGIN,
+    /// at the remote door), in place of the relay. On `queue`, at `.preparing` or later (the path
+    /// exists from then on).
     func origin(of c: NWConnection) -> OriginPolicy.Origin { arrival(of: c).origin }
 
     /// `origin(of:)` with the interface it arrived on (the scope, else the owner of the local
@@ -782,7 +893,11 @@ final class StreamServer {
     private func arrival(remote: String, scope: String?, local: String?, remoteDoor: Bool) -> (origin: OriginPolicy.Origin, interface: String?) {
         let interfaces = InterfaceSnapshot.shared.interfaces()
         var o = OriginPolicy.classify(remote: remote, localAddress: local, scope: scope, interfaces: interfaces)
-        if testHost, o == .loopback, let t = (remoteDoor ? Self.testRemoteOrigin : nil) ?? Self.testOrigin { o = t }
+        if testHost, o == .loopback, let t = (remoteDoor ? Self.testRemoteOrigin : nil) ?? Self.testOrigin {
+            o = t
+        } else if remoteDoor {
+            o = OriginPolicy.atRemoteDoor(o, remote: remote, interfaces: interfaces)
+        }
         return (o, OriginPolicy.arrivalInterface(localAddress: local, scope: scope, interfaces: interfaces))
     }
 
@@ -1216,7 +1331,7 @@ final class StreamServer {
                 client.route = .home(origin, peer: nil)
                 let admit = { (hello: Hello?) in
                     client.link = self.link(connection, path: connection.currentPath)
-                    self.register(client)
+                    guard self.register(client) else { return }
                     print("Client connected: \(connection.endpoint)")
                     self.receiveLoop(client)
                     self.onClientConnected?(connection, client.route, client.link)
@@ -1251,10 +1366,39 @@ final class StreamServer {
         connection.start(queue: queue)
     }
 
-    /// On `queue`: from now on `client` gets broadcasts, ticks and the catalog.
-    private func register(_ client: Client) {
+    /// While set (`holdNewSessions`): a session that would be registered gets this goodbye instead and is
+    /// closed. The automatic update's install (Sill.app's AppUpdater), which must never disconnect anyone:
+    /// it holds new sessions, then looks at how many are connected, in one step on `queue`, so no device
+    /// can connect between its look and its quit. On `queue`.
+    private var heldGoodbye: Goodbye?
+
+    /// Holds every new session from now on (each answered with the "restarting" goodbye: its message names
+    /// this Mac, and the device reconnects by itself), or releases the hold (`hold` false), and says how
+    /// many sessions are registered at this moment. Zero with the hold on: none is, and none can be until
+    /// it is released. Waits for `queue`: never from `queue` itself.
+    func holdNewSessions(_ hold: Bool) -> Int {
+        dispatchPrecondition(condition: .notOnQueue(queue))
+        let goodbye = hold ? Goodbye(reason: Goodbye.restarting,
+                                     message: "\(macName) is restarting Sill to install an update. It reconnects in a moment.",
+                                     reconnect: true) : nil
+        return queue.sync {
+            heldGoodbye = goodbye
+            return clients.count
+        }
+    }
+
+    /// On `queue`: from now on `client` gets broadcasts, ticks and the catalog. False, and the connection
+    /// closed with the hold's goodbye, while new sessions are held.
+    @discardableResult
+    private func register(_ client: Client) -> Bool {
+        if let goodbye = heldGoodbye {
+            print("Held \(client.connection.endpoint): Sill is restarting to install an update.")
+            Self.closeWithGoodbye(goodbye, on: client.connection, queue: queue)
+            return false
+        }
         client.connectedAt = Date().timeIntervalSince1970
         client.lastHeardAt = client.connectedAt
+        heard(ObjectIdentifier(client.connection))
         let peer = ObjectIdentifier(client.connection)
         sentryAdmission.register(peer, externalRoute: client.role.isViewer && client.route.encrypted && client.route.pairedName != nil &&
             (client.route.origin == .vpn || client.route.origin == .internet))
@@ -1263,6 +1407,7 @@ final class StreamServer {
         if client.role.isViewer { onClientCountChanged?(viewerCount) }
         updateTicking()
         updateSweep()
+        return true
     }
 
     /// A session a TLS door admitted, already `.ready` and pinned, once the device gate has let it
@@ -1310,7 +1455,7 @@ final class StreamServer {
                 _ = self.admissionIsCurrent(client)
             }
         }
-        register(client)
+        guard register(client) else { return }
         receiveLoop(client)
         if client.role.isViewer { onClientConnected?(connection, route, client.link) }
         else {
@@ -1329,12 +1474,18 @@ final class StreamServer {
 
     /// Every admitted session, of either door, whose route matches gets goodbye `reason` and is
     /// closed; `line` names one (its paired name, else the device's own, and its endpoint) for the
-    /// log, and `done` gets how many there were. Thread-safe.
+    /// log, and `done` gets how many there were. Each is marked revoked first (`Client.revoked`,
+    /// `onClientRevoked`): from that queue turn on nothing it sends reaches the Mac but the up of a
+    /// key or a button it holds down (RevokedInput), though its connection lasts until the goodbye is
+    /// handed to the network, or 0.25 s. Thread-safe.
     func closeSessions(_ reason: String, matching: @escaping @Sendable (ClientRoute) -> Bool,
                        line: (@Sendable (String, String) -> String)? = nil, done: (@Sendable (Int) -> Void)? = nil) {
         queue.async { [self] in
             let list = clients.values.filter { matching($0.route) }
             for client in list {
+                client.revoked = true
+                client.endedByMac = .cutOff
+                onClientRevoked?(client.connection)
                 if let line { print(line(client.route.pairedName ?? client.device ?? "a device", "\(client.connection.endpoint)")) }
                 goodbye(Goodbye(reason: reason), to: client.connection)
             }
@@ -1532,8 +1683,9 @@ final class StreamServer {
             onClientCountChanged?(viewerCount)
         }
         client.helloSeen = true
+        client.viewsOffConsole = (hello.offConsoleView ?? 0) >= LockedMac.viewGeneration
         client.presentationInput = hello.presentationInput == 1
-        if client.presentationInput {
+        if client.presentationInput || (client.viewsOffConsole && lockGate.offConsoleView) {
             client.needsKeyframe = true
             client.awaitingFirstKeyframe = true
             if client.catalogSent { replayCatalog(to: client) }
@@ -1543,27 +1695,32 @@ final class StreamServer {
         let name = SafeText.label(hello.device ?? "")
         if client.device == nil, !name.isEmpty { client.device = name }
         print(DeviceGate.helloLine(hello, endpoint: "\(c.endpoint)"))
+        // The Mac's sound goes only to a device that said it plays a codec this host makes.
+        let ccrAudio = hello.audioTransport == "ccr" || (hello.audioTransport == nil && hello.sourceInput == 1 && hello.presentationInput == 1)
+        client.audioCodec = ccrAudio || client.remoteAudioEnabled ? nil : AudioCodec.choose(offered: hello.audio)
+        client.takesFiles = (hello.files ?? 0) >= FilePolicy.deviceTakes
+        updateAudioListeners()
         onClientHello?(c, hello)
     }
 
-    // MARK: The sweep: each device's link, and remote clients' silence and slow uplink
+    // MARK: The sweep: each device's link, who is gone, and the keyframe a still window owes
     //
     // Once a second while any client is registered, each client's second is closed into its link
-    // judge (LinkJudge; every client, at home too: the home branch only counts), and a change is
+    // judge (LinkJudge; every client, at home too: the pacing only counts for it), and a change is
     // reported (`onClientLinkChanged`).
     //
-    // A home client that stops draining for 4 s is gone (8 s grace after connecting). A remote one
-    // can legitimately take longer: on a 2 Mbps uplink a 1.5 MB keyframe needs 6 s to hand off. So a
-    // remote client is dropped when it has sent nothing for 8 s (it pings every 0.25 s and reports
-    // once a second, so silence means it is gone), once 8 s have passed since it was admitted, and
-    // the drain backstop gives it 15 s after a 15 s grace. The same sweep asks for the keyframe a
-    // remote client waits for once the window has gone still.
+    // A client too far behind is dropped here as before every frame (`evicts`: the ceiling and the
+    // drain backstop, Backlog), so a still window, which brings no frame, drops it too. A home client
+    // that stops draining for 4 s is gone (8 s grace after connecting). A remote one can legitimately
+    // take longer: on a 2 Mbps uplink a 1.5 MB keyframe needs 6 s to hand off. So a remote client is
+    // dropped when it has sent nothing for 8 s (it pings every 0.25 s and reports once a second, so
+    // silence means it is gone), once 8 s have passed since it was admitted, and the drain backstop
+    // gives it 15 s after a 15 s grace. The same sweep asks for the keyframe a client waits for once
+    // the window has gone still.
     private var sweepTimer: DispatchSourceTimer?
     /// When the sweep last closed the clients' seconds: a client heard since then was heard in it.
     private var lastSweepAt: TimeInterval = 0
     static let remoteSilence: TimeInterval = 8
-    static let remoteDeadAfter: TimeInterval = 15
-    static let remoteGrace: TimeInterval = 15
 
     /// On `queue`: a 1 s sweep while any client exists.
     private func updateSweep() {
@@ -1582,9 +1739,13 @@ final class StreamServer {
 
     private func sweep() {
         let now = Date().timeIntervalSince1970
+        let uptime = ProcessInfo.processInfo.systemUptime
         let since = lastSweepAt
         lastSweepAt = now
         var waiting: [Client] = []
+        var homeWaiting: [Client] = []
+        var otherHomeKeyframeInFlight = false
+        var calmHome = 0   // home clients that have lost nothing for HomePacing.calmAfter
         for client in clients.values {
             guard admissionIsCurrent(client) else { continue }
             let second = LinkJudge.Second(sent: client.sentThisSecond, withheld: client.withheldThisSecond, taken: client.takenThisSecond,
@@ -1593,13 +1754,62 @@ final class StreamServer {
             client.withheldThisSecond = 0
             client.takenThisSecond = 0
             if let verdict = client.judge.close(second) { onClientLinkChanged?(client.connection, verdict) }
-            guard client.route.isRemote else { continue }
+            guard !client.evicted else { continue }
+            // A part of the Mac's file that waits: the frames' quiet (FileFlow.keyframeWait) is only seen here.
+            if client.fileSlot != nil { pumpFileSlot(client) }
             let silent = now - client.lastHeardAt
-            if now - client.connectedAt >= Self.remoteSilence, silent > Self.remoteSilence {
-                print("Client silent for \(Int(silent)) s, dropping: \(client.connection.endpoint)")
-                client.connection.cancel()   // its state handler forgets it
-            } else if client.needsKeyframe, client.keyframeWanted, !client.awaitingFirstKeyframe,
-                      client.pendingBytes <= Self.remoteIdleBytes, client.connection.state == .ready {
+            if client.pendingImage != nil { pumpImage(client) }      // a backstop: each message taken also looks
+            // An image that neither starts nor crosses (a device that pings and takes nothing): dropped as not
+            // draining, at either door (ClipboardPolicy.imageStalls).
+            if client.imageBusy, let since = client.imageSince,
+               ClipboardPolicy.imageStalls(busyFor: now - since, bytes: client.imageBytesInFlight + (client.pendingImage?.count ?? 0)) {
+                client.evicted = true
+                print("Client not taking a clipboard image for \(Int(now - since)) s, dropping: \(client.connection.endpoint)")
+                client.connection.cancel()
+                continue
+            }
+            if client.route.isRemote {
+                if now - client.connectedAt >= Self.remoteSilence, silent > Self.remoteSilence {
+                    client.evicted = true
+                    print("Client silent for \(Int(silent)) s, dropping: \(client.connection.endpoint)")
+                    client.endedByMac = .silent
+                    client.connection.cancel()   // its state handler forgets it
+                    continue
+                }
+            }
+            // A clipboard image waits for it or crosses it: its frames are withheld, so the drain eviction
+            // (`evicts`) never meets it; silence does (ClipboardPolicy.dropsSilentWhileImage, at home).
+            if !client.imageBusy, evicts(client, now: now, uptime: uptime) { continue }
+            guard client.route.isRemote else {
+                if client.imageBusy {
+                    if ClipboardPolicy.dropsSilentWhileImage(silentFor: silent, connectedFor: now - client.connectedAt) {
+                        client.evicted = true
+                        print("Client silent for \(Int(silent)) s while a clipboard image was on its way, dropping: \(client.connection.endpoint)")
+                        client.connection.cancel()
+                    }
+                    continue
+                }
+                if client.needsKeyframe, !client.awaitingFirstKeyframe,
+                   client.pendingBytes > 0, client.oldestUnackedFrameAt == nil {
+                    client.oldestUnackedFrameAt = now
+                }
+                if client.connection.state == .ready {
+                    if client.homePacing.calm(now: uptime) { calmHome += 1 }
+                    if client.homePacing.keyframesInFlight > 0 {
+                        otherHomeKeyframeInFlight = true
+                    } else if client.homePacing.canAskOnSweep(
+                        needsKeyframe: client.needsKeyframe,
+                        awaitingFirstKeyframe: client.awaitingFirstKeyframe,
+                        inflightFrames: client.inflightFrames,
+                        pendingBytes: client.pendingBytes
+                    ) {
+                        homeWaiting.append(client)
+                    }
+                }
+                continue
+            }
+            if client.needsKeyframe, client.keyframeWanted, !client.awaitingFirstKeyframe, !client.imageBusy,
+               client.pendingBytes <= Self.remoteIdleBytes, client.connection.state == .ready {
                 waiting.append(client)
             }
         }
@@ -1622,10 +1832,45 @@ final class StreamServer {
         }
     }
 
+    /// When each registered client was last heard from (the header of any message, a ping included),
+    /// by the repeat's clock (InputInjector.clock, seconds of system uptime): a held key repeats only
+    /// while its device is heard (KeyRepeat.silence). Written on `queue`, read from the main actor.
+    private let heardLock = NSLock()
+    private var heardAt: [ObjectIdentifier: Double] = [:]
+
+    /// On `queue`: `id` was heard from now.
+    private func heard(_ id: ObjectIdentifier) {
+        let now = ProcessInfo.processInfo.systemUptime
+        heardLock.lock(); heardAt[id] = now; heardLock.unlock()
+    }
+
+    /// Input (kind 8) from the registered client `id`, by the repeat's clock: while the person uses the stream
+    /// the Mac's files to that device go in a smaller window (FileFlow.active, FileHub).
+    private var inputAt: [ObjectIdentifier: Double] = [:]
+    private func inputHeard(_ id: ObjectIdentifier) {
+        let now = ProcessInfo.processInfo.systemUptime
+        heardLock.lock(); inputAt[id] = now; heardLock.unlock()
+    }
+
+    /// When the registered client `id` last sent input (kind 8), by the repeat's clock; nil for none. From any
+    /// thread.
+    func lastInput(from id: ObjectIdentifier) -> Double? {
+        heardLock.lock(); defer { heardLock.unlock() }
+        return inputAt[id]
+    }
+
+    /// When the registered client `id` was last heard from, by the repeat's clock; nil for one that
+    /// is not registered (it left, or is not admitted yet). From any thread.
+    func lastHeard(from id: ObjectIdentifier) -> Double? {
+        heardLock.lock(); defer { heardLock.unlock() }
+        return heardAt[id]
+    }
+
     /// On `queue`: forgets a registered client, once ("Client left" and the callbacks). A
     /// connection that was never registered (refused, or failed before it was ready) leaves no line.
     private func unregister(_ id: ObjectIdentifier) {
         guard let client = clients.removeValue(forKey: id) else { return }
+        heardLock.lock(); heardAt[id] = nil; inputAt[id] = nil; heardLock.unlock()
         publishScreenDemand()
         sentryAdmission.remove(id)
         client.forwardingExchange?.invalidate()
@@ -1634,11 +1879,12 @@ final class StreamServer {
         if client.role.isViewer { pointerWatch?.clientLeft(id) }
         print("Client left: \(client.connection.endpoint)")
         if client.role.isViewer {
-            onClientDisconnected?(client.connection)
+            onClientDisconnected?(client.connection, DarkenPolicy.Departure(byMac: client.endedByMac, heardAgo: Date().timeIntervalSince1970 - client.lastHeardAt, stuckFor: client.pendingBytes > 0 || client.sendFailed ? Date().timeIntervalSince1970 - client.lastProgressAt : 0))
             onClientCountChanged?(viewerCount)
         } else { onControlClientDisconnected?(client.connection) }
         updateTicking()
         updateSweep()
+        if client.audioCodec != nil { updateAudioListeners() }
     }
 
     /// The source is changing: forget the old parameter sets and make every client wait for
@@ -1737,6 +1983,7 @@ final class StreamServer {
             client.screenDemandExpiresAt = 0
             client.screenDemandPending = true
             client.peerVideo.publication = nil
+            client.peerVideo.capture = nil
             client.peerVideo.lastParameterSets = nil
             client.peerVideo.streaming = false
             client.peerPointerRect = nil
@@ -1751,12 +1998,16 @@ final class StreamServer {
         }
     }
 
-    func preparePeerVideo(_ epoch: VideoEpoch, for connection: NWConnection, admission: SourcePublicationAdmission) {
+    func preparePeerVideo(_ epoch: VideoEpoch, for connection: NWConnection, admission: SourcePublicationAdmission,
+                          picture: LockPolicy.Picture? = nil, revision: UInt64? = nil) {
+        let capture = lockGate.peerCapture(picture, source: epoch.source)
+        guard revision == nil || revision == lockGate.captureRevision else { return }
         queue.async { [self] in
             admission.publish {
                 guard epoch.isValid, let client = clients[ObjectIdentifier(connection)],
                       client.connection === connection, connection.state == .ready, client.videoLane == .peer else { return }
                 client.peerVideo.admission = .preparing(epoch)
+                client.peerVideo.capture = capture
                 client.screenDemandIdentity = nil
                 client.screenDemandPending = true
                 client.screenDemandExpiresAt = 0
@@ -1809,7 +2060,8 @@ final class StreamServer {
                   let admission = client.peerVideo.publication else { return }
             var ask = false
             admission.publish {
-                guard client.peerVideo.admission.admits(epoch), client.catalogSent else { return }
+                guard client.peerVideo.admission.admits(epoch), client.catalogSent,
+                      !lockGate.withholdsPeerVideo(client.peerVideo.capture, viewsOffConsole: client.viewsOffConsole) else { return }
                 let data = PresentationMedia.serialize(message, epoch: epoch)
                 if message.kind == .parameterSets { client.peerVideo.lastParameterSets = data }
                 ask = deliverVideo(message, data: data, to: client)
@@ -1939,10 +2191,11 @@ final class StreamServer {
     func send(each messages: [(NWConnection, StreamMessage)]) {
         let items = messages.filter {
             $0.1.kind != .windowList && !Self.isVideo($0.1.kind) && $0.1.kind != .macPointer
-        }.map { (ObjectIdentifier($0.0), $0.1.serialized()) }
+        }.map { (ObjectIdentifier($0.0), $0.1.kind, $0.1.serialized()) }
         queue.async { [self] in
-            for (id, data) in items {
+            for (id, kind, data) in items {
                 guard let client = clients[id], client.connection.state == .ready else { continue }
+                if lockGate.withholds(kind) { withheld(kind, for: id); continue }   // a locked Mac (LockPolicy)
                 send(data, to: client)
             }
         }
@@ -1971,8 +2224,13 @@ final class StreamServer {
     func send(_ message: StreamMessage, to connection: NWConnection) {
         guard message.kind != .windowList, !Self.isVideo(message.kind), message.kind != .macPointer else { return }
         let data = message.serialized()
+        let kind = message.kind
         queue.async { [self] in
-            guard let client = clients[ObjectIdentifier(connection)] else { return }
+            guard let client = clients[ObjectIdentifier(connection)] else {
+                print("send: no client for \(connection.endpoint) (\(clients.count) known)")
+                return
+            }
+            if lockGate.withholds(kind) { withheld(kind, for: ObjectIdentifier(connection)); return }   // a locked Mac (LockPolicy)
             send(data, to: client)
         }
     }
@@ -1990,11 +2248,98 @@ final class StreamServer {
         }
     }
 
+    /// A transfer's message to one device (kind 49, from FileHub on `sill.files`), skipped without a word
+    /// once the device is gone. While the gate withholds files (a locked Mac, the off-console view) only a
+    /// refusal or a cancel goes (LockPolicy.passesLocked), so a device hears at once why its transfer
+    /// stopped. Thread-safe.
+    func sendFileMessage(_ t: FileTransfer, to connection: NWConnection) {
+        guard let payload = t.payload else { return }
+        let data = StreamMessage(kind: .fileTransfer, timestamp: Date().timeIntervalSince1970, isKeyframe: false, payload: payload).serialized()
+        let passes = LockPolicy.passesLocked(t)
+        queue.async { [self] in
+            guard let client = clients[ObjectIdentifier(connection)], client.connection.state == .ready else { return }
+            if !passes, lockGate.withholds(.fileTransfer) { withheld(.fileTransfer, for: ObjectIdentifier(connection)); return }
+            send(data, to: client)
+        }
+    }
+
+    // MARK: The Mac's files to a device (kind 34; docs/files-plan.md §6.3 and §7.2)
+    //
+    // A send path of its own, as the sound's: never in `inflight`, `inflightFrames` or the drain eviction, which
+    // stay the picture's; counted in `pendingBytes` and, once taken, in `takenThisSecond`, so each device's link
+    // judge sees the link carry it. FileHub hands one part at a time (`sendFilePart`); it waits in the device's
+    // slot until FileFlow.hostMaySend says the picture needs nothing of the link (the connection holds no more
+    // than 64 KiB, no keyframe is wanted while frames go, none is on its way), is handed to the connection, and
+    // only then does FileHub hear `onFileRoom` and read the next. So a frame queues behind at most one part in
+    // Sill's own queue, a keyframe behind none, and the acknowledgement window (FileSender) bounds the rest. A
+    // transfer's kind 49s go through `sendFileMessage`, after the part before them (FileHub waits for the room).
+
+    /// When a frame last went to any device (systemUptime); nil before the first. On `queue`.
+    private var lastFrameAt: Double?
+
+    /// One part (a whole kind 34) of the Mac's file to `connection`, from FileHub on `sill.files`: into its slot,
+    /// and on as soon as the link allows. Dropped without a word when the device is gone, its slot is full
+    /// (FileHub never does that), or the Mac reads locked (the gate withholds kind 34; the lock stops the
+    /// transfer anyway). Thread-safe.
+    func sendFilePart(_ data: Data, to connection: NWConnection) {
+        queue.async { [self] in
+            guard let client = clients[ObjectIdentifier(connection)], client.connection.state == .ready, client.fileSlot == nil else { return }
+            client.fileSlot = data
+            pumpFileSlot(client)
+        }
+    }
+
+    /// On `queue`: the slot's part handed to the connection when the link allows (FileFlow.hostMaySend), then
+    /// FileHub told there is room.
+    private func pumpFileSlot(_ client: Client) {
+        guard let data = client.fileSlot else { return }
+        if lockGate.withholds(.fileChunk) {
+            client.fileSlot = nil
+            withheld(.fileChunk, for: ObjectIdentifier(client.connection))
+            return
+        }
+        let since = lastFrameAt.map { ProcessInfo.processInfo.systemUptime - $0 }
+        guard client.connection.state == .ready,
+              FileFlow.hostMaySend(pendingBytes: client.pendingBytes, needsKeyframe: client.needsKeyframe,
+                                   keyframesInFlight: client.keyframesInFlight.count, sinceFrame: since) else { return }
+        client.fileSlot = nil
+        client.lastSentAt = Date().timeIntervalSince1970
+        client.pendingBytes += data.count
+        client.connection.send(content: data, completion: .contentProcessed { [weak self, weak client] _ in
+            guard let client else { return }
+            client.pendingBytes -= data.count
+            client.takenThisSecond += data.count
+            if !client.route.isRemote {
+                client.homePacing.bytesTaken(pendingBytes: client.pendingBytes)
+                if client.oldestUnackedFrameAt != nil {
+                    client.oldestUnackedFrameAt = (client.inflightFrames <= 0 && client.pendingBytes <= 0)
+                        ? nil : Date().timeIntervalSince1970
+                }
+            }
+            if client.fileSlot != nil { self?.pumpFileSlot(client) }
+        })
+        Stats.shared.bump("file.sent")
+        onFileRoom?(client.connection)
+    }
+
+    /// A window list in two forms (StreamCoordinator.listMessages; docs/off-console-plan.md): the off-console
+    /// view's to each device whose hello said it shows it (`Client.viewsOffConsole`), the plain one, as Sill for
+    /// Mac 0.6.0 sends it, to every other. Thread-safe.
+    func broadcastList(view: StreamMessage, plain: StreamMessage) {
+        let viewData = view.serialized(), plainData = plain.serialized()
+        queue.async { [self] in
+            for client in clients.values where client.connection.state == .ready {
+                send(client.viewsOffConsole ? viewData : plainData, to: client)
+            }
+        }
+    }
+
     /// Thread-safe; queued before the matching kind 201 answer on the same network queue.
     func setRemoteAudio(_ enabled: Bool, for connection: NWConnection,
                         afterSequence: UInt64 = .max) {
         queue.async { [self] in
             guard let client = clients[ObjectIdentifier(connection)], client.role.isViewer else { return }
+            if enabled { client.audioCodec = nil; client.audioEpochSent = nil; updateAudioListeners() }
             client.remoteAudioEnabled = enabled
             client.remoteAudioAfterSequence = enabled ? afterSequence : .max
         }
@@ -2029,16 +2374,36 @@ final class StreamServer {
     /// Only current opt-in clients receive sound. Stale capture callbacks and congested links
     /// are dropped before touching NWConnection's ordered send queue.
     func broadcastRemoteAudio(_ payload: Data, epoch: UInt64, sequence: UInt64) {
+        guard !lockGate.withholds(.audio) else { return }
         let data = StreamMessage(kind: .audio, timestamp: Date().timeIntervalSince1970,
                                  isKeyframe: false, payload: payload).serialized()
         queue.async { [self] in
-            guard epoch == remoteAudioEpoch else { return }
+            guard epoch == remoteAudioEpoch, !lockGate.withholds(.audio) else { return }
             for client in clients.values where client.remoteAudioEnabled &&
                 sequence > client.remoteAudioAfterSequence && client.connection.state == .ready {
                 guard client.pendingBytes < 512_000 else { continue }
                 send(data, to: client)
             }
         }
+    }
+
+    /// The same to one device (the catalog on connect). Thread-safe.
+    func sendList(view: StreamMessage, plain: StreamMessage, to connection: NWConnection) {
+        let viewData = view.serialized(), plainData = plain.serialized()
+        queue.async { [self] in
+            guard let client = clients[ObjectIdentifier(connection)] else {
+                print("send: no client for \(connection.endpoint) (\(clients.count) known)")
+                return
+            }
+            send(client.viewsOffConsole ? viewData : plainData, to: client)
+        }
+    }
+
+    /// A message the gate withheld (LockPolicy): counted, and an icon's or the apps' reported
+    /// (`onCatalogWithheld`). On the network queue.
+    private func withheld(_ kind: StreamMessageKind, for id: ObjectIdentifier?) {
+        Stats.shared.bump("lock.withheld")
+        if kind == .appIcon || kind == .appList { onCatalogWithheld?(id) }
     }
 
     /// Client → host messages share the same framing. Small and rare, so read them one at a time.
@@ -2053,12 +2418,15 @@ final class StreamServer {
                 return
             }
             client.lastHeardAt = Date().timeIntervalSince1970
+            if self.clients[ObjectIdentifier(c)] === client { self.heard(ObjectIdentifier(c)) }
             // A header can announce up to 4 GiB and the read below would wait for all of it. No
-            // client message comes near a megabyte, so a bigger one is a broken or hostile peer.
             guard client.role.accepts(header.kind) else { c.cancel(); return }
-            let payloadLimit = StreamMessage.clientPayloadLimit(for: header.kind)
-            if header.payloadLength > payloadLimit {
-                print("Closing \(c.endpoint): it announced a \(header.payloadLength)-byte message (limit \(payloadLimit)).")
+            // client message comes near a megabyte but a clipboard image (12 MiB at most, and only from a
+            // connection whose clipboard subscription takes them), so a bigger one is a broken or hostile peer.
+            let cap = min(StreamMessage.maxClientPayload(for: header.kind, clipboardImages: client.clipboardImages), header.kind == .clipboard ? StreamMessage.maxClipboardPayload : StreamMessage.clientPayloadLimit(for: header.kind))
+            if header.payloadLength > cap {
+                print("Closing \(c.endpoint): it announced a \(header.payloadLength)-byte message (the limit is \(cap >> 20) MB).")
+                client.endedByMac = .cutOff
                 c.cancel()
                 return
             }
@@ -2092,14 +2460,40 @@ final class StreamServer {
                     self.receiveLoop(client)
                     return
                 }
-                if header.kind == .input {
+                // The lock's reading as this message arrived (LockPolicy): the coordinator judges it by the
+                // more restrictive of this and the reading when it handles it.
+                let arrived = self.lockGate.reading
+                if client.revoked {
+                    // The Mac no longer serves it (`closeSessions`): until its connection closes, only a
+                    // key's or a button's up goes on, which the coordinator posts only if it lets go of
+                    // something this device holds down (RevokedInput), and an Apple Pencil's up, cancel or
+                    // leave, which it posts only while that device's pen has its tip down or is in range
+                    // (PenTablet.stillGoes). No pong, no stats line, no pointer handed to it; the rest of
+                    // its input is counted (`in.revoked`).
+                    if header.kind == .input, let event = Wire.decode(InputEvent.self, from: payload), RevokedInput.mayLetGo(event) {
+                        self.onMessage?(StreamMessage(kind: header.kind, timestamp: header.timestamp, isKeyframe: header.isKeyframe, payload: payload), c, arrived)
+                    } else if header.kind == .pen, let pen = Wire.decode(PenInput.self, from: payload)?.checked(),
+                              PenTablet.mayLetGo(pen) {
+                        self.onMessage?(StreamMessage(kind: header.kind, timestamp: header.timestamp, isKeyframe: header.isKeyframe, payload: payload), c, arrived)
+                    } else if header.kind == .input || header.kind == .gesture || header.kind == .pen {
+                        Stats.shared.bump("in.revoked")
+                    }
+                    self.receiveLoop(client)
+                    return
+                }
+                // An Apple Pencil's message (kind 45) is input as kind 8 is: the ticks, the count
+                // kind 26's `seen` carries (the device counts both, SessionLink) and the pointer.
+                if header.kind == .input || header.kind == .pen {
                     self.lastInputAt = Date().timeIntervalSince1970
+                    self.inputHeard(ObjectIdentifier(c))
                     if self.tickTimer == nil { self.updateTicking() }
                     // This device moves the Mac's pointer now. The count and the controller change
                     // in the same queue turn as every sample, so no kind 26 carries the new count
                     // with the old controller (docs/pointer-visibility-plan.md §3.3).
                     client.inputsRead += 1
-                    self.pointerWatch?.inputArrived(from: ObjectIdentifier(c), movesPointer: PointerControl.movesPointer(payload: payload))
+                    let moves = header.kind == .pen ? PenTablet.movesPointer(payload: payload)
+                                                    : PointerControl.movesPointer(payload: payload)
+                    self.pointerWatch?.inputArrived(from: ObjectIdentifier(c), movesPointer: moves)
                 }
                 if header.kind == .ping {
                     // Echo straight back from the network queue: the round trip should measure the
@@ -2118,12 +2512,23 @@ final class StreamServer {
                         client.device = name.isEmpty ? nil : name
                         client.worstFrameAgeSincePrint = max(client.worstFrameAgeSincePrint, stats.frameAgeMaxMs ?? -1)
                         client.worstRttSincePrint = max(client.worstRttSincePrint, stats.rttMaxMs ?? -1)
+                        // The device's own count, added without overflow (ClientStats.lateSince): two
+                        // reports of Int.max within a line's 1.5 s trapped here and ended Sill.
+                        client.audioLateSincePrint = ClientStats.lateSince(client.audioLateSincePrint, adding: stats.audioLate)
                         let now = CFAbsoluteTimeGetCurrent()
                         if now - client.lastStatsPrint >= 1.5 {
                             client.lastStatsPrint = now
                             let age = Self.medianAndWorst(stats.frameAgeMs, worst: stats.frameAgeMaxMs.map { _ in client.worstFrameAgeSincePrint })
                             let rtt = Self.medianAndWorst(stats.rttMs, worst: stats.rttMaxMs.map { _ in client.worstRttSincePrint })
-                            print("client \(client.device ?? "\(c.endpoint)"): \(stats.fps) fps, frame age \(age), rtt \(rtt)")
+                            // The Mac's sound, from a device that plays it: how far it trailed the picture
+                            // that second, and the packets too late to play since the line before
+                            // (docs/audio-plan.md §4.10).
+                            var sound = ""
+                            if let behind = stats.audioBehindMs, behind >= 0 {
+                                sound = ", sound \(behind) ms behind" + (client.audioLateSincePrint > 0 ? ", \(client.audioLateSincePrint) late" : "")
+                            }
+                            client.audioLateSincePrint = 0
+                            print("client \(client.device ?? "\(c.endpoint)"): \(stats.fps) fps, frame age \(age), rtt \(rtt)\(sound)")
                             client.worstFrameAgeSincePrint = -1
                             client.worstRttSincePrint = -1
                         }
@@ -2139,20 +2544,74 @@ final class StreamServer {
                     }
                 } else if header.kind == .pairingWanted && client.route.isRemote {
                     // "Show your pairing code" comes only from a device near the Mac: ignored here.
+                } else if header.kind == .fileChunk || header.kind == .fileTransfer, let onFile = self.onFileMessage {
+                    // Files (FileHub): off this queue at once; the loop reads on unless too much of them waits.
+                    let size = payload.count
+                    client.filesQueued += size
+                    onFile(StreamMessage(kind: header.kind, timestamp: header.timestamp, isKeyframe: header.isKeyframe, payload: payload),
+                           c, arrived) { self.fileHandled(client, size) }
+                    if client.filesQueued > Self.fileBacklog { client.readPaused = true; return }
                 } else {
-                    self.onMessage?(StreamMessage(kind: header.kind, timestamp: header.timestamp, isKeyframe: header.isKeyframe, payload: payload, requiresPresentation: client.presentationInput), c)
+                    self.onMessage?(StreamMessage(kind: header.kind, timestamp: header.timestamp, isKeyframe: header.isKeyframe, payload: payload, requiresPresentation: client.presentationInput), c, arrived)
                 }
                 self.receiveLoop(client)
             }
             if header.payloadLength == 0 { deliver(Data()); return }
-            c.receive(minimumIncompleteLength: header.payloadLength, maximumLength: header.payloadLength) { data, _, isComplete, error in
-                guard let data else {
-                    if isComplete || error != nil { c.cancel() }
-                    return
-                }
-                guard data.count == header.payloadLength else { c.cancel(); return }
-                deliver(data)
+            self.readPayload(client, length: header.payloadLength, into: nil, deliver: deliver)
+        }
+    }
+
+    /// The most of a client's payload one read asks for: every message but a clipboard image is one read,
+    /// as before; an image's is many, each a sign of life.
+    static let payloadPiece = 256 * 1024
+
+    /// A message's payload that grows over reads (`readPayload`).
+    private final class PayloadBuffer {
+        var data = Data()
+        init(capacity: Int) { data.reserveCapacity(capacity) }
+    }
+
+    /// On `queue`: the payload of a message from `client`, `length` bytes, in reads of at most
+    /// `payloadPiece`, then `deliver`. Each read is a sign of life as a header is (`lastHeardAt`, `heard`):
+    /// read whole, an image of 11 MB from a device on a slow uplink was one read of more than 8 s while
+    /// its pings waited behind it, and the remote door dropped the device as silent in the middle of its
+    /// Paste (#300's D3). The device reads the Mac's messages the same way (MessageReader). The end or an
+    /// error in the middle of a payload closes the connection, as between messages.
+    private func readPayload(_ client: Client, length: Int, into buffer: PayloadBuffer?, deliver: @escaping (Data) -> Void) {
+        let c = client.connection
+        let want = min(length - (buffer?.data.count ?? 0), Self.payloadPiece)
+        c.receive(minimumIncompleteLength: want, maximumLength: want) { [weak self] data, _, isComplete, error in
+            guard let self else { return }
+            guard let data, !data.isEmpty else {
+                if isComplete || error != nil { c.cancel() }
+                return
             }
+            // The whole payload in one read (every message but an image): delivered as it came, no copy.
+            if buffer == nil, data.count == length { deliver(data); return }
+            client.lastHeardAt = Date().timeIntervalSince1970
+            if self.clients[ObjectIdentifier(c)] === client { self.heard(ObjectIdentifier(c)) }
+            let into = buffer ?? PayloadBuffer(capacity: length)
+            into.data.append(data)
+            if into.data.count >= length {
+                let payload = into.data
+                into.data = Data()
+                deliver(payload)
+            } else if isComplete || error != nil {
+                c.cancel()
+            } else {
+                self.readPayload(client, length: length, into: into, deliver: deliver)
+            }
+        }
+    }
+
+    /// FileHub dealt with `size` bytes of `client`'s files: a loop waiting for it reads on once half the
+    /// backlog is left. Any queue.
+    private func fileHandled(_ client: Client, _ size: Int) {
+        queue.async { [self] in
+            client.filesQueued -= size
+            guard client.readPaused, client.filesQueued <= Self.fileBacklog / 2 else { return }
+            client.readPaused = false
+            if clients[ObjectIdentifier(client.connection)] === client { receiveLoop(client) }
         }
     }
 
@@ -2384,20 +2843,37 @@ final class StreamServer {
     }
 
     /// Thread-safe: hops onto the network queue.
-    func broadcast(_ message: StreamMessage, epoch: UUID? = nil) {
+    func broadcast(_ message: StreamMessage, epoch: UUID? = nil, picture: LockPolicy.Picture? = nil) {
         guard message.kind != .windowList,
               message.kind != .epochFrame, message.kind != .epochParameterSets, message.kind != .macPointer else { return }
         queue.async { [self] in
+            if lockGate.withholds(message.kind, picture: picture) { withheld(message.kind, for: nil); return }
             let media = Self.isVideo(message.kind)
             if media, !videoAdmission.admits(epoch) { return }
             let data = media ? PresentationMedia.serialize(message, epoch: epoch!) : message.serialized()
             if message.kind == .parameterSets { lastParameterSets = data }
-            if message.kind == .frame, message.isKeyframe { lastKeyframeAt = Date().timeIntervalSince1970 }
+            let now = Date().timeIntervalSince1970
+            let uptime = ProcessInfo.processInfo.systemUptime
+            // At home, as each frame comes: whether another home client is still taking a keyframe, and
+            // how many keep up (HomePacing.calm), read before any of them is paced for this frame.
+            var otherHomeInFlight = false
+            var calmHome = 0
+            if message.kind == .frame {
+                for c in clients.values where !c.route.isRemote && c.connection.state == .ready && !c.evicted {
+                    if c.homePacing.keyframesInFlight > 0 { otherHomeInFlight = true }
+                    if c.homePacing.calm(now: uptime) { calmHome += 1 }
+                }
+                if message.isKeyframe {
+                    lastKeyframeAt = now
+                    homeKeyframeRequests.recordKeyframe(now: uptime)
+                }
+            }
+            var homeAsked = false
             var wantKeyframe = false
             for client in clients.values where client.role.isViewer && client.catalogSent && client.connection.state == .ready {
                 if media {
                     guard client.videoLane == .legacy else { continue }
-                    if deliverVideo(message, data: data, to: client) { wantKeyframe = true }
+                    if deliverVideo(message, data: data, to: client, picture: picture) { wantKeyframe = true }
                 } else { send(data, to: client) }
             }
             if wantKeyframe { onKeyframeNeeded?() }
@@ -2409,30 +2885,253 @@ final class StreamServer {
     }
 
     /// On the network queue. Returns whether this encoder needs a new keyframe.
-    private func deliverVideo(_ message: StreamMessage, data: Data, to client: Client) -> Bool {
-        if message.kind == .frame, client.route.isRemote { return paceRemote(client, message: message, data: data) }
-        if message.kind == .frame {
-            if client.needsKeyframe {
-                let sets = client.videoLane == .peer ? client.peerVideo.lastParameterSets : lastParameterSets
-                guard message.isKeyframe, let sets else {
-                    Stats.shared.bump("net.waitKey")
-                    if !client.awaitingFirstKeyframe { client.withheldThisSecond += 1 }
-                    return false
-                }
-                send(sets, to: client)
-                client.needsKeyframe = false
-                client.awaitingFirstKeyframe = false
-            } else if client.inflight > 2 && !message.isKeyframe {
-                Stats.shared.bump("net.dropped")
+    private func deliverVideo(_ message: StreamMessage, data: Data, to client: Client, picture: LockPolicy.Picture? = nil) -> Bool {
+        let now = Date().timeIntervalSince1970
+        let uptime = ProcessInfo.processInfo.systemUptime
+        if message.kind == .parameterSets { return false }
+        guard message.kind == .frame else { send(data, to: client); return false }
+        if client.videoLane == .legacy,
+           lockGate.withholds(.frame, picture: picture, viewsOffConsole: client.viewsOffConsole && picture != nil) { return false }
+        guard !evicts(client, now: now, uptime: uptime) else { return false }
+        if client.imageBusy { client.needsKeyframe = true; return false }
+        if client.route.isRemote { return paceRemote(client, message: message, data: data) }
+        let sets = client.videoLane == .peer ? client.peerVideo.lastParameterSets : lastParameterSets
+        let mayAsk = client.homeRequests.due(now: uptime, otherHomeKeyframeInFlight: false,
+                                              besideCalm: false, oneOff: client.homePacing.asksSoon)
+        switch client.homePacing.decide(isKeyframe: message.isKeyframe, hasParameterSets: sets != nil,
+            needsKeyframe: &client.needsKeyframe, awaitingFirstKeyframe: &client.awaitingFirstKeyframe,
+            inflight: client.inflight, inflightFrames: client.inflightFrames, pendingBytes: client.pendingBytes,
+            mayAskKeyframe: mayAsk, now: uptime, lateWait: client.frameTimes.lateWait(now: uptime)) {
+        case .waitKey(let countWithheld, let askKeyframe):
+            Stats.shared.bump("net.waitKey")
+            if countWithheld {
                 client.withheldThisSecond += 1
-                client.needsKeyframe = true
-                return true
+                if client.pendingBytes > 0, client.oldestUnackedFrameAt == nil { client.oldestUnackedFrameAt = now }
             }
+            if askKeyframe { client.homeRequests.recordRequest(now: uptime); client.homePacing.requested() }
+            return askKeyframe
+        case .drop:
+            Stats.shared.bump("net.dropped")
+            client.withheldThisSecond += 1
+            if client.pendingBytes > 0, client.oldestUnackedFrameAt == nil { client.oldestUnackedFrameAt = now }
+        case .send(let sendParameterSets):
+            if sendParameterSets, let sets { send(sets, to: client, now: now) }
             Stats.shared.bump("net.sent")
             client.sentThisSecond += 1
+            send(data, to: client, isFrame: true, isKeyframe: message.isKeyframe, now: now)
         }
-        send(data, to: client, isFrame: message.kind == .frame)
         return false
+    }
+
+    // MARK: The clipboard's images (kind 32; HostClipboard, docs/clipboard-plan.md "Generation 2")
+    //
+    // An image copied on the Mac (or sent by another device) is one message of up to 11 MB of JSON, and
+    // nothing else reaches the device while it crosses. Sent like any message it held every frame behind
+    // it, and the device was dropped as not draining, at home within 4 s (#300's D4). So it goes on a path
+    // of its own, as the sound's: never counted in `inflight`, `inflightFrames` or the drain eviction, its
+    // bytes counted in `pendingBytes` and, once taken, `takenThisSecond`, so the link judge and remote
+    // pacing see the link carry it. It waits for the connection to be idle
+    // (ClipboardPolicy.hostMaySendImage); from the moment it waits until it has been taken, the device's
+    // frames are withheld (not counted against its link: the picture waits for the image, as for a first
+    // keyframe), and a keyframe brings the picture back after. Only the newest image waits: a newer copy
+    // replaces one not yet started. Meanwhile the home drain eviction never meets a device that has gone,
+    // so the sweep drops one of either door that has been silent (`dropsSilentWhileImage`).
+
+    /// Whether `connection`'s clipboard subscription takes images while the Mac's Include images is on
+    /// (HostClipboard): its kind 32 may then be up to 12 MiB. Thread-safe.
+    func setClipboardImages(_ connection: NWConnection, _ on: Bool) {
+        let id = ObjectIdentifier(connection)
+        queue.async { [self] in clients[id]?.clipboardImages = on }
+    }
+
+    /// A clipboard image (a whole kind 32) to each of `connections`, on the path above: withheld from all
+    /// while the Mac reads locked (LockPolicy), as `send(each:)` withholds a kind 32. Thread-safe.
+    func sendClipboardImage(_ message: StreamMessage, to connections: [NWConnection]) {
+        let data = message.serialized()
+        let ids = connections.map(ObjectIdentifier.init)
+        queue.async { [self] in
+            for id in ids {
+                guard let client = clients[id], client.connection.state == .ready else { continue }
+                if lockGate.withholds(.clipboard) { withheld(.clipboard, for: id); continue }
+                if !client.imageBusy { client.imageSince = Date().timeIntervalSince1970 }
+                client.pendingImage = data
+                client.needsKeyframe = true      // its frames wait from now on (`imageBusy`)
+                pumpImage(client)
+            }
+        }
+    }
+
+    /// On `queue`: starts `client`'s waiting image once its connection is idle (ClipboardPolicy
+    /// .hostMaySendImage) and none crosses; once that one is taken, the picture's keyframe is asked for
+    /// (at once at home; away as remote pacing asks, `keyframeWanted`) and the next waiting image, if any,
+    /// is looked at. Called when one is queued, after every message the connection takes, and by the sweep.
+    private func pumpImage(_ client: Client) {
+        guard client.imageBytesInFlight == 0, let data = client.pendingImage else { return }
+        guard ClipboardPolicy.hostMaySendImage(pendingBytes: client.pendingBytes, keyframesInFlight: client.keyframesInFlight.count) else { return }
+        client.pendingImage = nil
+        let id = ObjectIdentifier(client.connection)
+        // Locked since it was queued: dropped, as the gate drops every kind 32 then.
+        if lockGate.withholds(.clipboard) {
+            withheld(.clipboard, for: id)
+            imageCrossed(client)
+            return
+        }
+        client.imageBytesInFlight = data.count
+        client.pendingBytes += data.count
+        client.lastSentAt = Date().timeIntervalSince1970
+        client.connection.send(content: data, completion: .contentProcessed { [weak self, weak client] _ in
+            guard let self, let client else { return }
+            client.imageBytesInFlight = 0
+            client.pendingBytes -= data.count
+            client.takenThisSecond += data.count
+            if !client.route.isRemote {
+                client.homePacing.bytesTaken(pendingBytes: client.pendingBytes)
+                if client.oldestUnackedFrameAt != nil {
+                    client.oldestUnackedFrameAt = (client.inflightFrames <= 0 && client.pendingBytes <= 0)
+                        ? nil : Date().timeIntervalSince1970
+                }
+            }
+            self.imageCrossed(client)
+        })
+        Stats.shared.bump("clip.sent")
+    }
+
+    /// On `queue`: `client`'s image has crossed (or was dropped): the next one if one waits, else its picture
+    /// back through a keyframe.
+    private func imageCrossed(_ client: Client) {
+        if client.pendingImage != nil {
+            // Progress: the next one is timed from now, so images copied one after another never add up to a
+            // stall (`imageStalls`).
+            client.imageSince = Date().timeIntervalSince1970
+            pumpImage(client)
+            return
+        }
+        guard !client.imageBusy, clients[ObjectIdentifier(client.connection)] === client else { return }
+        client.imageSince = nil
+        client.needsKeyframe = true
+        if client.route.isRemote {
+            client.keyframeWanted = true     // asked for when its queue is idle and one is due (`paceRemote`, `sweep`)
+        } else {
+            onKeyframeNeeded?()
+        }
+    }
+
+    // MARK: The Mac's sound (kind 43; docs/audio-plan.md §4.6)
+    //
+    // A send path of its own, as the tick and kind 26 have: never counted in `inflight`,
+    // `inflightFrames` or the drain eviction, which stay the picture's, so a hundred small messages a
+    // second never make the picture drop a frame at home. Its bytes count in `pendingBytes` and, once
+    // taken, in `takenThisSecond`, as every message's do, because the link carries them: each
+    // client's link judge sees them (what waits, what the link carried), and away from home the
+    // budget, the slack, the hold behind a keyframe and the idle mark see them too. `paceRemote`
+    // decides for frames only, so it drops frames and never the sound, and never touches
+    // `keyframesInFlight` or `backlogFloor` for it (the floor follows `pendingBytes` down by itself).
+    // Each message sets `lastSentAt`, so a TLS client (every remote one, and a TLS home one) skips its
+    // tick while sound flows (the sound keeps the radio awake instead). Only a cap on what a device
+    // has not taken (`audioCap`) skips a packet: a stalled link's safety valve, not pacing.
+
+    /// Sound messages a device may leave untaken before a packet is skipped (`aud.drop`). At home a
+    /// second: the picture never queues there (the delta-drop rule), so a longer queue of sound is a
+    /// link that no longer carries it. Away as long as the drain backstop (`Backlog.remoteDeadAfter`, 15 s):
+    /// remote pacing lets the picture's own queue hold a keyframe, the hold behind it and the budget,
+    /// which on a link that cannot carry the stream is seconds of it (the harness: 2.8 s behind at 8
+    /// Mbit/s and 5 s at 4 with 1.5 MB keyframes, where 3 s of sound skipped a fifth of its packets at
+    /// 4), and the sound waits with the picture rather than be cut; past that the device is dropped
+    /// anyway. 100 messages a second, about 190 bytes each.
+    static let audioCapHome = 100
+    static let audioCapRemote = 1500
+
+    /// On `queue`: a replacement connection can keep the count but changes the audience.
+    private func updateAudioListeners() {
+        let ids = Set(clients.compactMap { id, client in client.audioCodec == AudioCodec.aacELD ? id : nil })
+        guard ids != audioListeners else { return }
+        let oldCount = audioListeners.count
+        audioListeners = ids
+        if ids.count != oldCount { onAudioListenersChanged?(ids.count) }
+        onAudioPeersChanged?(ids)
+    }
+
+    func setAudioRoute(_ route: UUID?, recipients: [ObjectIdentifier: UUID]) {
+        queue.async { [self] in
+            audioRoute = route
+            audioRecipients = recipients
+            audioFormat = nil
+        }
+    }
+
+    /// The format message of a new epoch (a whole kind 43): kept, and sent to each device before its
+    /// first packet of that epoch, never skipped. Thread-safe.
+    func broadcastAudio(format: Data, epoch: Int, route: UUID? = nil) {
+        queue.async { [self] in
+            guard route == audioRoute else { return }
+            audioFormat = (epoch, format)
+            for client in clients.values { client.audioEpochSent = nil }
+        }
+    }
+
+    /// One packets message (a whole kind 43) of `epoch`, to every ready device that plays the sound:
+    /// the epoch's format first to a device that has not had it, then the packet, unless the device
+    /// has `audioCap` messages untaken. None while the Mac reads locked (LockPolicy). Thread-safe.
+    func broadcastAudio(packets: Data, epoch: Int, route: UUID? = nil) {
+        queue.async { [self] in
+            guard route == audioRoute, let format = audioFormat, format.epoch == epoch else { return }
+            if lockGate.withholds(.upstreamAudio) { withheld(.upstreamAudio, for: nil); return }
+            for (id, client) in clients where client.audioCodec == AudioCodec.aacELD &&
+                !client.remoteAudioEnabled && client.connection.state == .ready {
+                if client.videoLane == .peer {
+                    guard let video = audioRecipients[id], client.peerVideo.streaming,
+                          client.peerVideo.admission.admits(video),
+                          !lockGate.withholdsPeerVideo(client.peerVideo.capture, viewsOffConsole: client.viewsOffConsole) else { continue }
+                    client.peerVideo.publication?.publish {
+                        sendAudioPackets(packets, format: format, to: client)
+                    }
+                } else if route == nil {
+                    sendAudioPackets(packets, format: format, to: client)
+                }
+            }
+        }
+    }
+
+    private func sendAudioPackets(_ packets: Data, format: (epoch: Int, data: Data), to client: Client) {
+        if client.audioEpochSent != format.epoch {
+            sendAudio(format.data, to: client)
+            client.audioEpochSent = format.epoch
+        }
+        if client.audioUnsent >= (client.route.isRemote ? Self.audioCapRemote : Self.audioCapHome) {
+            Stats.shared.bump("aud.drop")
+            return
+        }
+        sendAudio(packets, to: client)
+    }
+
+    /// On `queue`: one sound message to one device, counted as the section above says; nothing to one
+    /// that was dropped (`evicts`).
+    private func sendAudio(_ data: Data, to client: Client) {
+        guard !client.evicted, !client.revoked, admissionIsCurrent(client) else { return }
+        let remote = client.route.isRemote
+        client.audioUnsent += 1
+        client.lastSentAt = Date().timeIntervalSince1970
+        if client.pendingBytes == 0 { client.lastProgressAt = client.lastSentAt }
+        client.pendingBytes += data.count
+        remoteAudioDrain.enter()
+        client.connection.send(content: data, completion: .contentProcessed { [remoteAudioDrain, weak self, weak client] error in
+            remoteAudioDrain.leave()
+            guard let client else { return }
+            client.audioUnsent -= 1
+            if error == nil { client.lastProgressAt = Date().timeIntervalSince1970 } else { client.sendFailed = true }
+            client.pendingBytes -= data.count
+            client.takenThisSecond += data.count
+            if client.pendingImage != nil { self?.pumpImage(client) }
+            if client.fileSlot != nil { self?.pumpFileSlot(client) }
+            if !remote {
+                client.homePacing.bytesTaken(pendingBytes: client.pendingBytes)
+                if client.oldestUnackedFrameAt != nil {
+                    client.oldestUnackedFrameAt = (client.inflightFrames <= 0 && client.pendingBytes <= 0)
+                        ? nil : Date().timeIntervalSince1970
+                }
+            }
+        })
+        Stats.shared.bump("aud.sent")
     }
 
     /// Remote clients' frames (home clients keep the rule above byte for byte). What is queued is
@@ -2521,6 +3220,8 @@ final class StreamServer {
     /// keyframe asked for now leads it.
     static let remoteIdleBytes = 16 * 1024
 
+    /// Spacing across home clients for recovery keyframe requests (`HomePacing.Requests`).
+    private var homeKeyframeRequests = HomePacing.Requests()
     /// When a keyframe was last asked for on behalf of a remote client.
     private var lastRemoteKeyframeRequest: TimeInterval = 0
     /// When the last keyframe went out, of any kind (the encoder's own, or one asked for).
@@ -2544,14 +3245,31 @@ final class StreamServer {
             && now - lastKeyframeAt >= Self.remoteKeyframeSpacingBesideHome
     }
 
-    /// A peer that has not drained a single video frame for this long stopped reading (app killed,
-    /// device asleep). Time-based rather than a frame count: a slow decoder (the simulator at full
-    /// Retina) or the connect burst can hold many frames unacked and still be alive.
-    private static let deadAfter: TimeInterval = 4.0
-    /// No eviction while the connect burst (catalog + first keyframe) is still draining.
-    private static let graceAfterConnect: TimeInterval = 8.0
+    /// On `queue`: drops `client` when it is too far behind or no longer reading (Backlog.eviction: the
+    /// ceiling, 64 MiB queued or its oldest frame waiting 10 s at home and 30 s away, and the drain
+    /// backstop on the one drain clock, `oldestUnackedFrameAt`): once, with one line, its connection
+    /// cancelled (its state handler then forgets it, "Client left", and the device reconnects as from
+    /// any drop), and nothing more queued for it meanwhile (`evicted`). Looked at before every frame
+    /// (`broadcast`) and at the sweep. Until 2026-11-29 only the drain backstop dropped a client, only
+    /// as a frame was sent to it, and it printed its line and cancelled again at every frame and sweep
+    /// until the cancel was through: 258 lines in 4 s for a reporter's five connections with 12 GB
+    /// queued (issue #359). `now` by the date, `uptime` the frames' clock. True when it is dropped, now
+    /// or before.
+    private func evicts(_ client: Client, now: TimeInterval, uptime: TimeInterval) -> Bool {
+        guard !client.evicted else { return true }
+        guard let why = Backlog.eviction(away: client.route.isRemote, connectedFor: now - client.connectedAt,
+                                         noFrameTakenFor: client.oldestUnackedFrameAt.map { now - $0 },
+                                         bytes: client.pendingBytes,
+                                         oldestFrameWait: client.frameTimes.oldestWait(now: uptime)) else { return false }
+        client.evicted = true
+        print(Backlog.line(why, endpoint: "\(client.connection.endpoint)"))
+        client.endedByMac = .stalled   // the darkening's drop (run 9 of PR #400): the Mac ended it, its link stuck
+        client.connection.cancel()   // its state handler removes it from `clients`
+        return true
+    }
 
-    private func send(_ raw: Data, to client: Client, isFrame: Bool = false, isKeyframe: Bool = false) {
+    private func send(_ raw: Data, to client: Client, isFrame: Bool = false, isKeyframe: Bool = false, now: TimeInterval = Date().timeIntervalSince1970) {
+        guard !client.evicted else { return }
         guard admissionIsCurrent(client) else { return }
         var raw = raw
         guard let header = StreamMessage.parseHeader(raw), client.role.sends(header.kind) else { return }
@@ -2562,6 +3280,8 @@ final class StreamServer {
         }
         if Self.isVideo(header.kind) {
             guard client.videoLane != .unassigned else { return }
+            if client.videoLane == .peer,
+               lockGate.withholdsPeerVideo(client.peerVideo.capture, viewsOffConsole: client.viewsOffConsole) { return }
             if header.kind == .epochFrame || header.kind == .epochParameterSets {
                 guard let payload = PresentationMedia.decode(Data(raw.dropFirst(StreamMessage.headerLength)), kind: header.kind),
                       currentVideoAdmission(for: client).admits(payload.epoch) else { return }
@@ -2572,8 +3292,11 @@ final class StreamServer {
                                         payload: Data(raw.dropFirst(StreamMessage.headerLength)))
             guard catalogMatches(message, client: client) else { return }
         }
-        if header.kind == .windowList,
-           var catalog = Wire.decode(WindowList.self, from: Data(raw.dropFirst(StreamMessage.headerLength))) {
+        switch header.kind {
+        case .audio, .upstreamAudio, .thumbnail, .appIcon, .appList, .cursorShape, .cursorKind, .clipboard:
+            guard !lockGate.withholds(header.kind, viewsOffConsole: client.viewsOffConsole) else { return }
+        case .windowList:
+            guard var catalog = Wire.decode(WindowList.self, from: Data(raw.dropFirst(StreamMessage.headerLength))) else { return }
             catalog.sentry = client.route.encrypted && client.route.pairedName != nil
                 ? sentryAdmission.status(for: ObjectIdentifier(client.connection)) : nil
             catalog.sourceSelectionAdmission = client.route.encrypted && client.route.pairedName != nil
@@ -2585,21 +3308,16 @@ final class StreamServer {
                 catalog.activationWindowIDs = nil
                 catalog.moveWindowToSelectedDisplay = nil
             }
+            catalog = lockGate.catalogForWire(catalog, viewsOffConsole: client.viewsOffConsole)
             raw = StreamMessage(kind: .windowList, timestamp: header.timestamp, isKeyframe: header.isKeyframe,
                                 payload: Wire.encode(catalog)).serialized()
+        default: break
         }
         guard let data = PresentationMedia.adapt(raw, modern: client.presentationInput) else { return }
-        let now = Date().timeIntervalSince1970
         let remote = client.route.isRemote
-        if isFrame, let oldest = client.oldestUnackedFrameAt,
-           now - oldest > (remote ? Self.remoteDeadAfter : Self.deadAfter),
-           now - client.connectedAt > (remote ? Self.remoteGrace : Self.graceAfterConnect) {
-            print("Client not draining for \(Int(now - oldest)) s, dropping: \(client.connection.endpoint)")
-            client.connection.cancel()   // its state handler removes it from `clients`
-            return
-        }
         client.inflight += 1
         client.lastSentAt = now
+        if client.pendingBytes == 0 { client.lastProgressAt = now }
         client.pendingBytes += data.count
         var keyframeSeq: Int?
         if remote {
@@ -2609,35 +3327,56 @@ final class StreamServer {
                 client.keyframesInFlight.append((client.keyframeSeq, data.count))
                 client.keyframeBytesInFlight += data.count
             }
+        } else if isKeyframe {
+            client.homePacing.keyframeSent(bytes: data.count)
         }
         if isFrame {
             client.inflightFrames += 1
             if client.oldestUnackedFrameAt == nil { client.oldestUnackedFrameAt = now }
+            lastFrameAt = ProcessInfo.processInfo.systemUptime
+            client.frameTimes.handed(at: ProcessInfo.processInfo.systemUptime, keyframe: isKeyframe)
         }
         let audio = header.kind == .audio
         if audio { remoteAudioDrain.enter() }
-        client.connection.send(content: data, completion: .contentProcessed { [remoteAudioDrain, weak client] _ in
+        client.connection.send(content: data, completion: .contentProcessed { [remoteAudioDrain, weak self, weak client] error in
             if audio { remoteAudioDrain.leave() }
             guard let client else { return }
             client.inflight -= 1
+            if error == nil { client.lastProgressAt = Date().timeIntervalSince1970 } else { client.sendFailed = true }
             client.pendingBytes -= data.count
             client.takenThisSecond += data.count
+            if client.fileSlot != nil { self?.pumpFileSlot(client) }
             if remote {
                 if let seq = keyframeSeq, let i = client.keyframesInFlight.firstIndex(where: { $0.seq == seq }) {
                     client.keyframeBytesInFlight -= client.keyframesInFlight.remove(at: i).bytes
                     // The last of them taken: what they left behind them.
                     if client.keyframesInFlight.isEmpty { client.backlogFloor = client.pendingBytes }
                 }
+            } else {
+                client.homePacing.bytesTaken(pendingBytes: client.pendingBytes)
+                if isKeyframe {
+                    client.homePacing.keyframeTaken(bytes: data.count, pendingBytes: client.pendingBytes)
+                }
             }
             if isFrame {
+                // In order: the frame taken is the oldest one it had (Backlog.FrameTimes).
+                client.frameTimes.taken(at: ProcessInfo.processInfo.systemUptime)
                 client.inflightFrames -= 1
                 if client.inflightFrames <= 0 {
-                    client.inflightFrames = 0; client.oldestUnackedFrameAt = nil
+                    client.inflightFrames = 0
+                    client.oldestUnackedFrameAt = (!remote && client.pendingBytes > 0 && client.needsKeyframe)
+                        ? Date().timeIntervalSince1970 : nil
                 } else {
                     // Progress: a slow but live peer on a saturated link never drains to zero.
                     client.oldestUnackedFrameAt = Date().timeIntervalSince1970
                 }
+            } else if !remote, client.oldestUnackedFrameAt != nil {
+                client.oldestUnackedFrameAt = (client.inflightFrames <= 0 && client.pendingBytes <= 0)
+                    ? nil : Date().timeIntervalSince1970
             }
+            // A clipboard image waiting for the connection to be idle looks again (`pumpImage`), once this
+            // message's bytes and keyframe are off the books.
+            if client.pendingImage != nil { self?.pumpImage(client) }
         })
     }
 }
@@ -2654,34 +3393,43 @@ enum ClientRoute: Equatable {
         var fingerprint: Data
         var name: String?
         var cableDevice: String?
+        var ownerAdmission: TrustSnapshot.OwnerGrant? = nil
     }
     /// `peer` nil: the plain door, which sees no key.
     case home(OriginPolicy.Origin, peer: Peer?)
-    case remote(origin: OriginPolicy.Origin, label: String, fingerprint: Data, name: String)
+    case remote(origin: OriginPolicy.Origin, label: String, fingerprint: Data, name: String,
+                ownerAdmission: TrustSnapshot.OwnerGrant? = nil)
 
     var isRemote: Bool { if case .remote = self { return true }; return false }
     var origin: OriginPolicy.Origin {
         switch self {
         case .home(let o, _): return o
-        case .remote(let o, _, _, _): return o
+        case .remote(let o, _, _, _, _): return o
         }
     }
     /// The label a remote route shows on the Mac's card; nil at home.
-    var label: String? { if case .remote(_, let l, _, _) = self { return l }; return nil }
+    var label: String? { if case .remote(_, let l, _, _, _) = self { return l }; return nil }
     /// The peer's key, at either door; nil on the plain home door.
     var fingerprint: Data? {
         switch self {
         case .home(_, let peer): return peer?.fingerprint
-        case .remote(_, _, let f, _): return f
+        case .remote(_, _, let f, _, _): return f
         }
     }
     /// The paired name, at either door; nil on the plain home door and for an unpaired key.
     var pairedName: String? {
         switch self {
         case .home(_, let peer): return peer?.name
-        case .remote(_, _, _, let n): return n
+        case .remote(_, _, _, let n, _): return n
         }
     }
+    var ownerAdmission: TrustSnapshot.OwnerGrant? {
+        switch self {
+        case .home(_, let peer): return peer?.ownerAdmission
+        case .remote(_, _, _, _, let grant): return grant
+        }
+    }
+
     /// A home session over the USB cable: the device's CableLink.deviceID.
     var cableDevice: String? { if case .home(_, let peer) = self { return peer?.cableDevice }; return nil }
     /// The session is TLS: every remote one, and every home one with a peer.

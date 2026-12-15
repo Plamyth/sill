@@ -360,6 +360,24 @@ struct TrustSnapshot: Sendable {
     }
 
 
+    /// Registration may be delayed behind a settings change. Preserve the admission that
+    /// this specific connection completed, rather than treating a saved owner row as pairing.
+    func stillServes(_ route: ClientRoute) -> Bool {
+        let fingerprint = route.fingerprint
+        let current = doorTrust(fingerprint)
+        if let grant = route.ownerAdmission {
+            guard let fingerprint, ownerAuthorized[fingerprint] == grant,
+                  grant.epoch == ownerBootstrapEpoch, remoteAccess,
+                  let candidate = ownerCandidates[fingerprint],
+                  candidate.generation == grant.generation,
+                  candidate.principal == grant.principal else { return false }
+        } else if current.ownerKnown || current.ownerCandidate {
+            return false
+        }
+        return DoorPolicy.stillServes(route.isRemote ? .remote : .home, encrypted: route.encrypted,
+                                      wasPaired: route.pairedName != nil, origin: route.origin, current)
+    }
+
     /// A pairing window is open: the home door takes its proofs.
     var pairingOpen = false
     /// One the remote door takes proofs for (opened by the Mac's user, or the CLI's --remote),

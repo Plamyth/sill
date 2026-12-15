@@ -472,6 +472,11 @@ struct Checks {
         catalog.setExtendedDesktopDisplay(42)
         let owned = catalog.displayInfo(id: 42, name: "다른 이름")
         expect(owned.role == "ipadExtendedDesktop" && !owned.isMain, "exact owned ID grants role independently of name and main")
+        let physical = catalog.displayInfo(id: 1, name: "실제 모니터")
+        expect(physical.stableIdentity == "cgdisplay:mock-panel" && owned.stableIdentity == nil,
+               "hardware identity is preserved without assigning it to the owned virtual display")
+        expect(physical.bounds?.x == 0 && owned.bounds?.x == 1350 && owned.bounds?.width == 1350,
+               "display catalog publishes distinct geometry for the panel and the virtual display")
         let ownedMain = catalog.displayInfo(id: 42, name: "다른 이름", mainID: 42)
         expect(ownedMain.isMain && ownedMain.role == owned.role, "role leaves main display identity unchanged")
         for id: UInt32 in [0, 1, 43, UInt32.max] {
@@ -509,6 +514,41 @@ struct Checks {
         expect(invalidations == 2 && catalog.displayInventory.revision == nil, "admission changes use existing catalog invalidation")
         expect(catalog.displays.map(\.displayID) == [1, 43], "cleanup removes only owned catalog display")
         expect(!catalog.displayInventory.contains(selection) && !catalog.displayInventory.select(selection), "stale desktop inventory cannot select after cleanup")
+
+        // Retire one virtual display while another candidate and the physical monitor survive.
+        // Refresh the inventory with the newly owned display before allowing another selection.
+        catalog.setExtendedDesktopDisplay(43)
+        let replacement = catalog.displayInfo(id: 43, name: "새 확장 화면")
+        catalog.displayInventory.update([physical, replacement], signatures: ["physical", "replacement"])
+        let freshRevision = catalog.displayInventory.revision!
+        expect(freshRevision != selection.inventoryID, "replacement receives a new inventory revision")
+        expect(!catalog.displayInventory.select(selection), "retired virtual display cannot be selected from the old revision")
+        expect(catalog.displayInventory.select(.init(displayID: 43, inventoryID: freshRevision)),
+               "relisted replacement can be selected")
+        expect(catalog.displayInventory.select(.init(displayID: 1, inventoryID: freshRevision)),
+               "physical display remains selectable alongside the replacement")
+
+        let panelSelection = DisplaySelection(displayID: 1, inventoryID: freshRevision)
+        expect(catalog.selectDisplay(panelSelection), "settled topology admits the current selection")
+        catalog.topology.version = nil
+        expect(!catalog.selectDisplay(panelSelection), "selection blocks while a display transition is incomplete")
+        catalog.topology.version = 2
+        expect(!catalog.selectDisplay(panelSelection), "selection stays blocked while the catalog is one topology behind")
+        catalog.inventoryTopologyVersion = 2
+        expect(catalog.selectDisplay(panelSelection), "refreshed topology makes the same surviving panel selectable")
+
+        expect(!catalog.displayInventory.update([physical, replacement], signatures: ["physical", "replacement"]),
+               "an unchanged display refresh does not invalidate active selection")
+        expect(catalog.displayInventory.current?.displayID == panelSelection.displayID && catalog.displayInventory.current?.inventoryID == panelSelection.inventoryID, "unchanged refresh keeps the selected panel")
+        var resizedPanel = physical
+        resizedPanel.bounds = DisplayBounds(x: 0, y: 0, width: 1080, height: 1350)
+        expect(catalog.displayInventory.update([resizedPanel, replacement], signatures: ["physical", "replacement"]),
+               "changed bounds replace the inventory even when the display ID and signature stay the same")
+        expect(catalog.displayInventory.current == nil && !catalog.selectDisplay(panelSelection),
+               "rotation invalidates the stale viewport selection before another pointer mapping")
+        let rotatedSelection = DisplaySelection(displayID: 1, inventoryID: catalog.displayInventory.revision!)
+        expect(catalog.selectDisplay(rotatedSelection) && catalog.displayInventory.current?.displayID == rotatedSelection.displayID && catalog.displayInventory.current?.inventoryID == rotatedSelection.inventoryID,
+               "the same physical monitor can be reselected against the rotated geometry")
 
         let screens = [CGRect(x: -1920, y: -200, width: 1920, height: 1080), CGRect(x: 0, y: 0, width: 1512, height: 982)]
         let origin = ExtendedDesktop.originRight(of: screens, size: nativeSize)!

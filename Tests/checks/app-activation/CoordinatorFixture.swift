@@ -12,7 +12,7 @@ final class Remote { var paired = true; func isPaired(_ fingerprint: Data) -> Bo
 @MainActor final class SessionLock {
     static let shared = SessionLock()
     var allowed = true
-    func unlocked(testHost: Bool) -> Bool { precondition(!testHost); return allowed }
+    var unlocked: Bool { allowed }
 }
 @MainActor final class NSRunningApplication {
     static var apps: [NSRunningApplication] = []

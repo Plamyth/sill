@@ -15,6 +15,7 @@ struct DisplayScopedApplicationActivation<Element> {
         var sourceBounds: CGRect? = nil
         var frontRank: Int? = nil
         var isFrontmostForApplication: Bool? = nil
+        var dormant = false
     }
 
     var runningPIDs: () -> [Int32]?
@@ -31,6 +32,7 @@ struct DisplayScopedApplicationActivation<Element> {
     var pause: () async -> Void
     var reportFailure: (String) -> Void = { _ in }
     var preDispatchWindowIDs: () -> Set<UInt32> = { [] }
+    var reopenIDs: () -> Set<UInt32> = { [] }
     var restore: (Window) async -> Bool = { _ in false }
     var frameInDisplay: ((CGRect) -> Bool)? = nil
     var resize: (Element, CGSize) -> Bool = { _, _ in false }
@@ -99,6 +101,9 @@ struct DisplayScopedApplicationActivation<Element> {
         }
         var oldIDs = Set(before.map(\.id))
         if launched { oldIDs.formUnion(preDispatchWindowIDs()) }
+        // An app can keep a closed panel in WindowServer and reuse its ID on Dock reopen.
+        let reusable = moving && launched && pids == [pid]
+            ? reopenIDs().intersection(before.filter { $0.pid == pid && $0.dormant }.map(\.id)) : []
         var restoringID: UInt32?
         var restoringFrame: CGRect?
         var restoringSource: CGRect?
@@ -113,6 +118,12 @@ struct DisplayScopedApplicationActivation<Element> {
             guard let snapshot = await windows() else { return failed("sc-snapshot") }
             guard current() else { return .refused }
             guard runningPIDs() == [pid] else { return failed("pid") }
+            // WindowServer may not yet have bounds for a second panel that just appeared.
+            if !reusable.isEmpty, snapshot.contains(where: {
+                $0.pid == pid && $0.isVisible && reusable.contains($0.id)
+            }), snapshot.filter({ $0.pid == pid && $0.isApplicationWindow }).count != 1 {
+                return failed("reopen-ambiguous")
+            }
             let owned = snapshot.filter { $0.pid == pid && $0.isVisible && Self.valid($0.frame) }
             let minimizedWindows = snapshot.filter {
                 $0.pid == pid && $0.isApplicationWindow && !$0.isVisible && Self.valid($0.frame) &&
@@ -122,7 +133,11 @@ struct DisplayScopedApplicationActivation<Element> {
                 let eligible = belongs(window.frame) || (moving && window.sourceBounds.map(Self.valid) == true)
                 if let restoringID { return window.id == restoringID && eligible }
                 if let windowID { return window.id == windowID && eligible }
-                return launched ? !oldIDs.contains(window.id) : eligible
+                if launched, oldIDs.contains(window.id) {
+                    return eligible && reusable.contains(window.id) && window.isFrontmostForApplication == true &&
+                        axWindowCount(pid) == 1
+                }
+                return launched || eligible
             }
             if moving, windowID == nil, restoringID == nil {
                 let local = candidates.filter { belongs($0.frame) }

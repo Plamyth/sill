@@ -90,6 +90,9 @@ func decorationChecks() {
         run(base + ['-I', str(out), str(out / 'Exhaustion.swift'), str(out / 'Main.swift'), str(out / 'Decoration.swift'),
                     str(out / 'StreamProtocol.o'), '-o', str(out / 'exhaustion')])
         run([str(out / 'exhaustion'), '--exhaustion'])
+        audio = sorted(map(str, (root / 'Sources/SillAudio').glob('*.swift')))
+        run(base + ['-emit-module', '-module-name', 'SillAudio'] + audio +
+            ['-emit-module-path', str(out / 'SillAudio.swiftmodule')])
         module_map = out / 'AudioSilence.modulemap'
         module_map.write_text('module AudioSilence { header "' +
             str(root / 'Sources/AudioSilence/include/AudioSilence.h') + '" export * }\n')

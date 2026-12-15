@@ -119,7 +119,7 @@ if not baseline:
         module_map = debug / "AudioSilence.build/module.modulemap"
     flags += ["-Xcc", f"-fmodule-map-file={module_map}"]
     objects = []
-    for target in ("AudioSilence", "SillHostCore", "StreamProtocol"):
+    for target in ("AudioSilence", "SillHostCore", "StreamProtocol", "SillAudio"):
         obj = debug / f"{target}.o"
         objects.extend([obj] if obj.exists() else sorted((debug / f"{target}.build").glob("*.o")))
     main = OUT / "PointerChecks.swift"

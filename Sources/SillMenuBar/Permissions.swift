@@ -2,10 +2,13 @@ import AppKit
 import ApplicationServices
 import CoreGraphics
 import Observation
+import SillHostCore
+import StreamProtocol
 
-/// Screen Recording and Accessibility, for Sill itself. TCC keys both to the bundle ID plus the
-/// code's designated requirement, so a rebuild signed with the same Apple Development identity
-/// keeps them, and what Terminal was granted for the SillHost CLI does not carry over.
+/// Screen Recording and Accessibility, for Sill itself, and what macOS lets it do with the clipboard
+/// (`clipboardAccess`). TCC keys them to the bundle ID plus the code's designated requirement, so a
+/// rebuild signed with the same Apple Development identity keeps them, and what Terminal was granted
+/// for the SillHost CLI does not carry over.
 ///
 /// Read on demand, never on a background timer: when the menu opens, once a second while the
 /// Permissions pane is on screen, when Sill becomes active, and whenever the host's status changes
@@ -17,6 +20,16 @@ final class PermissionsModel {
     /// A Screen Recording request was made. A grant reaches ScreenCaptureKit only in a new
     /// process, so the pane offers Relaunch Sill (macOS itself offers Quit & Reopen).
     private(set) var relaunchSuggested = false
+    /// Removable Volumes, for the Apps list's external drives and a files folder on one: its row in Settings ›
+    /// Permissions (AGENT-RULES rule 16), read with the rest (RemovableVolumesAccess, which never prompts).
+    private(set) var removableVolumes = RemovableVolumesAccess.read()
+    /// What macOS lets Sill do with the clipboard (ClipboardPolicy.MacAccess, macOS 15.4 and later):
+    /// Settings › General's clipboard section says so while it does not allow every read. Read with
+    /// the rest (MacClipboard.access), which never reads the clipboard itself; `.allowed` until then.
+    private(set) var clipboardAccess = ClipboardPolicy.MacAccess.allowed
+    /// System Audio Recording, for Silence this Mac's speakers too (DarkenPolicy.Speakers, run 9 of PR #400): its row in
+    /// Settings › Permissions on macOS 14.2 and later, read with the rest (AudioCaptureAccess, which never prompts).
+    private(set) var systemAudio = AudioCaptureAccess.read()
 
     var allGranted: Bool { screenRecording && accessibility }
 
@@ -33,6 +46,12 @@ final class PermissionsModel {
         let sr = CGPreflightScreenCaptureAccess(), ax = AXIsProcessTrusted()
         if sr != screenRecording { screenRecording = sr }
         if ax != accessibility { accessibility = ax }
+        let volumes = RemovableVolumesAccess.read()
+        if volumes != removableVolumes { removableVolumes = volumes }
+        let clipboard = MacClipboard.access()
+        if clipboard != clipboardAccess { clipboardAccess = clipboard }
+        let audio = AudioCaptureAccess.read()
+        if audio != systemAudio { systemAudio = audio }
         if sr && ax && settings.permissionsOnboardingDismissed { settings.permissionsOnboardingDismissed = false }
     }
 
@@ -60,6 +79,27 @@ final class PermissionsModel {
             _ = AXIsProcessTrustedWithOptions(options)
         }
         refresh()
+    }
+
+    /// Allow… for System Audio Recording, and Silence this Mac's speakers too turned on: macOS's own alert while it has
+    /// not asked; else (or where TCC's request is not found) Privacy & Security's System Audio Recording.
+    func requestSystemAudio() {
+        if systemAudio == .notAsked, AudioCaptureAccess.request({ [weak self] _ in Task { @MainActor in self?.refresh() } }) { return }
+        openPrivacyPane("Privacy_AudioCapture")
+    }
+
+    /// Allow in System Settings, for the clipboard (Settings › General): Privacy & Security › Paste
+    /// from Other Apps, where the person sets Sill to Allow. While macOS has not asked about Sill yet
+    /// (`notAsked`), it is not listed there, so one read first has macOS ask (MacClipboard.askOnce),
+    /// and the pane opens once that alert is answered.
+    func allowClipboard() {
+        guard clipboardAccess == .notAsked else { openPrivacyPane("Privacy_Pasteboard"); return }
+        MacClipboard.askOnce { [weak self] in
+            Task { @MainActor in
+                self?.refresh()
+                self?.openPrivacyPane("Privacy_Pasteboard")
+            }
+        }
     }
 
     /// System Settings › Privacy & Security, at `anchor`'s pane when that link opens, else at the

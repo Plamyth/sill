@@ -60,6 +60,26 @@ struct Checks {
         a.onScopeInvalidated = { releaseA += 1 }; b.onScopeInvalidated = { releaseB += 1 }
         a.commit = { _, _, _ in commitsA += 1 }; b.commit = { _, _, _ in commitsB += 1 }
         func settle() async { for _ in 0..<40 { await Task.yield() } }
+        var screens = DisplayInventory()
+        screens.update([DisplayInfo(id: 5, name: "개인", width: 800, height: 600, isMain: false, role: "sillVirtualDesktop"),
+                        DisplayInfo(id: 9, name: "물리", width: 800, height: 600, isMain: true)],
+                       signatures: ["private/one", "physical/two"])
+        let privatePick = DisplaySelection(displayID: 5, inventoryID: screens.revision!, origin: .human)
+        let filtered = screens.visibleToPeer(virtualDesktop: false)
+        check(screens.visibleToPeer(virtualDesktop: true).contains(privatePick), "owner sees virtual desktop")
+        check(filtered.revision == screens.revision && !filtered.contains(privatePick), "other peer cannot select owned desktop")
+        check(filtered.identity(of: 5) == nil && filtered.identity(of: 9) == "9/physical", "filter keeps matching physical signatures")
+        let other = PeerStreamSession(driver: FakeCapture(), configuration: { .standard }, inventory: { filtered })
+        other.selectDisplay(privatePick); await settle()
+        check(other.epoch == nil, "hidden virtual display rejects direct request")
+        var fallback = DisplayInventory()
+        fallback.update([DisplayInfo(id: 7, name: "헤드리스", width: 800, height: 600, isMain: false, role: "sillHeadless")],
+                        signatures: ["headless/three"])
+        let isolated = PeerStreamSession(driver: FakeCapture(), configuration: { .standard }, inventory: { fallback })
+        isolated.select(SourceRequest(source: .desktop, origin: .human)); await settle()
+        check(isolated.epoch != nil && isolated.currentDisplayID == 7, "headless fallback without a physical main display")
+        await isolated.close()
+        await other.close()
         a.select(SourceRequest(source: .window(10), origin: .human))
         b.select(SourceRequest(source: .window(20), origin: .human))
         await settle()
@@ -89,6 +109,10 @@ struct Checks {
         check(a.selectionRevision != repeatRevision, "same-source request has a fresh processed-intent revision")
         check(a.epoch == repeatEpoch && a.generation == repeatEpoch?.generation && releaseA == repeatReleases, "same-source acknowledgement preserves media and input admission")
         check(b.epoch == bEpoch && b.selectionRevision == bRevision, "same-source acknowledgement cannot change another peer")
+        a.updateViewport(Viewport(width: 20000, height: 400, scale: 2, fps: 30)); await settle()
+        check(driverA.starts == starts, "out-of-range viewport cannot restart the encoder")
+        a.updateViewport(Viewport(width: 300, height: 400, scale: 5, fps: 30)); await settle()
+        check(driverA.starts == starts, "bad scale cannot replace a peer viewport")
         a.updateViewport(Viewport(width: 300, height: 400, scale: 2, fps: 60)); await settle()
         check(driverA.starts == starts, "panel dimensions never resize or restart source")
         a.updateViewport(Viewport(width: 300, height: 400, scale: 2, fps: 30)); await settle()

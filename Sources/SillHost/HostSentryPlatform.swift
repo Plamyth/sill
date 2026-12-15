@@ -81,7 +81,7 @@ final class HostSentryPlatform {
         .leftMouseDown, .leftMouseUp, .rightMouseDown, .rightMouseUp,
         .otherMouseDown, .otherMouseUp, .mouseMoved,
         .leftMouseDragged, .rightMouseDragged, .otherMouseDragged,
-        .scrollWheel, .tabletPointer, .tabletProximity
+        .scrollWheel, .tabletPointer, .tabletProximity, CGEventType(rawValue: 29)!
     ]
     // Media keys use NX_SYSDEFINED, whose value is shared with NSEvent's systemDefined.
     private static let eventMask = eventTypes.reduce(CGEventMask(1) << NSEvent.EventType.systemDefined.rawValue) {
@@ -530,13 +530,22 @@ final class HostSentryPlatform {
         let begins: Bool
         let ends: Bool
         var momentumBegins = false, gestureEnds = false
+        let tablet = event.getIntegerValueField(.mouseEventSubtype) == Int64(CGEventMouseSubtype.tabletPoint.rawValue)
         switch event.type {
-        case .leftMouseDown: slot = 0; begins = true; ends = false
+        case .leftMouseDown: slot = tablet ? 4 : 0; begins = true; ends = false
         case .rightMouseDown: slot = 1; begins = true; ends = false
-        case .leftMouseDragged: slot = 0; begins = false; ends = false
+        case .leftMouseDragged: slot = tablet ? 4 : 0; begins = false; ends = false
         case .rightMouseDragged: slot = 1; begins = false; ends = false
-        case .leftMouseUp: slot = 0; begins = false; ends = true
+        case .leftMouseUp: slot = tablet ? 4 : 0; begins = false; ends = true
         case .rightMouseUp: slot = 1; begins = false; ends = true
+        case .mouseMoved where tablet:
+            slot = 3; begins = false; ends = false
+        case .tabletProximity:
+            guard event.getIntegerValueField(.tabletProximityEventDeviceID) == PenEvents.deviceID else { return false }
+            slot = 3
+            begins = event.getIntegerValueField(.tabletProximityEventEnterProximity) == 1
+            ends = !begins
+            if ends && pointerTargets[4] != nil { return false }
         case .scrollWheel:
             slot = 2
             let phase = event.getIntegerValueField(.scrollWheelEventScrollPhase)
@@ -546,11 +555,27 @@ final class HostSentryPlatform {
             if phase == 1 { scrollHandoff = nil }
             begins = phase == 1 || momentum == 1 || (phase == 0 && momentum == 0)
             ends = phase == 4 || momentum == 3 || (phase == 0 && momentum == 0)
-        default: return false
+        default:
+            guard event.type.rawValue == 29,
+                  let subtype = CGEventField(rawValue: 110), let phaseField = CGEventField(rawValue: 132) else { return false }
+            let kind = event.getIntegerValueField(subtype)
+            let phase = event.getIntegerValueField(phaseField)
+            guard kind == 8 || kind == 5, phase == 1 || phase == 2 || phase == 4 else { return false }
+            slot = kind == 8 ? 5 : 6
+            begins = phase == 1; ends = phase == 4
         }
         guard let scope else { return false }
         let held = pointerTargets[slot]
-        let handoff = momentumBegins ? scrollHandoff : nil
+        let handoff: PointerTarget?
+        if momentumBegins { handoff = scrollHandoff }
+        else if slot == 4 && begins { handoff = pointerTargets[3] }
+        else if slot == 5 && begins { handoff = pointerTargets[6] }
+        else if slot == 6 && begins { handoff = pointerTargets[5] }
+        else { handoff = nil }
+        if slot == 4 && begins && handoff == nil { return false }
+        if let handoff {
+            guard handoff.scope.matches(scope), handoff.scope.isCurrent() else { return false }
+        }
         if momentumBegins {
             guard let handoff, handoff.scope.matches(scope), handoff.scope.isCurrent() else { return false }
         }

@@ -32,6 +32,7 @@ final class Client: @unchecked Sendable {
     private let lock = NSLock()
     private var messages: [StreamMessage] = []
     init(port: UInt16) { connection = NWConnection(host: "127.0.0.1", port: NWEndpoint.Port(rawValue: port)!, using: .tcp) }
+    var hasAppList: Bool { lock.lock(); defer { lock.unlock() }; return messages.contains { $0.kind == .appList } }
     var catalogs: [WindowList] { lock.lock(); defer { lock.unlock() }; return messages.filter { $0.kind == .windowList }.compactMap { Wire.decode(WindowList.self, from: $0.payload) } }
     var frames: [UUID] { lock.lock(); defer { lock.unlock() }; return messages.filter { $0.kind == .epochFrame }.compactMap { PresentationMedia.decode($0.payload, kind: $0.kind)?.epoch } }
     func start() async throws {
@@ -88,10 +89,17 @@ final class Client: @unchecked Sendable {
         try await wait("both peer catalogs") { a.catalogs.last?.independentStreams == 1 && b.catalogs.last?.independentStreams == 1 }
         var checks = 0
         func check(_ condition: Bool, _ label: String) { precondition(condition, label); checks += 1 }
+        let delayedPick = StreamMessage(kind: .selectDisplay, timestamp: 0, isKeyframe: false,
+            payload: Wire.encode(DisplaySelection(displayID: 2, inventoryID: UUID(), origin: .human)))
+        check(host.contractSelectionDuringLock(delayedPick, arrived: .screenLocked) == .refuse(.pick),
+              "external display pick sent while locked cannot run after unlock")
+        check(host.contractSelectionDuringLock(delayedPick, arrived: .offConsole) == .refuse(.pick),
+              "a pending display pick is refused on a console switch")
         check(a.catalogs.last?.sourceSelectionEffects == 0 && b.catalogs.last?.sourceSelectionEffects == 0, "observational capability")
         a.send(.selectSource, SourceRequest(source: .window(10), origin: .human))
         b.send(.selectSource, SourceRequest(source: .window(20), origin: .human))
         try await wait("two independent frames") { a.catalogs.last?.active == .window(10) && b.catalogs.last?.active == .window(20) && !a.frames.isEmpty && !b.frames.isEmpty }
+        try await wait("both peers receive their initial app lists") { a.hasAppList && b.hasAppList }
         let ea = a.catalogs.last!.videoEpoch!, eb = b.catalogs.last!.videoEpoch!
         check(ea.id != eb.id && ea.generation != eb.generation, "separate epoch generations")
         check(a.frames.allSatisfy { $0 == ea.id } && b.frames.allSatisfy { $0 == eb.id }, "frames confined to own peer")
@@ -117,6 +125,22 @@ final class Client: @unchecked Sendable {
         b.send(.input, SourceInput(event: .text("B retained"), generation: eb.generation, videoEpoch: eb.id))
         try await wait("B retained input") { host.contractPeerInputs.count >= 4 }
         check(host.contractPeerInputs.last == .window(20) && b.catalogs.last?.videoEpoch == eb, "A disconnect leaves B scope live")
+        let rejoined = Client(port: host.server.port!)
+        defer { rejoined.connection.cancel() }
+        try await rejoined.start()
+        try await wait("rejoined peer gets its own initial catalog") { rejoined.catalogs.last?.independentStreams == 1 }
+        check(rejoined.catalogs.last?.videoEpoch == nil, "new connection starts without the departed peer's epoch")
+        rejoined.send(.selectSource, SourceRequest(source: .window(10), origin: .human))
+        try await wait("rejoined peer gets matching frames") {
+            guard let catalog = rejoined.catalogs.last, let epoch = catalog.videoEpoch else { return false }
+            return catalog.active == .window(10) && rejoined.frames.contains(epoch.id)
+        }
+        let resumed = rejoined.catalogs.last!.videoEpoch!
+        check(resumed.id != ea.id && resumed.id != next.id && resumed.id != eb.id,
+              "rejoined connection has a distinct video epoch")
+        check(b.catalogs.last?.videoEpoch == eb && b.catalogs.last?.active == .window(20),
+              "rejoin and first frame preserve the other peer's active window")
+        rejoined.connection.cancel()
         host.contractSentryProtection(verified: false)
         let beforeBlocked = host.contractPeerInputs.count
         b.send(.input, SourceInput(event: .text("blocked"), generation: eb.generation, videoEpoch: eb.id))
