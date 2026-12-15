@@ -6954,13 +6954,14 @@ final class StreamClient: ObservableObject {
         noteAction()
         let submission = SessionLink.Submission { [weak self] outcome in
             guard let self, self.pendingApplicationActivation?.request.requestID == request.requestID else { return }
-            if outcome == .cancelled { self.cancelApplicationActivation() }
+            guard outcome == .submitted else { self.cancelApplicationActivation(); return }
+            // The Host controller can spend 10 seconds opening, placing and verifying a window.
+            // Give only a submitted request that budget, plus the usual network allowance.
+            self.scheduleActivationExpiry(request.requestID, after: 10 + self.settingsTimeout)
         }
         pendingApplicationActivation = PendingApplicationActivation(request: request, target: target, submission: submission)
         applicationActivationStatus = nil
-        let expiry = DispatchWorkItem { [weak self] in self?.expireApplicationActivation(request.requestID) }
-        applicationActivationExpiry = expiry
-        DispatchQueue.main.asyncAfter(deadline: .now() + settingsTimeout, execute: expiry)
+        scheduleActivationExpiry(request.requestID, after: settingsTimeout, queued: true)
         let bytes = StreamMessage(kind: .activateApplication, timestamp: Date().timeIntervalSince1970,
                                   isKeyframe: false, payload: payload).serialized()
         let link = self.link
@@ -7017,8 +7018,21 @@ final class StreamClient: ObservableObject {
         }
     }
 
-    private func expireApplicationActivation(_ id: UUID) {
+    private func scheduleActivationExpiry(_ id: UUID, after interval: TimeInterval, queued: Bool = false) {
+        applicationActivationExpiry?.cancel()
+        let expiry = DispatchWorkItem { [weak self] in self?.expireApplicationActivation(id, queued: queued) }
+        applicationActivationExpiry = expiry
+        DispatchQueue.main.asyncAfter(deadline: .now() + interval, execute: expiry)
+    }
+
+    private func expireApplicationActivation(_ id: UUID, queued: Bool) {
         guard let pending = pendingApplicationActivation, pending.request.requestID == id else { return }
+        if queued {
+            // Settle under the submission lock first. If send won, its main-queue
+            // callback still owns the response timer, even when that callback is late.
+            link.cancel(pending.submission)
+            if pending.submission.wasSubmitted { return }
+        }
         cancelApplicationActivation()
         applicationActivationStatus = "Mac의 앱 활성화 응답이 없습니다."
         if pending.target.catalog.display != nil, pending.request.displayID == nil {

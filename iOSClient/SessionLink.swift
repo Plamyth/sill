@@ -62,6 +62,11 @@ final class SessionLink {
 
         init(terminal: @escaping (Outcome) -> Void) { self.terminal = terminal }
 
+        var wasSubmitted: Bool {
+            lock.lock(); defer { lock.unlock() }
+            return outcome == .submitted
+        }
+
         fileprivate func claim() -> Bool {
             lock.lock(); defer { lock.unlock() }
             guard outcome == nil, !claimed else { return false }

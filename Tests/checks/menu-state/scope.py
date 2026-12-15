@@ -28,7 +28,10 @@ assert 'client.select(' not in dock and 'client.launch(' not in dock and not re.
 assert 'app.isRunning == true' in dock and 'client.windows' not in dock
 assert 'otherMacWindows(for: app.bundleID)' in dock
 assert 'globalFocusToken: menu.token' in dock
-assert 'client.select(.window' not in screen and 'client.launch(bundleID:' not in screen
+assert 'client.select(.window' not in screen
+assert screen.count('client.launch(bundleID:') == 1
+assert re.search(r'if opensOnVirtualDesktop\s*\{\s*client.launch\(bundleID:', extract(screen, 'struct AppDrawer:'))
+assert '!client.isSecondaryScene && client.active == .desktop && client.settings.host?.opensAppsOnVirtualDesktop == true' in screen
 strip = extract(screen, 'struct WindowStrip:')
 assert 'let windows = client.activationWindows' in strip
 assert '.onChange(of: Set(windows.map(' in strip
@@ -57,7 +60,7 @@ methods = ['func subscribeToMenus()', 'func fetchTopMenu(', 'func fetchMenu(_ ro
            'func menusMoved()', 'private func nextMenuToken()', 'private func runningChanged()', 'func pictureInPictureChanged(', 'var canActivateApplication:', 'var applicationActivationMessage:',
            'private var applicationActivationUnavailableReason:', 'private func observeApplicationActivationCatalog(', 'private func captureApplicationActivationTarget()',
            'func activateApplication(', 'private func receiveApplicationActivation(', 'private func cancelApplicationActivation(',
-           'private func expireApplicationActivation(', 'var orderedWindows:', 'var activationWindows:',
+           'private func scheduleActivationExpiry(', 'private func expireApplicationActivation(', 'var orderedWindows:', 'var activationWindows:',
            'func moveWindow(', 'func canCommandWindow(', 'func otherMacWindows(', 'private func showGlobalWindowFocusFeedback(', 'private func invalidatePresentedInput()']
 selected = select_platform('\n'.join(extract(source, m) for m in methods), vision=False, ios=True)
 fields = extract(source, 'private struct MenuTarget:') + '''
@@ -83,7 +86,7 @@ final class NWConnection {
     var writes: [Data] = []
     func send(content: Data?, completion: Completion) {
         if let content { writes.append(content) }
-        if case .contentProcessed(let done) = completion { done(nil) }
+        if case .contentProcessed(let done) = completion { DispatchQueue.main.async { done(nil) } }
     }
 }
 final class MacMenuHub {
@@ -93,6 +96,8 @@ final class MacMenuHub {
 }
 // UIKit/renderer/audio facade는 호출만 기록한다. 실제 readiness·소리·입력은 만들지 않는다.
 final class DisplayProbe {
+    struct Window { var windowScene: Int? }
+    let window: Window? = nil
     var calls = 0
     func setPictureInPictureActive(_ value: Bool) { calls += 1 }
     func setFrozen(_ value: Bool) { calls += 1 }
@@ -107,7 +112,12 @@ final class RecoveryProbe {
     var leaves = 0
     func leftForeground() { leaves += 1 }
 }
+enum PenStrokes { struct Palm {} }
 final class StreamClient {
+    var palm = PenStrokes.Palm()
+    func suspendPen() {}
+    func endSessionIfAway(from: PictureInPicturePolicy.State, to: PictureInPicturePolicy.State) {}
+    static func screenFacts(_ scene: Int?) -> ViewportScreen? { nil }
     let displayView = DisplayProbe(), sound = SoundProbe(), keyframeRecovery = RecoveryProbe()
     var keyframeAskWork: DispatchWorkItem?
     var appInBackground = false
@@ -171,7 +181,7 @@ final class StreamClient {
         observeApplicationActivationCatalog(catalog, from: peer)
     }
     func finishActivation(_ result: ApplicationActivationResult, from peer: NWConnection) { receiveApplicationActivation(result, from: peer) }
-    func expireActivation() { if let pending = pendingApplicationActivation { expireApplicationActivation(pending.request.requestID) } }
+    func fireQueueExpiry() { applicationActivationExpiry?.perform() }
     var activationPending: Bool { pendingApplicationActivation != nil }
     func showActivationEpoch(_ epoch: VideoEpoch) {
         visionInputBinding = .presented(epoch)
@@ -229,9 +239,9 @@ final class StreamClient {
 '''
 activation_fields = '\n'.join(extract(source, marker) for marker in [
     'private struct ApplicationActivationDisplay:', 'private struct ApplicationActivationCatalog:', 'private struct ApplicationActivationTarget:', 'private struct PendingApplicationActivation {'])
-receiver = source.split('        case .applicationActivationResult:\n', 1)[1].split('        case .macMenu:', 1)[0]
+receiver = source.split('        case .applicationActivationResult:\n', 1)[1].split('\n        case .', 1)[0]
 activation_fields += '\nfunc deliverActivation(_ data: Data, peer: NWConnection) {\n' + receiver + '\n}\n'
-for kind, following, name in [('appList','cursorShape','deliverApps'),('appIcon','appList','deliverIcon')]:
+for kind, following, name in [('appList','cursorKind','deliverApps'),('appIcon','appList','deliverIcon')]:
     body = source.split('        case .' + kind + ':\n', 1)[1].split('        case .' + following + ':', 1)[0]
     activation_fields += '\nfunc ' + name + '(_ data: Data, peer: NWConnection) {\n' + select_platform(body, vision=False, ios=True) + '\n}\n'
 viewport = (root/'iOSClient/StreamClient+Viewport.swift').read_text()
@@ -239,11 +249,11 @@ activation_fields += '\n' + select_platform(extract(viewport, 'func sendViewport
 
 fixture = fixture.rstrip()[:-1] + '\n'+activation_fields+'\n'+fields+'\n'+permit+'\n'+binding+'\n'+pause+'\n'+held+'\n'+pip_only+'\n'+scene_observer+'\n'+selected+'\n}\n'
 geometry = 'enum HEVCDisplayView {\n' + extract((root/'iOSClient/HEVCDisplayView.swift').read_text(), 'static func videoRect(') + '\n}\n'
-geometry += 'struct GeometryProbe { var bounds: CGRect; var videoSize: CGSize; var zoom = StreamZoom()\n'
+geometry += 'struct GeometryProbe { let screenScale: CGFloat? = nil; var bounds: CGRect; var videoSize: CGSize; var zoom = StreamZoom()\n'
 geometry += extract((root/'iOSClient/InputOverlay.swift').read_text(), 'private var videoRect:').replace('private ', '') + '\n'
 geometry += extract((root/'iOSClient/InputOverlay.swift').read_text(), 'private func normalized(').replace('private ', '') + '\n}\n'
 geometry += extract(screen, 'enum IPadViewportSizing {') + '\n'
-geometry += 'final class WorkspaceViewportProducer { let client: StreamClient; var panelSize: CGSize; var availableSize: CGSize; var textScale: Double?; var isPadDevice = true; var pendingViewport: Task<Void, Never>?\n'
+geometry += 'final class WorkspaceViewportProducer { let client: StreamClient; var panelSize: CGSize; var availableSize: CGSize; var textScale: Double?; var isPadDevice = true; var hiddenRoomSize = CGSize.zero; var pendingViewport: Task<Void, Never>?\n'
 geometry += 'init(client: StreamClient, panel: CGSize, available: CGSize) { self.client = client; panelSize = panel; availableSize = available }\n'
 geometry += select_platform(extract(screen, 'private func sendViewport(after'), vision=False, ios=True).replace('private ', '') + '\n}\n'
 fixture += geometry
@@ -535,7 +545,10 @@ func check(_ ok: @autoclosure () -> Bool, _ name: String) {
         let timeout = StreamClient(), timeoutPeer = NWConnection()
         timeout.install(e, peer: timeoutPeer); timeout.activationCatalog(e, peer: timeoutPeer)
         check(timeout.link.hold(timeoutPeer), "timeout holds activation")
-        timeout.activateApplication(bundleID: "com.apple.finder"); timeout.queue.sync {}; timeout.expireActivation()
+        timeout.settingsTimeout = 0.25
+        timeout.activateApplication(bundleID: "com.apple.finder"); timeout.queue.sync {}
+        try? await Task.sleep(for: .milliseconds(400))
+        check(!timeout.activationPending, "an unsent Dock request still expires on the queue")
         _ = timeout.link.unhold(timeoutPeer); await drain(timeout)
         check(timeoutPeer.writes.isEmpty && timeout.applicationActivationStatus == "Mac의 앱 활성화 응답이 없습니다.", "timeout cancels queued effect without retry")
         let wireReceiver = StreamClient(), wirePeer = NWConnection()
@@ -674,11 +687,19 @@ func check(_ ok: @autoclosure () -> Bool, _ name: String) {
               moveRequest.displayID == 7 && moveRequest.displayInventoryID != nil && moveRequest.videoEpoch == e.id,
               "foreign exact window uses the current physical display and explicit move")
         move.finishActivation(.init(requestID: moveRequest.requestID, status: .activated), from: movePeer)
+        move.settingsTimeout = 0.25
         move.activateApplication(bundleID: "com.apple.finder")
+        move.queue.sync {}
+        move.fireQueueExpiry()
+        check(move.activationPending, "send wins before submitted callback when the queue deadline fires")
         await drain(move)
         let dockMove = payload(movePeer.writes.last!, ActivateApplication.self)
         check(dockMove.windowID == nil && dockMove.moveWindowToSelectedDisplay == true, "Dock app click opts into scoped move")
+        try? await Task.sleep(for: .milliseconds(400))
+        check(move.activationPending && movePeer.writes.count == 2, "submitted Dock request outlives the short settings timeout without retry")
         move.finishActivation(.init(requestID: dockMove.requestID, status: .activated), from: movePeer)
+        check(move.applicationActivationStatus == "선택한 모니터에서 앱을 활성화했습니다.", "delayed response accepted on the same display")
+        move.settingsTimeout = 4
         check(move.link.hold(movePeer), "queued move fixture holds the connection")
         move.activateApplication(bundleID: "com.apple.finder", windowID: 43)
         move.queue.sync {}
@@ -836,7 +857,7 @@ link = (root/'iOSClient/SessionLink.swift').read_text().replace('import Network'
 input_source = (root/'visionOSClient/VisionInputDebt.swift').read_text()
 debt = extract(input_source, 'enum VisionInputBinding:') + '\n' + extract(input_source, 'struct CapturedVisionInput {')
 state = (root/'iOSClient/MacMenuState.swift').read_text()
-program = fixture+'\n'+link+'\n'+debt+'\n'+state+'\n'+(root/'iOSClient/PictureInPicturePolicy.swift').read_text()+'\n'+(root/'iOSClient/StreamZoom.swift').read_text()
+program = (root/'iOSClient/PictureFit.swift').read_text()+'\n'+fixture+'\n'+link+'\n'+debt+'\n'+state+'\n'+(root/'iOSClient/PictureInPicturePolicy.swift').read_text()+'\n'+(root/'iOSClient/StreamZoom.swift').read_text()
 path = out/'scope.swift'; path.write_text(program)
 commands = [(['xcrun','swiftc','-emit-library','-emit-module','-module-name','StreamProtocol',
               *map(str,sorted((root/'Sources/StreamProtocol').glob('*.swift'))),
@@ -855,7 +876,7 @@ for command, name in commands:
 (out/'receipt.json').write_text(json.dumps({'exit':0,'commands':results,
     'sourceSHA256':{name:hashlib.sha256((root/name).read_bytes()).hexdigest() for name in [
         'iOSClient/StreamClient.swift','iOSClient/StreamClient+Viewport.swift','iOSClient/InputOverlay.swift',
-        'iOSClient/HEVCDisplayView.swift','iOSClient/StreamZoom.swift','iOSClient/StreamScreen.swift',
+        'iOSClient/HEVCDisplayView.swift','iOSClient/PictureFit.swift','iOSClient/StreamZoom.swift','iOSClient/StreamScreen.swift',
         'iOSClient/IPadInteractiveScenes.swift','iOSClient/SessionLink.swift','Sources/StreamProtocol/Switcher.swift',
         'Sources/StreamProtocol/MacMenu.swift','Tests/checks/menu-state/scope.py']},
     'scope':'extracted source methods and real SessionLink/viewport/coordinate functions; inert image/TLS/UI dependencies; Host246 menu predicate; no UIKit/AX/device',
