@@ -223,9 +223,9 @@ extension StreamClient {
                     guard subscription == id else { return }
                     self.playRemoteAudioPacket(packet, requestID: id) { [weak self] samples, rate, channels in
                         guard let self else { return }
-                        self.queue.async { [self] in
-                            guard link.connection === origin, recordingTap === tap else { return }
-                            audioAdmission.withAdmission(admission) {
+                        self.queue.async {
+                            guard self.link.connection === origin, self.recordingTap === tap else { return }
+                            self.audioAdmission.withAdmission(admission) {
                                 tap.playback(samples, rate: rate, channels: channels, stamp: header.timestamp, subscription: id)
                             }
                         }
