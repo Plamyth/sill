@@ -28,7 +28,7 @@ import Network
 ///
 /// A session whose connection has lost its path (the cable pulled: StreamClient.followBestPath), or
 /// has gone, moves without a fence of its own, since nothing sent on that connection comes back:
-/// from the moment the move starts, what the device sends waits here (`hold`), in order, instead of
+/// from the moment the move starts, transferable messages wait here (`hold`), in order, instead of
 /// going into a connection that cannot deliver it, and goes out first on the new connection once it
 /// takes the session (`adopt`), or back on the old one should the move not complete (`unhold`). A
 /// hold and the fences stand apart, and what waits goes out only when neither does: a hold taken
@@ -42,9 +42,9 @@ import Network
 ///
 /// It also keeps the uplink ledger (UplinkLedger; the overview's §2.3, docs/files-plan.md §6.3): every
 /// message handed to the session's connection is counted until the connection has taken it
-/// (`contentProcessed`), by lane. Everything `send` hands goes at once, as before; a file's messages go
-/// only through `sendFile`, and only into what the rest leaves: while no fence or hold stands (files pause
-/// then, and nothing of a file ever waits in `waiting`) and the connection holds nothing it was handed, so
+/// (`contentProcessed`), by lane. Small file controls use the first lane pinned to the original connection.
+/// Bulk traffic (offers, parts and ends) uses `sendFile`, only while no fence or hold stands and the
+/// connection holds nothing it was handed. Bulk traffic is never kept in `waiting`, so
 /// the person's input, pings and stats never queue behind a file in Sill's own queue. What a file may
 /// have on its way beyond that is its acknowledgement window's (FileFlow, DeviceFiles).
 ///
@@ -336,7 +336,7 @@ final class SessionLink {
         return dropped
     }
 
-    /// A message of a file transfer (kind 34 or 49) to the Mac on `c`, the connection its transfer was
+    /// A file offer, part or end (kind 34 or 49) to the Mac on `c`, the connection its transfer was
     /// offered on, only into what the rest leaves (UplinkLedger.filesMayGo): handed only while `c` is the
     /// session's connection, no fence or hold stands, and `c` has taken everything it was handed. Never
     /// kept in `waiting`. `.later`: try again once `onRoom` says so, or on the sender's clock.
@@ -559,9 +559,9 @@ struct UplinkLedger: Equatable {
 
     mutating func wantRoom() { roomWanted = true }
 
-    /// Whether a file's message may be handed now: no fence or hold stands (files pause then, and never
+    /// Whether a bulk file message may be handed now: no fence or hold stands (these messages never
     /// wait in SessionLink's `waiting`) and the connection holds nothing it was handed, so at most one
-    /// file's message is ever ahead of the person's next input in Sill's own queue.
+    /// bulk message is ever ahead of the person's next input in Sill's own queue.
     static func filesMayGo(pending: Int, fenced: Bool, held: Bool) -> Bool {
         !fenced && !held && pending == 0
     }

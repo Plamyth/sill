@@ -37,7 +37,10 @@ enum PhotoSaver {
         }
         let video = UTType(filenameExtension: url.pathExtension)?.conforms(to: .movie) == true
         PHPhotoLibrary.shared().performChanges({
-            PHAssetCreationRequest.forAsset().addResource(with: video ? .video : .photo, fileURL: url, options: nil)
+            // The received file belongs to the user. Photos always imports a copy.
+            let options = PHAssetResourceCreationOptions()
+            options.shouldMoveFile = false
+            PHAssetCreationRequest.forAsset().addResource(with: video ? .video : .photo, fileURL: url, options: options)
         }, completionHandler: { ok, _ in
             DispatchQueue.main.async {
                 next(rest.dropFirst(), saved: saved + (ok ? 1 : 0), failed: failed ?? (ok ? nil : url.lastPathComponent), done: done)

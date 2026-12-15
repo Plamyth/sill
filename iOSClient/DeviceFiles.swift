@@ -14,7 +14,7 @@ import StreamProtocol
 /// then the offer goes and, once the Mac accepts, the parts: 64 KiB at a time, read from the file in
 /// place and never whole, hashed as they go, each file's end with its SHA-256. The sender's ledger
 /// (FileSender) decides what goes, within the acknowledgement window (FileFlow.window: the person using
-/// the stream, away from home, the link behind); SessionLink's uplink ledger hands a file's message
+/// the stream, away from home, the link behind); SessionLink's uplink ledger hands bulk data
 /// only into what the person's input, pings and stats leave, and never while a move's fence or hold
 /// stands (`sendFile`). So nothing waits anywhere beyond one part, and a tap waits behind at most a
 /// window. A transfer belongs to the connection it was offered on: that connection no longer being the
@@ -127,6 +127,7 @@ final class DeviceFiles: @unchecked Sendable {
     private var pick: Pick?
     private var serials = 0
     private var inSerials = 0
+    private var completedSerial: Int?
     private var timer: DispatchSourceTimer?
     /// The scoped URLs this transfer opened (`startAccessingSecurityScopedResource`), closed at its end.
     private var accessing: [URL] = []
@@ -167,10 +168,10 @@ final class DeviceFiles: @unchecked Sendable {
         queue.async { [self] in start(sources, on: connection) }
     }
 
-    /// The person's Cancel (the chip's): the Mac is told, what it had is deleted there.
-    func cancel() {
+    /// Stop only the transfer displayed when Cancel was tapped, even if a new one is preparing.
+    func cancel(serial: Int) {
         queue.async { [self] in
-            if var p = preparing {
+            if var p = preparing, p.serial == serial, link.connection === p.connection {
                 preparing = nil
                 p.snapshot.phase = .stopped(reason: FileReason.cancelled.rawValue, message: nil, byPeer: false, name: nil)
                 p.snapshot.since = Self.clock()
@@ -178,7 +179,7 @@ final class DeviceFiles: @unchecked Sendable {
                 onSnapshot?(p.snapshot)
                 return
             }
-            guard let o = out else { return }
+            guard let o = out, o.serial == serial, link.connection === o.connection else { return }
             perform(o.sender.stop(.cancelled, tellPeer: true), o)
         }
     }
@@ -206,47 +207,71 @@ final class DeviceFiles: @unchecked Sendable {
     func pickFiles(on connection: NWConnection) {
         queue.async { [self] in
             let transfer = UInt32.random(in: 1 ... .max)
-            guard pick == nil, inn == nil, let payload = FileTransfer.pick(transfer: transfer).payload else { return }
+            guard pick == nil, inn == nil, sendControl(.pick(transfer: transfer), on: connection) else { return }
             inSerials += 1
             let now = Self.clock()
             pick = Pick(transfer: transfer, at: now, connection: connection, serial: inSerials)
-            link.send(Self.message(.fileTransfer, payload))
-            onIncoming?(IncomingFiles(serial: inSerials, phase: .picking, names: [], total: 0, written: 0, since: now, asked: true))
+            publishIncoming(IncomingFiles(serial: inSerials, phase: .picking, names: [], total: 0, written: 0, since: now, asked: true))
             startClock()
         }
     }
 
     /// The person's Accept of the Mac's offer (Ask Before Receiving Files).
-    func acceptIncoming() {
+    func acceptIncoming(serial: Int) {
         queue.async { [self] in
-            guard let i = inn, i.receiver.phase == .asking else { return }
+            guard let i = inn, i.serial == serial, link.connection === i.connection, i.receiver.phase == .asking else { return }
             perform(i.receiver.accept(now: Self.clock()), i)
         }
     }
 
     /// The person's Decline: the Mac is told `declined`.
-    func declineIncoming() {
+    func declineIncoming(serial: Int) {
         queue.async { [self] in
-            guard let i = inn, i.receiver.phase == .asking else { return }
+            guard let i = inn, i.serial == serial, link.connection === i.connection, i.receiver.phase == .asking else { return }
             perform(i.receiver.decline(.declined), i)
         }
     }
 
     /// The person's Cancel while files come, or while the Mac's panel is up for this device's pick.
-    func cancelIncoming() {
+    func cancelIncoming(serial: Int) {
         queue.async { [self] in
-            if let i = inn { perform(i.receiver.stop(.cancelled, tellPeer: true), i); return }
-            if pick != nil { endPick(FileReason.cancelled.rawValue, byPeer: false, tellPeer: true) }
+            if let i = inn, i.serial == serial, link.connection === i.connection {
+                perform(i.receiver.stop(.cancelled, tellPeer: true), i)
+            } else if let p = pick, p.serial == serial, link.connection === p.connection {
+                endPick(FileReason.cancelled.rawValue, byPeer: false, tellPeer: true)
+            }
         }
+    }
+
+    /// Finished transfers no longer have a receiver. Check the chip's serial after any
+    /// already queued offers, then let the main thread check that the result is still visible.
+    func withCompletedTransfer(serial: Int, _ action: @escaping () -> Void) {
+        queue.async { [self] in
+            guard completedSerial == serial else { return }
+            DispatchQueue.main.async(execute: action)
+        }
+    }
+
+    private func publishIncoming(_ snapshot: IncomingFiles) {
+        if case .done = snapshot.phase { completedSerial = snapshot.serial }
+        else { completedSerial = nil }
+        onIncoming?(snapshot)
     }
 
     // MARK: From the network queue
 
-    /// A kind 49 from the Mac on `connection`: the answer to this device's offer, its acknowledgements,
-    /// its `done`, a cancel. Anything else (the Mac's own offers, which this build takes none of) is
-    /// ignored.
+    /// Control messages can wait behind a session fence. Pin them to the original connection
+    /// both at admission and when SessionLink drains its queue after a handoff.
+    @discardableResult
+    private func sendControl(_ control: FileTransfer, on connection: NWConnection) -> Bool {
+        guard let payload = control.payload else { return false }
+        return link.send(Self.message(.fileTransfer, payload), onlyOn: connection)
+    }
+
+    /// Kind 49 from the Mac, for either direction of this session's file transfers.
     func received(_ t: FileTransfer, from connection: NWConnection) {
         queue.async { [self] in
+            guard link.connection === connection else { return }
             // From the Mac, for a transfer to this device: its offer, each file's end, a cancel (of that transfer,
             // or the Mac's answer to this device's pick).
             switch t.knownOp {
@@ -295,7 +320,8 @@ final class DeviceFiles: @unchecked Sendable {
     /// Kind 34 from the Mac on `connection`: a part of the file on its way to this device, written at once.
     func receivedPart(_ payload: Data, from connection: NWConnection) {
         queue.async { [self] in
-            guard let i = inn, i.connection === connection, i.receiver.takesParts, let p = FileChunk.unpack(payload) else { return }
+            guard link.connection === connection, let i = inn, i.connection === connection,
+                  i.receiver.takesParts, let p = FileChunk.unpack(payload) else { return }
             perform(i.receiver.part(id: p.id, total: p.total, offset: p.offset, count: p.bytes.count, now: Self.clock()), i, bytes: p.bytes)
         }
     }
@@ -492,7 +518,7 @@ final class DeviceFiles: @unchecked Sendable {
         for a in actions {
             switch a {
             case .send(let t):
-                if let payload = t.payload { link.send(Self.message(.fileTransfer, payload)) }
+                sendControl(t, on: o.connection)
             case .sendPart, .sendEnd:
                 break   // only from `next`, in `pump`
             case .completed(let t):
@@ -564,13 +590,13 @@ final class DeviceFiles: @unchecked Sendable {
         let now = Self.clock()
         guard let transfer = t.transfer else { return }
         guard let o = FilePolicy.offer(t) else {
-            if let payload = FileTransfer.refused(transfer: transfer, reason: .damaged).payload { link.send(Self.message(.fileTransfer, payload)) }
+            sendControl(.refused(transfer: transfer, reason: .damaged), on: connection)
             return
         }
         let asked = FilePolicy.askedFor(o, pick: pick?.transfer, pickedAt: pick?.at, now: now) && pick?.connection === connection
         let answer = FilePolicy.deviceAnswers(o, receiving: inn != nil, askBefore: context.askBefore, askedFor: asked)
         if case .refuse(let why) = answer {
-            if let payload = FileTransfer.refused(transfer: transfer, reason: why).payload { link.send(Self.message(.fileTransfer, payload)) }
+            sendControl(.refused(transfer: transfer, reason: why), on: connection)
             return
         }
         let serial: Int
@@ -593,9 +619,14 @@ final class DeviceFiles: @unchecked Sendable {
         for a in actions {
             switch a {
             case .send(let t):
-                // On the person's lane: an ack never waits behind anything of a file.
-                if let payload = t.payload { link.send(Self.message(.fileTransfer, payload)) }
-                if t.knownOp == .answer, t.accept == true { phase(i, .receiving, now: now) }
+                let sent = sendControl(t, on: i.connection)
+                if t.knownOp == .answer, t.accept == true {
+                    guard sent else {
+                        perform(i.receiver.stop(.lost, tellPeer: false), i)
+                        return
+                    }
+                    phase(i, .receiving, now: now)
+                }
             case .open(let file):
                 do { i.part = try inbox.open(transfer: i.receiver.transfer, file: file) }
                 catch { fail(i, error); return }
@@ -645,7 +676,7 @@ final class DeviceFiles: @unchecked Sendable {
 
     private func publish(_ i: Incoming, now: Double) {
         i.published = now
-        onIncoming?(i.snapshot)
+        publishIncoming(i.snapshot)
     }
 
     private func finishIncoming(_ i: Incoming) {
@@ -659,10 +690,8 @@ final class DeviceFiles: @unchecked Sendable {
     private func endPick(_ reason: String, byPeer: Bool, tellPeer: Bool, message: String? = nil) {
         guard let p = pick else { return }
         pick = nil
-        if tellPeer, let payload = FileTransfer.cancel(transfer: p.transfer, reason: .cancelled).payload {
-            link.send(Self.message(.fileTransfer, payload))
-        }
-        onIncoming?(IncomingFiles(serial: p.serial, phase: .stopped(reason: reason, message: message, byPeer: byPeer, name: nil),
+        if tellPeer { sendControl(.cancel(transfer: p.transfer, reason: .cancelled), on: p.connection) }
+        publishIncoming(IncomingFiles(serial: p.serial, phase: .stopped(reason: reason, message: message, byPeer: byPeer, name: nil),
                                   names: [], total: 0, written: 0, since: Self.clock(), asked: true))
         stopClockIfIdle()
     }

@@ -157,7 +157,7 @@ enum DeviceFilesCopy {
         var out = "\(mac)에서 받은 파일은 파일 앱의 나의 \(device) › Sill에 저장됩니다."
         out += askBefore ? " 직접 가져온 파일은 바로 저장하고 \(mac)에서 보낸 파일은 저장 전에 묻습니다."
                          : " \(mac)에서 보낸 파일을 묻지 않고 저장합니다."
-        if photos { out += " 사진과 비디오는 사진 보관함에 저장됩니다." }
+        if photos { out += " 사진과 비디오는 파일 앱에 원본을 남기고 사진 앱에도 저장합니다." }
         return out
     }
 
@@ -256,6 +256,7 @@ enum DeviceFilesCopy {
 
     /// What became of Save to Photos, on the chip.
     enum PhotosResult: Equatable {
+        case saving
         case saved(Int)
         /// Add-only access refused (or restricted).
         case denied
@@ -265,6 +266,7 @@ enum DeviceFilesCopy {
 
     static func photosLine(_ r: PhotosResult) -> String {
         switch r {
+        case .saving: return "사진 앱에 저장 중…"
         case .saved(let n): return n == 1 ? "사진 앱에 저장했습니다." : "사진 앱에 \(n)개를 저장했습니다."
         case .denied: return "사진을 추가하려면 설정 › 개인정보 보호 및 보안 › 사진에서 Sill의 접근을 허용하세요."
         case .failed(let name): return "사진 앱에 ‘\(name)’ 항목을 저장하지 못했습니다."
@@ -312,7 +314,7 @@ struct IncomingFiles: Equatable {
         case stopped(reason: String, message: String?, byPeer: Bool, name: String?)
     }
 
-    /// A number for this transfer, new at each offer the device takes up (from 1).
+    /// Unique across offers and picks on this DeviceFiles instance, including reconnects.
     let serial: Int
     var phase: Phase
     /// The offer's names, cleaned as they will be kept (FileNames), in order.
@@ -368,10 +370,10 @@ struct OutgoingFiles: Equatable {
         case stopped(reason: String, message: String?, byPeer: Bool, name: String?)
     }
 
-    /// A number for this transfer, new at each `send` (from 1); `localSerial` for what the client shows before
-    /// DeviceFiles has the files (the Photos picker's items loading, or what could not be had of them).
+    /// Positive serials belong to DeviceFiles. A negative picker token distinguishes each
+    /// local preparation before the selected items are ready for the files queue.
     let serial: Int
-    static let localSerial = 0
+    var isLocal: Bool { serial < 0 }
     var phase: Phase
     /// The files' names as sent, in order.
     let names: [String]
