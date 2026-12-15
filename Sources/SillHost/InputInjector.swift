@@ -22,7 +22,7 @@ import AppKit
 @MainActor
 final class InputInjector {
     /// One device's downs of the same button within this time and distance are a double (then triple) click.
-    private static let multiClickInterval: CFTimeInterval = 0.35
+    private static var multiClickInterval: TimeInterval { NSEvent.doubleClickInterval }
     private static let multiClickSlop: CGFloat = 12
 
     struct ProtectedPointerScope {
@@ -35,10 +35,11 @@ final class InputInjector {
 
     private struct ButtonState {
         var owner: KeyStrokes.Device?
+        var presented = false
         var protectedScope: ProtectedPointerScope?
         var isDown: Bool { owner != nil }
         var clicks: Int64 = 1
-        var lastDownAt: CFAbsoluteTime = -1_000
+        var lastDownAt: CFTimeInterval = -1_000
         var lastDownPoint: CGPoint = .zero
         var lastDownDevice: KeyStrokes.Device?
     }
@@ -108,7 +109,17 @@ final class InputInjector {
                     else if gap > 0.025 { Stats.shared.bump("in.gap>25ms") }
                 }
             }
+            // Presented displays share the single system cursor. Keep legacy, unscoped
+            // per-button sessions compatible, but never steal a presented drag.
+            if action == .leftDown || action == .rightDown {
+                guard (action == .leftDown ? left : right).owner == nil else { return }
+                let other = action == .leftDown ? right : left
+                if let owner = other.owner, owner != device,
+                   protectedScope != nil || other.presented { return }
+            }
             pointer(action, at: point(x, y, in: rect), from: device)
+            if action == .leftDown, left.owner == device { left.presented = protectedScope != nil }
+            if action == .rightDown, right.owner == device { right.presented = protectedScope != nil }
         case .scroll(let x, let y, let dx, let dy):
             if let owner = scrollScope {
                 guard let protectedScope, owner.matches(protectedScope), owner.isCurrent() else { return }
@@ -150,10 +161,17 @@ final class InputInjector {
     private var scrollScope: ProtectedPointerScope?
     private(set) var protectedScrollPending = false
 
+    #if DEBUG
+    var observeDryRun: ((CGEvent) -> Void)?
+    #endif
+
     private func post(_ event: CGEvent) -> Bool {
         if Self.isKeyboard(event.type) { lastKeyFlags = event.flags.rawValue & (KeyStrokes.capsLock | Self.modifierBits) }
         if (isolatesPhysicalInput || postingScope != nil) && !Self.isKeyboard(event.type) { event.flags = CGEventFlags(rawValue: lastKeyFlags) }
         if dryRun {
+            #if DEBUG
+            observeDryRun?(event)
+            #endif
             if testLog { logTest(event) }
             Stats.shared.bump("in.dry")
             return false
@@ -227,12 +245,14 @@ final class InputInjector {
         case .move:
             // A move with a button held is a drag; sending .mouseMoved instead would break
             // text selection and window dragging.
-            if left.isDown && (!isolatesPhysicalInput || left.owner == device) {
+            if left.owner == device {
                 type = .leftMouseDragged; button = .left; clicks = left.clicks
-            } else if right.isDown && (!isolatesPhysicalInput || right.owner == device) {
+            } else if right.owner == device {
                 type = .rightMouseDragged; button = .right; clicks = right.clicks
+            } else {
+                guard !left.isDown, !right.isDown else { return }
+                type = .mouseMoved; button = .left
             }
-            else { type = .mouseMoved; button = .left }
         case .leftDown:
             guard left.owner == nil else { return }
             beginClick(&left, at: location, from: device)
@@ -270,6 +290,11 @@ final class InputInjector {
         lastPointerLocation = location
         let attempted = post(event)
         if attempted { Stats.shared.bump("in.pointer") }
+        if attempted || dryRun {
+            // A drag that returns to the starting point must not arm the next click.
+            if type == .leftMouseDragged || type == .leftMouseUp { endSequenceIfMoved(&left, to: location) }
+            if type == .rightMouseDragged || type == .rightMouseUp { endSequenceIfMoved(&right, to: location) }
+        }
         switch action {
         case .leftDown where !attempted && !dryRun: left = previousLeft
         case .rightDown where !attempted && !dryRun: right = previousRight
@@ -288,8 +313,14 @@ final class InputInjector {
         }, leftDown: left.owner == device, rightDown: right.owner == device)
     }
 
+    private func endSequenceIfMoved(_ state: inout ButtonState, to location: CGPoint) {
+        if hypot(location.x - state.lastDownPoint.x, location.y - state.lastDownPoint.y) > Self.multiClickSlop {
+            state.lastDownDevice = nil
+        }
+    }
+
     private func beginClick(_ state: inout ButtonState, at location: CGPoint, from device: KeyStrokes.Device) {
-        let now = CFAbsoluteTimeGetCurrent()
+        let now = CACurrentMediaTime()
         let moved = hypot(location.x - state.lastDownPoint.x, location.y - state.lastDownPoint.y)
         if state.lastDownDevice == device && now - state.lastDownAt <= Self.multiClickInterval && moved <= Self.multiClickSlop {
             state.clicks += 1            // 2 = double-click, 3 = triple, and on up from there
@@ -670,6 +701,8 @@ final class InputInjector {
     /// A device left: its keys and buttons go up, a button where the pointer is now.
     /// Another device's buttons stay down. Key releases count as `in.keyLetGo` when posted.
     func releaseInput(of device: KeyStrokes.Device) {
+        if left.lastDownDevice == device { left.lastDownDevice = nil }
+        if right.lastDownDevice == device { right.lastDownDevice = nil }
         if scrollScope?.device == device { closeScroll(at: lastScrollLocation) }
         post(keyReleaseDebts.values.filter { $0.owner == device }.map {
             KeyStroke(virtualKey: $0.stroke.virtualKey, down: false, flags: keys.heldFlags)
@@ -683,6 +716,8 @@ final class InputInjector {
     /// The host is going: every key any device holds down goes up (KeyStrokes.releaseAll), then a
     /// button still down, where the pointer is, so nothing a device pressed outlives Sill on the Mac.
     func releaseAll() {
+        left.lastDownDevice = nil
+        right.lastDownDevice = nil
         configuredCraftEgress?.releaseOwnedDebts()
         if scrollScope != nil { closeScroll(at: lastScrollLocation) }
         post(keyReleaseDebts.values.map {
