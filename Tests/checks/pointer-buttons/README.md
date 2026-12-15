@@ -6,8 +6,10 @@ Every injector uses `dryRun = true`. The check captures the existing synthetic e
 It starts no host, opens no connection, and posts no input.
 
 The coordinator queue methods and source-switch drop loop are extracted verbatim into a test class.
-Only app activation logging is stubbed. The runner checks that the disconnect callback calls this cleanup
-and that both paths without a source pass the device to the release check.
+The queue fixture assumes connected, admitted peers on a ready desktop without a video epoch.
+It stubs target readiness and logging and does not send gestures or pen events. The runner checks
+the disconnect callback and the release guards for source changes and stale epochs. A separate
+dry-run fixture exercises presented pointer ownership and multi-click state through SillHostCore.
 This tests queue ordering without starting capture, pairing, networking, or app activation.
 The complete coordinator is type-checked separately. A real network disconnect is outside this check.
 
