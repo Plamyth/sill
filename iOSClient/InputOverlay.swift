@@ -1060,6 +1060,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
             case .mouse:
                 break
             }
+            guard pointerInputs.isEmpty else { return }
             let at = sendPointer(.move, at: gesture.location(in: self), clamped: true)
             if hoverIsPencil { setOwnPointer(at, .pencil) } else { setOwnPointer(nil, .none) }
         default:
@@ -1325,7 +1326,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         }
         // Never leave the button stuck down.
         guard let input = pointerInputs.removeValue(forKey: ObjectIdentifier(touch)) else { return }
-        let position = normalized(touch.location(in: self), clamped: true).map { CGPoint(x: $0.x, y: $0.y) } ?? input.at
+        let position = input.at
         input.send(.pointer(input.secondary ? .rightUp : .leftUp, x: Double(position.x), y: Double(position.y)))
         ownPointer(position, for: touch)
     }

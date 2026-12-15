@@ -860,5 +860,35 @@ check("5,000 random strokes (\(tallies.sorted { $0.key < $1.key }.map { "\($0.ke
 check("the random strokes reach every gesture, with three fingers and with four", G.Gesture.allCases.allSatisfy { g in tallies["\(g.rawValue)3"] != nil }
       && tallies.keys.contains { $0.hasSuffix("4") })
 
+var padStroke = PadStroke()
+let landing = CGPoint(x: 60, y: 24)
+padStroke.begin(at: landing, followsTap: false)
+check("ordinary single tap", padStroke.end(at: landing).isEmpty && !padStroke.suppressTap)
+padStroke.begin(at: landing, followsTap: true)
+check("second tap jitter", padStroke.end(at: CGPoint(x: 62, y: 24)).isEmpty && !padStroke.suppressTap)
+padStroke.begin(at: landing, followsTap: true)
+check("second tap presses before first motion", padStroke.move(to: CGPoint(x: 64, y: 19)) ==
+      [.press, .move(CGPoint(x: 4, y: -5))] && padStroke.suppressTap)
+check("long press cannot duplicate down", padStroke.hold().isEmpty)
+check("last delta precedes release", padStroke.end(at: CGPoint(x: 65, y: 21)) ==
+      [.move(CGPoint(x: 1, y: 2)), .release])
+check("detach after lift is inert", padStroke.end(at: nil).isEmpty)
+padStroke.begin(at: landing, followsTap: true)
+check("a fast drag may move only at lift", padStroke.end(at: .zero) ==
+      [.press, .move(CGPoint(x: -60, y: -24)), .release])
+padStroke.begin(at: landing, followsTap: false)
+check("motion does not become a hold", padStroke.move(to: CGPoint(x: 64, y: 24)) ==
+      [.move(CGPoint(x: 4, y: 0))] && padStroke.hold().isEmpty)
+padStroke.begin(at: landing, followsTap: false)
+check("stationary long press", padStroke.hold() == [.press])
+check("system cancellation releases without a jump", padStroke.end(at: nil) == [.release] && padStroke.suppressTap)
+padStroke.begin(at: landing, followsTap: true)
+check("a second finger disarms the stroke", padStroke.end(at: nil).isEmpty &&
+      padStroke.move(to: .zero).isEmpty && padStroke.hold().isEmpty)
+
+padStroke.begin(at: landing, followsTap: false)
+check("short held drag keeps the last point", padStroke.hold() == [.press] &&
+      padStroke.end(at: CGPoint(x: 62, y: 24)) == [.move(CGPoint(x: 2, y: 0)), .release])
+
 print("\(passes + fails) checks, \(fails) failed")
 exit(fails == 0 ? 0 : 1)

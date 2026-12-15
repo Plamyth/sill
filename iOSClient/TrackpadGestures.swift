@@ -282,3 +282,53 @@ struct TrackpadGestures {
         return (true, windowStreams)
     }
 }
+
+/// Relative one-finger motion. UIKit supplies the user's multi-tap grouping. Only a tap
+/// actually delivered by this pad can arm the next stroke. A stationary tap stays a click.
+struct PadStroke {
+    enum Step: Equatable {
+        case press
+        case move(CGPoint)
+        case release
+    }
+
+    private var last: CGPoint?
+    private var armed = false
+    private var moving = false
+    private(set) var pressed = false
+    private(set) var suppressTap = false
+
+    mutating func begin(at point: CGPoint, followsTap: Bool) {
+        self = PadStroke()
+        last = point
+        armed = followsTap
+    }
+
+    mutating func hold() -> [Step] {
+        guard last != nil, !pressed, !moving else { return [] }
+        pressed = true
+        suppressTap = true
+        return [.press]
+    }
+
+    mutating func move(to point: CGPoint) -> [Step] {
+        guard let last else { return [] }
+        let delta = CGPoint(x: point.x - last.x, y: point.y - last.y)
+        guard delta != .zero, pressed || moving || hypot(delta.x, delta.y) > 2 else { return [] }
+        let start = armed ? hold() : []
+        self.last = point
+        moving = true
+        suppressTap = true
+        return start + [.move(delta)]
+    }
+
+    mutating func end(at point: CGPoint?) -> [Step] {
+        var steps: [Step] = []
+        if let point { steps = move(to: point) }
+        else { suppressTap = true }
+        if pressed { steps.append(.release) }
+        last = nil
+        pressed = false
+        return steps
+    }
+}

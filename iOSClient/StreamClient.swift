@@ -7082,6 +7082,25 @@ final class StreamClient: ObservableObject {
     }
 
     #if os(iOS)
+    // One Mac cursor per presented session. All touch surfaces share this gate, including
+    // pointer events forwarded from the pad to the overlay. Releases use the original sender.
+    private var pointerStroke = PointerStroke()
+    var trackpadPermit: UUID? { visionInputPermit }
+
+    func captureSurfaceSender() -> (InputEvent) -> Void {
+        let send = captureInputSender()
+        guard let permit = visionInputPermit else { return { _ in } }
+        let contact = UUID()
+        return { [weak self] event in
+            guard let self else { return }
+            if case .pointer(let action, _, _) = event {
+                guard self.visionInputPermit == permit,
+                      self.pointerStroke.accept(action, permit: permit, contact: contact) else { return }
+            }
+            send(event)
+        }
+    }
+
     func captureInputSender() -> (InputEvent) -> Void {
         guard !isSecondaryScene || secondaryPhysicalInputReady else { return { _ in } }
         guard !deviceInputHeld, appInForeground, active != .none, let expected = connection,

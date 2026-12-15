@@ -301,6 +301,34 @@ final class DeviceIdleTimer {
     #endif
 }
 
+enum ExternalPictureFit {
+    case window, screen
+
+    static func option(external: Bool, situation: FullScreenPolicy.Situation) -> Self? {
+        guard external, !situation.somethingOpen else { return nil }
+        switch FullScreenPolicy.mustShow(situation) {
+        case nil: return .screen
+        case .window: return .window
+        default: return nil
+        }
+    }
+}
+
+private struct ExternalFitAction: EnvironmentKey {
+    static let defaultValue: ExternalFitAction? = nil
+    let mode: ExternalPictureFit
+    let scale: () -> CGFloat
+    let magnify: (CGFloat, CGPoint) -> Void
+    let perform: () -> Void
+}
+
+private extension EnvironmentValues {
+    var externalFit: ExternalFitAction? {
+        get { self[ExternalFitAction.self] }
+        set { self[ExternalFitAction.self] = newValue }
+    }
+}
+
 struct StreamScreen: View {
     @ObservedObject var client: StreamClient
     @State private var canvasPresented = false
@@ -427,6 +455,8 @@ struct StreamScreen: View {
     @State private var chromeSlides = true
     /// Sill's window covers the screen (FullScreenEdges; FullScreenPolicy.offered): full screen is offered.
     @State private var coversScreen = true
+    @State private var externalScreenID: ObjectIdentifier?
+    @State private var fittingExternalWindow = false
     /// The window's safe area while the controls last showed (its status bar's room included): where the swipe
     /// in's preview lays them out, so they land where the shown layout puts them; nil before any was read.
     @State private var shownInsets: FullScreenPolicy.Insets? = nil
@@ -534,11 +564,12 @@ struct StreamScreen: View {
             // Full screen (docs/full-screen-plan.md): while hidden this reader takes the whole screen (the
             // safe area ignored), and the picture goes in the room FullScreenPolicy gives (clear of the
             // sensor housing, down to the bottom edge; above the fold in the Duo's laptop pose).
-            let hidden = chromeHidden
+            let hidden = chromeHidden || fittingExternalWindow
             let insets = deviceInsets(geo)
-            let room = FullScreenPolicy.room(size: geo.size, insets: insets, choice: Self.roomChoice,
-                                             topIsStatusBar: !DuoLayout.phoneArrangement,
-                                             foldTop: posture.info(in: geo.size).horizontalBand?.minY)
+            let room = fittingExternalWindow ? CGRect(origin: .zero, size: geo.size)
+                : FullScreenPolicy.room(size: geo.size, insets: insets, choice: Self.roomChoice,
+                                        topIsStatusBar: !DuoLayout.phoneArrangement,
+                                        foldTop: posture.info(in: geo.size).horizontalBand?.minY)
             // The same room measured whether the controls show or not, for the Mac's Virtual Desktop (`Viewport.room`).
             let hiddenRoom = FullScreenPolicy.hiddenRoom(reader: geo.size, readerInsets: Self.insets(geo.safeAreaInsets), insets: insets,
                                                          choice: Self.roomChoice, topIsStatusBar: !DuoLayout.phoneArrangement,
@@ -686,7 +717,8 @@ struct StreamScreen: View {
             // display gives the picture the status bar's strip in every pose.
             .duoFold(posture, size: geo.size, screen: "stream screen")
             .duoStatusBar(posture, size: geo.size)
-            .modifier(FullScreenSystem(hidden: hidden))
+            .modifier(FullScreenSystem(hidden: chromeHidden))
+            .environment(\.externalFit, externalFitAction)
             .environment(\.largerPictureOffered, offersLarger)
             // Whether the Mac takes a pinch, for every trackpad on this screen (TrackpadView: Pinch's Zoom on ‹Mac›).
             .environment(\.macTakesPinch, PinchRouting.macTakes(client.hostPinch))
@@ -707,14 +739,22 @@ struct StreamScreen: View {
         }
         // The Dock consumes layout space; the picture and its sole input view receive the same smaller region.
         .safeAreaInset(edge: .bottom, spacing: 0) {
-            if !client.dockApps.isEmpty {
-                RemoteDock(client: client)
-                    .padding(.horizontal, 18)
-                    .padding(.vertical, 8)
-                    .background(Color.black)
-                    .opacity(settingsOpen ? 0 : 1)
-                    .allowsHitTesting(!overlayShown && tour == nil && !settingsOpen)
-                    .accessibilityHidden(settingsOpen)
+            if fittingExternalWindow {
+                Button("조작 버튼 표시", systemImage: "arrow.down.right.and.arrow.up.left") {
+                    showChrome(by: "external window")
+                }
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("restoreExternalWindowControls")
+            } else if !(chromeHidden && externalScreenID != nil) {
+                if !client.dockApps.isEmpty {
+                    RemoteDock(client: client)
+                        .padding(.horizontal, 18)
+                        .padding(.vertical, 8)
+                        .background(Color.black)
+                        .opacity(settingsOpen ? 0 : 1)
+                        .allowsHitTesting(!overlayShown && tour == nil && !settingsOpen)
+                        .accessibilityHidden(settingsOpen)
+                }
             }
         }
         .background(Color.black)
@@ -857,8 +897,18 @@ struct StreamScreen: View {
         // Full screen: the interface comes back by itself whenever something needs it (FullScreenPolicy.mustShow).
         // Shake to Show Controls turned on or off (Settings): Shake to Undo follows while hidden.
         .onChange(of: shakeShowsControls) { _, _ in applyShakeToUndo() }
+        .onReceive(client.displayView.$externalScreenID.receive(on: RunLoop.main)) { id in
+            guard id != externalScreenID else { return }
+            if externalScreenID != nil {
+                zoom.reset()
+                showChrome(by: "display changed", person: false)
+            }
+            externalScreenID = id
+        }
         .onChange(of: FullScreenPolicy.mustShow(fullScreenSituation)) { _, reason in
-            if let reason, chrome != .shown { showChrome(by: reason.rawValue, person: false) }
+            if let reason, chrome != .shown || (fittingExternalWindow && reason != .window) {
+                showChrome(by: reason.rawValue, person: false)
+            }
         }
         // The stream rate follows the panel (`StreamClient.wantedFPS`): re-send when Low Power Mode
         // toggles or the screen's mode changes. Both notifications can arrive off the main thread.
@@ -1469,6 +1519,35 @@ struct StreamScreen: View {
     /// The interface is hidden (docs/full-screen-plan.md): the picture alone, in the screen's room.
     private var chromeHidden: Bool { chrome == .hidden }
 
+    private var externalFitAction: ExternalFitAction? {
+        guard let id = externalScreenID, !fittingExternalWindow, !chromeHidden,
+              let mode = ExternalPictureFit.option(external: true, situation: fullScreenSituation) else { return nil }
+        func currentScreen() -> UIScreen? {
+            guard let screen = client.displayView.window?.windowScene?.screen,
+                  ObjectIdentifier(screen) == id, client.displayView.externalScreenID == id,
+                  ExternalPictureFit.option(external: true, situation: fullScreenSituation) == mode else { return nil }
+            return screen
+        }
+        return ExternalFitAction(mode: mode, scale: { [zoom] in zoom.zoom.scale }, magnify: { scale, alignment in
+            guard let screen = currentScreen() else { return }
+            var picture = zoom.zoom
+            let rect = HEVCDisplayView.videoRect(in: CGRect(origin: .zero, size: picture.pane),
+                                                 videoSize: client.videoSize, screenScale: screen.scale)
+            picture.setPictureScale(scale, alignment: alignment, videoRect: rect)
+            zoom.set(picture)
+            client.noteAction()
+        }) {
+            guard currentScreen() != nil else { return }
+            switch mode {
+            case .screen:
+                hideChrome(by: "external screen")
+            case .window:
+                fittingExternalWindow = true
+                client.noteAction()
+            }
+        }
+    }
+
     /// Full screen's edges on the window: the swipe in from the left edge and the pointer at the edge while the
     /// interface is hidden (while it shows nothing of full screen's listens), the shake, whether the window
     /// covers the screen, and its safe area.
@@ -1590,6 +1669,11 @@ struct StreamScreen: View {
     /// Brings the interface back: the swipe in, a shake, an assistive technology, the pointer at the edge, the
     /// harness, or by itself (`person` false: FullScreenPolicy.mustShow).
     private func showChrome(by why: String, person: Bool = true) {
+        if fittingExternalWindow {
+            fittingExternalWindow = false
+            if person { client.noteAction() }
+            return
+        }
         guard chrome != .shown else { return }
         hintFade?.cancel()
         hintFade = nil
@@ -2173,7 +2257,9 @@ struct StreamScreen: View {
     }
 
     /// The stream panel's shape: rounded inside its margin, square while full screen.
-    private func streamShape(_ hidden: Bool) -> RoundedRectangle { RoundedRectangle(cornerRadius: hidden ? 0 : 12, style: .continuous) }
+    private func streamShape(_ hidden: Bool) -> RoundedRectangle {
+        RoundedRectangle(cornerRadius: hidden || externalScreenID != nil ? 0 : 12, style: .continuous)
+    }
 
     /// Under the bar: the stream panel and the drawer (Settings covers the whole screen: StreamScreen's `body`).
     /// In the swipe in's preview, nothing at
@@ -2219,7 +2305,7 @@ struct StreamScreen: View {
                              macHasISOKeys: { ISOKeys.macHasThem(keyRepeat: client.hostKeyRepeat) },
                              readZoom: { [zoom] in zoom.zoom },
                              writeZoom: { [zoom] in zoom.set($0) },
-                             captureInputSender: { client.captureInputSender() })
+                             captureInputSender: { client.captureSurfaceSender() })
                 // Trackpad mode (TouchMode, #178): the whole picture is the Mac's trackpad, over the input view,
                 // which still takes the Pencil, iPadOS's pointer and the keyboard (`pointerTouch`). Its clicks carry
                 // the key row's latch and lock as the input view's touches do: none here, on the device's side (#268).
@@ -2240,7 +2326,14 @@ struct StreamScreen: View {
                                  pointerTouch: { [overlay] in overlay.view?.takePointerTouch($0, $1, with: $2) },
                                  // A palm resting here while the Pencil draws on the picture under it (PenStrokes.Palm, #175) says nothing.
                                  fingersSilent: { client.fingersSilent(strokeBeganAt: $0) },
-                                 captureInputSender: { client.captureInputSender() })
+                                 currentPermit: { client.trackpadPermit },
+                                 captureInputSender: { client.captureSurfaceSender() })
+                        .environment(\.trackpadFollow, externalScreenID == nil ? TrackpadFollow() : TrackpadFollow(
+                            zoom: { [zoom] in zoom.zoom },
+                            follow: { [zoom, client] point in
+                                zoom.followTrackpadPointer(point, videoSize: client.videoSize,
+                                                          screenScale: client.displayView.window?.windowScene?.screen.scale)
+                            }))
                 }
             }
             // Full screen's letterbox is black, as a film's; the panel's own grey otherwise.
@@ -2541,6 +2634,7 @@ struct IPadWorkspaceMenu: View {
 }
 
 private struct IPadWorkspaceMenuTrigger: UIViewRepresentable {
+    @Environment(\.externalFit) private var externalFit
     @Environment(\.workspaceControlWindow) private var workspaceControlWindow
     let settingsOpen: Bool
     let openSettings: () -> Void
@@ -2555,7 +2649,6 @@ private struct IPadWorkspaceMenuTrigger: UIViewRepresentable {
         button.backgroundColor = .clear
         button.isAccessibilityElement = true
         button.accessibilityTraits = .button
-        button.accessibilityLabel = "더 보기. 설정, 그림판, 업데이트"
         button.accessibilityIdentifier = "workspaceOverflow"
         updateUIView(button, context: context)
         return button
@@ -2570,10 +2663,45 @@ private struct IPadWorkspaceMenuTrigger: UIViewRepresentable {
             UIAction(title: "그림판", image: UIImage(systemName: "pencil.tip.crop.circle"), attributes: attributes) { _ in openCanvas() },
             UIAction(title: "업데이트", image: UIImage(systemName: "arrow.down.app"), attributes: attributes) { _ in openAppUpdate() }
         ]
+        if let externalFit {
+            let action = UIAction(title: externalFit.mode == .screen ? "외장 화면 맞춤" : "외장 창에 맞춤",
+                                  image: UIImage(systemName: "arrow.up.left.and.arrow.down.right")) { _ in
+                externalFit.perform()
+            }
+            if externalFit.mode == .window { action.subtitle = "창 최대화는 iPadOS 창 메뉴에서 할 수 있습니다." }
+            actions.append(action)
+            actions.append(zoomMenu(externalFit))
+        }
+        button.accessibilityLabel = externalFit == nil ? "더 보기. 설정, 그림판, 업데이트" : "더 보기. 설정, 그림판, 업데이트, 외장 맞춤, 영상 확대"
         if let workspaceControlWindow {
             actions.append(UIAction(title: "공유 제어 창 열기", image: UIImage(systemName: "rectangle.on.rectangle")) { _ in workspaceControlWindow() })
         }
         button.menu = UIMenu(children: actions)
+    }
+
+    private func zoomMenu(_ fit: ExternalFitAction) -> UIMenu {
+        // A pinch can change the scale without rebuilding the toolbar.
+        let choices = UIDeferredMenuElement.uncached { completion in
+            let current = fit.scale()
+            var items: [UIMenuElement] = [100, 125, 150, 200].map { percent in
+                let factor = CGFloat(percent) / 100
+                return UIAction(title: percent == 100 ? "100% · 원래 크기" : "\(percent)%",
+                                state: abs(current - factor) < 0.001 ? .on : .off) { _ in
+                    fit.magnify(factor, CGPoint(x: 0.5, y: 0.5))
+                }
+            }
+            if current > 1 {
+                let positions = ["왼쪽 위", "위쪽", "오른쪽 위", "왼쪽", "가운데", "오른쪽", "왼쪽 아래", "아래쪽", "오른쪽 아래"]
+                let moves = positions.enumerated().map { index, title in
+                    UIAction(title: title) { _ in
+                        fit.magnify(current, CGPoint(x: CGFloat(index % 3) / 2, y: CGFloat(index / 3) / 2))
+                    }
+                }
+                items.append(UIMenu(title: "확대 위치", children: moves))
+            }
+            completion(items)
+        }
+        return UIMenu(title: "영상 확대", image: UIImage(systemName: "plus.magnifyingglass"), children: [choices])
     }
 }
 

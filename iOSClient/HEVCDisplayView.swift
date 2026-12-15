@@ -206,8 +206,20 @@ final class HEVCDisplayView: UIView {
         })
     }
 
+    @Published private(set) var externalScreenID: ObjectIdentifier?
+
+    private func updateDisplay() {
+        #if os(iOS)
+        guard let screen = window?.windowScene?.screen else { return }
+        let external = UIDevice.current.userInterfaceIdiom == .pad && screen !== UIScreen.main && screen.mirrored == nil
+        let id = external ? ObjectIdentifier(screen) : nil
+        if externalScreenID != id { externalScreenID = id }
+        #endif
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
+        updateDisplay()
         // A standalone layer renders at 1× unless told otherwise; the arrow should be crisp.
         cursorLayer.contentsScale = traitCollection.displayScale
         if canRenderNativeMedia { restoreNativePresentation(newActivation: true) }
@@ -216,6 +228,7 @@ final class HEVCDisplayView: UIView {
 
     override func layoutSubviews() {
         super.layoutSubviews()
+        updateDisplay()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         nativeLayer?.frame = bounds

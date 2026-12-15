@@ -51,6 +51,19 @@ struct StreamZoom: Equatable, Sendable {
         offset = .zero
     }
 
+    /// Absolute menu zoom. Align the picture, not its letterbox, with the chosen pane edge.
+    mutating func setPictureScale(_ target: CGFloat, alignment: CGPoint, videoRect: CGRect) {
+        guard (Self.minScale...Self.maxScale).contains(target) else { return }
+        if target == Self.minScale { reset(); return }
+        guard !videoRect.isEmpty, pane.width > 0, pane.height > 0 else { return }
+        let x = videoRect.width * target > pane.width ? alignment.x : 0.5
+        let y = videoRect.height * target > pane.height ? alignment.y : 0.5
+        let from = CGPoint(x: videoRect.minX + videoRect.width * x, y: videoRect.minY + videoRect.height * y)
+        let to = CGPoint(x: pane.width * x, y: pane.height * y)
+        reset()
+        pinch(factor: target, from: from, to: to, in: pane)
+    }
+
     /// One step of a pinch in a pane of `size`: the scale times `factor` (kept to 1×–5×), and the point
     /// of the picture that was under `from` (the fingers' last midpoint) now under `to` (their midpoint
     /// now), as far as the pane's edges allow. Reaching 1× is the whole picture, centred.

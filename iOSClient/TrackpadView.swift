@@ -31,6 +31,7 @@ struct Trackpad: View {
     /// Whether a finger stroke that began at this time says nothing: the hand that holds the Pencil
     /// rests here while it draws on the picture above (`StreamClient.fingersSilent`).
     var fingersSilent: (TimeInterval) -> Bool = { _ in false }
+    var currentPermit: () -> UUID? = { nil }
     var captureInputSender: (() -> (InputEvent) -> Void)? = nil
 
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: 22, style: .continuous) }
@@ -42,7 +43,7 @@ struct Trackpad: View {
             TrackpadView(send: send, setPointer: setPointer, feed: feed, onFingers: onFingers,
                          latched: latched, onModifiersConsumed: onModifiersConsumed, locked: locked,
                          verticalSpan: verticalSpan, sendGesture: sendGesture, fingersSilent: fingersSilent,
-                         captureInputSender: captureInputSender)
+                         currentPermit: currentPermit, captureInputSender: captureInputSender)
             VStack {
                 Spacer(minLength: 0)
                 Text("드래그하면 포인터가 이동합니다. 탭하면 클릭하고, 두 손가락으로 스크롤합니다.")
@@ -124,6 +125,7 @@ struct TrackpadView: UIViewRepresentable {
     /// picture's input view (`InputOverlayView.takePointerTouch`), which takes them where they point.
     var pointerTouch: (UITouch.Phase, UITouch, UIEvent?) -> Void = { _, _, _ in }
     var fingersSilent: (TimeInterval) -> Bool = { _ in false }
+    var currentPermit: () -> UUID? = { nil }
     var captureInputSender: (() -> (InputEvent) -> Void)? = nil
 
     func makeUIView(context: Context) -> TrackpadSurface {
@@ -133,6 +135,7 @@ struct TrackpadView: UIViewRepresentable {
         view.setPointer = setPointer
         view.feed = feed
         view.onFingers = onFingers
+        view.currentPermit = currentPermit
         view.captureInputSender = captureInputSender
         return view
     }
@@ -140,6 +143,7 @@ struct TrackpadView: UIViewRepresentable {
     func updateUIView(_ uiView: TrackpadSurface, context: Context) {
         uiView.send = send
         uiView.picture = context.environment.trackpadFollow
+        uiView.currentPermit = currentPermit
         uiView.captureInputSender = captureInputSender
         uiView.setPointer = setPointer
         uiView.feed = feed
@@ -162,10 +166,16 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
     /// Follow the Pointer's link to the picture (TrackpadFollow: its zoom, and its follow), from the stream
     /// screen's environment at each update; `moveCursor` reads it with the switch (StreamZoom.FollowPointer).
     var picture = TrackpadFollow()
+    var currentPermit: () -> UUID? = { nil }
     var captureInputSender: (() -> (InputEvent) -> Void)?
     private var recognizerInputs: [ObjectIdentifier: (InputEvent) -> Void] = [:]
     private var dragSender: ((InputEvent) -> Void)?
-    private var dragOwner: ObjectIdentifier?
+    private var previousTap: UUID?
+    private var landingPermit: UUID?
+    private var stroke = PadStroke()
+    private var mouse: (id: ObjectIdentifier, point: CGPoint, secondary: Bool, send: (InputEvent) -> Void)?
+    private weak var indirectScroll: UIPanGestureRecognizer?
+    private var hoverPoint: CGPoint?
     private var scrollSender: ((InputEvent) -> Void)?
 
     private func capturedSender() -> (InputEvent) -> Void { captureInputSender?() ?? send }
@@ -260,15 +270,6 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
     // One-finger pointer motion: the tracker, from touch-down.
 
     private let tracker = FingerTracker(target: nil, action: nil)
-    /// How far a finger travels from where it landed before the pointer starts to follow. Small
-    /// enough to feel instant, big enough that a clean tap clicks without nudging the pointer
-    /// first. Past it the whole distance from touch-down counts, so no travel is lost to it.
-    private static let trackSlop: CGFloat = 2
-    /// Where the tracked finger was at the last move turned into pointer motion (its touch-down
-    /// point until it clears the slop), in this view's points.
-    private var trackLast: CGPoint = .zero
-    /// True once the tracked finger has cleared the slop.
-    private var trackLive = false
     /// Set when the pan turned this stroke into a two-finger scroll; cleared when the tracker begins
     /// the next stroke. Backs up the tracker's own second-finger check (`FingerTracker`).
     private var trackSuspended = false
@@ -289,8 +290,7 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
     private var scrollFactor: CGFloat = 1
     /// The coast after a two-finger flick. Shared engine with the direct-touch overlay.
     private let momentum = ScrollMomentum()
-    /// True between a long press's start and the finger lifting: the button is down and moves drag.
-    private var dragging = false
+    private var dragging: Bool { stroke.pressed || mouse != nil }
     /// Modifier bits currently pressed down around a click, so the ups can mirror the downs.
     private var held: KeyModifiers = []
 
@@ -342,6 +342,7 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
         twoFingerTap.numberOfTouchesRequired = 2
         twoFingerTap.delegate = self
         addGestureRecognizer(twoFingerTap)
+        tap.require(toFail: twoFingerTap)
 
         // Press and hold, then drag: the left button goes down and stays down, so a window or a
         // selection can be dragged from the pad. It has to run alongside the tracker, which is what
@@ -353,7 +354,10 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
         addGestureRecognizer(longPress)
 
         // Only counts: it never recognizes, takes no touch from anyone and delays nothing.
-        fingerCounter.onCount = { [weak self] n in self?.onFingers(n) }
+        fingerCounter.onCount = { [weak self] n in
+            if n >= 2 { self?.cancelStroke() }
+            self?.onFingers(n)
+        }
         fingerCounter.delegate = self
         addGestureRecognizer(fingerCounter)
 
@@ -367,14 +371,23 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
         strokes.onGesture = { [weak self] gesture, fingers in self?.gestureDecided(gesture, fingers: fingers) }
         addGestureRecognizer(strokes)
 
-        // Over the picture, fingers alone (`overPicture`): a recognizer that does not take a touch neither cancels
-        // nor delays it, so the Pencil's and the pointer's reach the touch callbacks below whole. The stroke
-        // observer takes direct touches only already, and hears the rest only to end a silence.
-        if overPicture {
-            for recognizer in [tracker, pan, tap, twoFingerTap, longPress, fingerCounter] as [UIGestureRecognizer] {
-                recognizer.allowedTouchTypes = Self.fingerTouchTypes
+        // Pointer button transitions have their own touch lifetime, including on the lower pad.
+        for recognizer in [tracker, pan, tap, twoFingerTap, longPress, fingerCounter] as [UIGestureRecognizer] {
+            recognizer.allowedTouchTypes = overPicture ? Self.fingerTouchTypes :
+                Self.fingerTouchTypes + [NSNumber(value: UITouch.TouchType.pencil.rawValue)]
+        }
+        tracker.fingersOnly = true
+        if !overPicture {
+            let hover = UIHoverGestureRecognizer(target: self, action: #selector(mouseHover))
+            hover.allowedTouchTypes = [NSNumber(value: UITouch.TouchType.indirectPointer.rawValue)]
+            addGestureRecognizer(hover)
+            for mask in [UIScrollTypeMask.continuous, .discrete] {
+                let scroll = UIPanGestureRecognizer(target: self, action: #selector(mouseScroll))
+                scroll.allowedScrollTypesMask = mask
+                scroll.allowedTouchTypes = hover.allowedTouchTypes
+                scroll.maximumNumberOfTouches = 0
+                addGestureRecognizer(scroll)
             }
-            tracker.fingersOnly = true
         }
     }
 
@@ -384,19 +397,90 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
         .filter { TouchMode.taker(TouchMode.Arrival(touch: $0)) == .trackpad }
         .map { NSNumber(value: $0.rawValue) }
 
-    /// Whether `touch` is this pad's: every touch on the on-screen trackpad; over the picture, a finger's.
     private func isPads(_ touch: UITouch) -> Bool {
-        !overPicture || TouchMode.taker(TouchMode.Arrival(touch: touch.type)) == .trackpad
+        if !overPicture { return touch.type != .indirectPointer }
+        return TouchMode.taker(TouchMode.Arrival(touch: touch.type)) == .trackpad
     }
 
-    /// Over the picture, the touches that are not a finger's go on to the picture's input view (`pointerTouch`), in
-    /// their phase; the rest, the pad's, are returned. On the on-screen trackpad every touch is returned.
     private func handOn(_ phase: UITouch.Phase, _ touches: Set<UITouch>, _ event: UIEvent?) -> Set<UITouch> {
-        guard overPicture else { return touches }
         let others = touches.filter { !isPads($0) }
-        guard !others.isEmpty else { return touches }
-        for touch in others { pointerTouch(phase, touch, event) }
+        for touch in others {
+            if overPicture { pointerTouch(phase, touch, event) }
+            else { mouseTouch(phase, touch, event) }
+        }
         return touches.subtracting(others)
+    }
+
+    @objc private func mouseHover(_ gesture: UIHoverGestureRecognizer) {
+        guard !dragging, !trackerDriving, !scrolling,
+              gesture.state == .began || gesture.state == .changed else { hoverPoint = nil; return }
+        let point = gesture.location(in: self)
+        if gesture.state == .changed, let old = hoverPoint, point != old {
+            previousTap = nil
+            moveCursor(dx: point.x - old.x, dy: point.y - old.y)
+        }
+        hoverPoint = point
+    }
+
+    @objc private func mouseScroll(_ gesture: UIPanGestureRecognizer) {
+        let continuous = gesture.allowedScrollTypesMask == .continuous
+        if gesture.state == .began {
+            guard !dragging, !trackerDriving, !scrolling, indirectScroll == nil else { return }
+            hoverPoint = nil
+            previousTap = nil
+            indirectScroll = gesture
+            momentum.stop()
+            let send = capturedSender()
+            if continuous { beginScroll(using: send) }
+            else { scrollSender = send }
+            // iPadOS has already applied the hardware scrolling preference.
+            scrollFactor = 1
+        }
+        guard gesture === indirectScroll else { return }
+        if gesture.state == .began || gesture.state == .changed || gesture.state == .ended {
+            let delta = gesture.translation(in: self)
+            gesture.setTranslation(.zero, in: self)
+            if delta != .zero { scroll(dx: delta.x, dy: delta.y) }
+        }
+        if gesture.state == .ended || gesture.state == .cancelled || gesture.state == .failed {
+            if continuous { endScroll(momentumVelocity: gesture.state == .ended ? gesture.velocity(in: self) : nil) }
+            else { scrollSender = nil }
+            indirectScroll = nil
+        }
+    }
+
+    // On the separate pad a hardware click acts at the virtual cursor, with relative drag motion.
+    private func mouseTouch(_ phase: UITouch.Phase, _ touch: UITouch, _ event: UIEvent?) {
+        let point = touch.location(in: self)
+        let id = ObjectIdentifier(touch)
+        if phase == .began {
+            guard !dragging, !scrolling, !trackerDriving, indirectScroll == nil else { return }
+            hoverPoint = nil
+            previousTap = nil
+            momentum.stop()
+            let secondary = event?.buttonMask.contains(.secondary) == true
+            let send = capturedSender()
+            mouse = (id, point, secondary, send)
+            catchUp()
+            setPointer(cursor)
+            pressModifiers(using: send)
+            send(.pointer(secondary ? .rightDown : .leftDown, x: cursor.x, y: cursor.y))
+            return
+        }
+        guard let held = mouse, held.id == id else { return }
+        if (phase == .moved || phase == .ended), point != held.point {
+            moveCursor(dx: point.x - held.point.x, dy: point.y - held.point.y, using: held.send)
+            mouse?.point = point
+        }
+        if phase == .ended || phase == .cancelled { releaseMouse() }
+    }
+
+    private func releaseMouse() {
+        guard let held = mouse else { return }
+        mouse = nil
+        held.send(.pointer(held.secondary ? .rightUp : .leftUp, x: cursor.x, y: cursor.y))
+        releaseModifiers(using: held.send)
+        consumeLatch()
     }
 
     required init?(coder: NSCoder) { fatalError() }
@@ -405,7 +489,9 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
                            shouldRecognizeSimultaneouslyWith other: UIGestureRecognizer) -> Bool { true }
 
     func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {
+        guard mouse == nil, indirectScroll == nil else { return false }
         if gestureRecognizer.numberOfTouches == 0 {
+            if gestureRecognizer === tracker { landingPermit = currentPermit() }
             recognizerInputs[ObjectIdentifier(gestureRecognizer)] = capturedSender()
         }
         return true
@@ -469,34 +555,63 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
     /// Once a second finger joins, this stroke's motion belongs to the pan (scroll, then one-finger
     /// moves after a lift, with its own rebase) until every finger is up.
     @objc private func handleTrack() {
-        guard !strokes.silent, !palm else { return }
+        defer {
+            if tracker.state == .ended || tracker.state == .cancelled || tracker.state == .failed {
+                recognizerInputs.removeValue(forKey: ObjectIdentifier(tracker))
+            }
+        }
+        guard !strokes.silent, !palm, !tracker.sawSecondFinger, mouse == nil else {
+            cancelStroke()
+            return
+        }
         switch tracker.state {
         case .began:
-            _ = sender(for: tracker)
+            hoverPoint = nil
             trackSuspended = false
-            trackLive = false
-            trackLast = tracker.location(in: self)
-            // The pad over the picture with full screen's controls hidden: the swipe in held this stroke while it
-            // judged it (EdgeRecognizers.heldLanding), so the tracker begins only as it lets the stroke go, up to
-            // 8 pt on. The pointer carries the travel from where the finger landed, as an unheld stroke's does.
+            var start = tracker.landing
             if overPicture, let window, let held = EdgeRecognizers.heldLanding(in: window) {
-                trackLast = convert(held, from: window)
+                start = convert(held, from: window)
             }
+            let follows = tracker.tapCount > 1 && previousTap != nil &&
+                previousTap == landingPermit && landingPermit == currentPermit()
+            previousTap = nil
+            dragSender = sender(for: tracker)
+            stroke.begin(at: start, followsTap: follows)
         case .changed:
-            guard trackerDriving else { return }
-            let location = tracker.location(in: self)
-            if !trackLive {
-                guard hypot(location.x - trackLast.x, location.y - trackLast.y) > Self.trackSlop else { return }
-                trackLive = true
+            if trackerDriving { applyStroke(stroke.move(to: tracker.location(in: self))) }
+        case .ended:
+            applyStroke(stroke.end(at: trackSuspended ? nil : tracker.lift))
+            dragSender = nil
+        case .cancelled, .failed: cancelStroke()
+        default: break
+        }
+    }
+
+    private func cancelStroke() {
+        previousTap = nil
+        applyStroke(stroke.end(at: nil))
+        dragSender = nil
+    }
+
+    private func applyStroke(_ steps: [PadStroke.Step]) {
+        guard let send = dragSender else { return }
+        for step in steps {
+            switch step {
+            case .press:
+                momentum.stop()
+                clickHaptic.impactOccurred(intensity: 1)
+                catchUp()
+                setPointer(cursor)
+                pressModifiers(using: send)
+                send(.pointer(.leftDown, x: cursor.x, y: cursor.y))
+            case .move(let delta):
+                moveCursor(dx: delta.x, dy: delta.y, using: send)
+            case .release:
+                send(.pointer(.leftUp, x: cursor.x, y: cursor.y))
+                releaseModifiers(using: send)
+                consumeLatch()
+                clickHaptic.impactOccurred(intensity: 0.5)
             }
-            let dx = location.x - trackLast.x
-            let dy = location.y - trackLast.y
-            trackLast = location
-            guard dx != 0 || dy != 0 else { return }
-            moveCursor(dx: dx, dy: dy, using: sender(for: tracker))
-        default:
-            trackLive = false
-            recognizerInputs.removeValue(forKey: ObjectIdentifier(tracker))
         }
     }
 
@@ -675,11 +790,13 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
         if window == nil {
             // This device's pointer is left alone: it outlives this view across a rotation.
             momentum.stop()
-            // A drag the pad is taken away in the middle of (a rotation) has ended by now: UIKit
-            // cancels the long press before the pad leaves its window, and its end (`handleLongPress`)
-            // sends the button's up and the modifiers' and spends the latch (a rig on a private
-            // simulator, 2026-09-27: the removal animated or not, the touch cancelled first, the long
-            // press taken off the pad first).
+            if scrolling { endScroll(momentumVelocity: nil) }
+            indirectScroll = nil
+            scrollSender = nil
+            hoverPoint = nil
+            cancelStroke()
+            releaseMouse()
+            recognizerInputs.removeAll()
             #if DEBUG
             if InputScript.pad === self { InputScript.pad = nil }
             #endif
@@ -696,53 +813,31 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
     }
 
     @objc private func handleTap(_ gesture: UITapGestureRecognizer) {
-        guard !strokes.silent, !palm else { return }
+        // UIKit can recognize a tap before dispatching the tracker's last action.
+        if let lift = tracker.lift, !tracker.sawSecondFinger, !trackSuspended, !palm, !strokes.silent {
+            applyStroke(stroke.move(to: lift))
+        }
+        guard !strokes.silent, !palm, !dragging, !stroke.suppressTap, !tracker.sawSecondFinger else { return }
         let send = sender(for: gesture)
+        previousTap = landingPermit == currentPermit() ? landingPermit : nil
         recognizerInputs.removeValue(forKey: ObjectIdentifier(gesture))
         click(down: .leftDown, up: .leftUp, using: send)
     }
 
     /// Two fingers is the right button, the way a Mac trackpad's secondary click works.
     @objc private func handleTwoFingerTap(_ gesture: UITapGestureRecognizer) {
-        guard !strokes.silent, !pinchedThisStroke, !palm else { return }
+        previousTap = nil
+        guard !strokes.silent, !pinchedThisStroke, !palm, !dragging else { return }
         let send = sender(for: gesture)
         recognizerInputs.removeValue(forKey: ObjectIdentifier(gesture))
         click(down: .rightDown, up: .rightUp, using: send)
     }
 
     @objc private func handleLongPress(_ gesture: UILongPressGestureRecognizer) {
-        guard !strokes.silent, !palm else { return }
-        switch gesture.state {
-        case .began:
-            let send = sender(for: gesture)
-            dragSender = send
-            dragOwner = ObjectIdentifier(gesture)
-            dragging = true
-            // Firmer than a click: the button is now held down.
-            clickHaptic.impactOccurred(intensity: 1.0)
-            catchUp()
-            setPointer(cursor)
-            pressModifiers(using: send)
-            send(.pointer(.leftDown, x: cursor.x, y: cursor.y))
-        case .ended, .cancelled, .failed:
-            guard dragging, dragOwner == ObjectIdentifier(gesture), let send = dragSender else {
-                recognizerInputs.removeValue(forKey: ObjectIdentifier(gesture))
-                return
-            }
-            dragging = false
-            dragSender = nil
-            dragOwner = nil
-            recognizerInputs.removeValue(forKey: ObjectIdentifier(gesture))
-            // Softer: the button coming back up.
-            clickHaptic.impactOccurred(intensity: 0.5)
-            catchUp()
-            setPointer(cursor)
-            send(.pointer(.leftUp, x: cursor.x, y: cursor.y))
-            releaseModifiers(using: send)
-            consumeLatch()
-        default:
-            break
-        }
+        // The tracker handles both kinds of drag through the actual lift, including its
+        // last point. The long press only supplies the stationary hold threshold.
+        guard gesture.state == .began, trackerDriving, !strokes.silent, !palm else { return }
+        applyStroke(stroke.hold())
     }
 
     // MARK: - Three fingers
@@ -1004,6 +1099,14 @@ private final class FingerCounter: UIGestureRecognizer, WatchesTouchesOnly {
 /// so the count is taken here, from the view's own touches, before the superclass sees the new one.
 private final class FingerTracker: UILongPressGestureRecognizer {
     private(set) var sawSecondFinger = false
+    private(set) var tapCount = 0
+    private(set) var landing = CGPoint.zero
+    private(set) var lift: CGPoint?
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        if !sawSecondFinger { lift = touches.first?.location(in: view) }
+        super.touchesEnded(touches, with: event)
+    }
     /// The pad over the picture (`TrackpadSurface.overPicture`): only the kinds of touch it takes count, so the
     /// Apple Pencil resting on the picture, which goes on to it, is no second finger.
     var fingersOnly = false
@@ -1014,6 +1117,10 @@ private final class FingerTracker: UILongPressGestureRecognizer {
                                                           && (!fingersOnly || allowedTouchTypes.contains(NSNumber(value: $0.type.rawValue))) }),
            down.count >= 2 {
             sawSecondFinger = true
+        } else if let touch = touches.first {
+            landing = touch.location(in: view)
+            tapCount = touch.type == .direct ? touch.tapCount : 0
+            lift = nil
         }
         super.touchesBegan(touches, with: event)
     }
@@ -1115,5 +1222,25 @@ extension EnvironmentValues {
     var macTakesPinch: Bool {
         get { self[MacTakesPinchKey.self] }
         set { self[MacTakesPinchKey.self] = newValue }
+    }
+}
+
+/// A rejected click must never release another input surface's ongoing drag.
+struct PointerStroke {
+    private var owner: (permit: UUID, contact: UUID, up: PointerAction)?
+
+    mutating func accept(_ action: PointerAction, permit: UUID, contact: UUID) -> Bool {
+        if owner?.permit != permit { owner = nil }
+        switch action {
+        case .leftDown, .rightDown:
+            guard owner == nil else { return false }
+            owner = (permit, contact, action == .leftDown ? .leftUp : .rightUp)
+        case .move:
+            return owner == nil || owner?.contact == contact
+        case .leftUp, .rightUp:
+            guard owner?.contact == contact, owner?.up == action else { return false }
+            owner = nil
+        }
+        return true
     }
 }
