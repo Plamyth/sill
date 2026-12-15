@@ -114,10 +114,11 @@ struct ClipboardPasteButton: View {
         let away = client.clipboardAway
         let peer = client.connection
         PasteButton(supportedContentTypes: images ? [.plainText, .image] : [.plainText]) { providers in
+            guard let target = client.clipboardTarget else { return }
             Self.read(providers, images: images, cap: ClipboardPolicy.imageCap(away: away)) { strings, image in
                 // On the main thread whatever queue the system hands it on.
                 DispatchQueue.main.async {
-                    guard let peer, client.connection === peer else { return }
+                    guard let peer, client.connection === peer, target == client.clipboardTarget else { return }
                     if let strings { client.sendClipboard(strings) }
                     else { client.sendClipboardImage(image, away: away || client.clipboardAway) }
                 }

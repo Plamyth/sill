@@ -174,7 +174,7 @@ final class StreamClient: ObservableObject {
             self?.includePlaybackInNextRecording = false
         })
 
-    private func playRemoteAudioPacket(_ packet: Data, requestID: UUID) {
+    func playRemoteAudioPacket(_ packet: Data, requestID: UUID, recording: RemoteAudioPlayer.RecordingTap? = nil) {
         #if os(iOS)
         guard desiredAudioPermits(.playback) else { return }
         #endif
@@ -185,7 +185,7 @@ final class StreamClient: ObservableObject {
         #else
         let admission: IPadAudioAdmission.Ticket? = nil
         #endif
-        remoteAudio.receive(packet, subscription: requestID, admission: admission) { [weak self] event in
+        remoteAudio.receive(packet, subscription: requestID, admission: admission, recording: recording) { [weak self] event in
             self?.remoteAudioControl.playerChanged(event, requestID: requestID, from: origin)
         }
     }
@@ -2238,6 +2238,14 @@ final class StreamClient: ObservableObject {
     var clipboardAppActive = UIApplication.shared.applicationState == .active
     /// A Paste waiting for the pong that says the Mac has read it (ClipboardPolicy.receiptLength), and
     /// its timeout (`receiptWait`).
+    var clipboardTarget: ClipboardTarget? {
+        guard connected, moving == nil, let connection else { return nil }
+        return ClipboardTarget(peer: ObjectIdentifier(connection), source: active, display: activeDisplayID,
+                               inventory: displayInventoryID, binding: visionInputBinding,
+                               permit: !deviceInputHeld && sceneInFront && appInForeground && visionInputBinding.isConfirmed
+                                   ? visionInputPermit : nil)
+    }
+
     var clipboardReceipt: ClipboardReceipt?
     var clipboardReceiptExpiry: DispatchWorkItem?
     /// Whether the Mac takes an Apple Pencil as a pen (`WindowList.pencil`); nil from a Mac before it.

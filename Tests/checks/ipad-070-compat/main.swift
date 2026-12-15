@@ -70,11 +70,16 @@ check(debt.release(on: a).isEmpty && !debt.permits(delta, on: a), "balanced rele
 let raw = Array(repeating: [Int16.min, Int16.max], count: 480).flatMap { $0 }
 let packet = raw.withUnsafeBufferPointer { AudioPacket.pack(sampleRate: 48_000, channels: 2, samples: $0) }
 let pcm = AudioPacket.unpack(packet)!
-let split = RecordedSound.stereo(samples: pcm.samples, rate: pcm.sampleRate, channels: pcm.channels)!
+let floats = raw.map { Float($0) / 32768 }
+let split = RecordedSound.stereo(samples: pcm.samples.map { Float($0) / 32768 }, rate: pcm.sampleRate, channels: pcm.channels)!
 check(split.left.count == 480 && split.left.first == -1 && split.right.last == Float(Int16.max) / 32768, "stereo PCM")
-check(RecordedSound.stereo(samples: Array(raw.dropLast()), rate: 48_000, channels: 2) == nil, "truncated audio")
-check(RecordedSound.stereo(samples: raw, rate: 44_100, channels: 2) == nil, "unsupported recording sample rate")
-check(RecordedSound.stereo(samples: raw, rate: 48_000, channels: 1) == nil, "wrong channel count")
+check(RecordedSound.stereo(samples: Array(floats.dropLast()), rate: 48_000, channels: 2) == nil, "truncated audio")
+check(RecordedSound.stereo(samples: floats, rate: 44_100, channels: 2) == nil, "unsupported recording sample rate")
+check(RecordedSound.stereo(samples: floats, rate: 48_000, channels: 3) == nil, "wrong channel count")
+let mono = RecordedSound.stereo(samples: [0.1, -0.3], rate: 48_000, channels: 1)
+check(mono?.left == mono?.right && mono?.right == [0.1, -0.3], "decoded mono")
+check(RecordedSound.stereo(samples: Array(repeating: 0.01, count: 1024), rate: 48_000, channels: 2)?.left.count == 512, "AAC-ELD")
+check(RecordedSound.stereo(samples: [], rate: 48_000, channels: 1) == nil, "empty")
 var movie = RecordingTimeline<Data>(withSound: true)
 _ = movie.begin(.atNextKeyframe, sets: Data([1]), preroll: [], lastKeyframe: nil, seeds: [], light: 1)
 _ = movie.frame(id: 1, stamp: 500, isKeyframe: true, arrival: 1)
@@ -85,4 +90,17 @@ let (_, next) = movie.audio(epoch: -1, seq: 1, index: 0, segmentStart: false, st
 check(next.first == .tail(fadeOut: false), "consecutive samples")
 check(movie.audio(epoch: -1, seq: 1, index: 0, segmentStart: false, stamp: 500.010).1.isEmpty, "duplicate recording packet")
 check(FilesCopy.reasonLine("busy", mac:"Mac", device:"iPad").contains("전송"), "local file error")
+let workspace = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true).appendingPathComponent(UUID().uuidString)
+try FileManager.default.createDirectory(at: workspace, withIntermediateDirectories: true)
+let legacy = workspace.appendingPathComponent("canvas-relay.json")
+let backup = workspace.appendingPathComponent("Library")
+let marker = Data("untrusted".utf8)
+try marker.write(to: legacy)
+try SillDocuments.isolateLegacyRelay(in: workspace, support: backup)
+check(!FileManager.default.fileExists(atPath: legacy.path), "relay is no longer in public documents")
+try SillDocuments.isolateLegacyRelay(in: workspace, support: backup)
+let moved = try FileManager.default.contentsOfDirectory(at: backup.appendingPathComponent("Sill/LegacyRelay"), includingPropertiesForKeys: nil)
+check(moved.count == 1, "private relay kept once")
+check(try Data(contentsOf: moved[0]) == marker, "preserve untrusted original")
+check(RecordingPolicy.Copy.note(.writerFailed("no space"), movies:0, failure:nil, device:"iPad",mac:nil,macTakesAsks:true)?.contains("저장하지 못했습니다") == true, "pre-roll failure")
 print("PASS",count)

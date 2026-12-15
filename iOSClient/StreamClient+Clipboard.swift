@@ -13,11 +13,21 @@ struct ClipboardNote: Equatable {
     var at: TimeInterval
 }
 
+struct ClipboardTarget: Equatable {
+    let peer: ObjectIdentifier
+    let source: StreamSource
+    let display: UInt32?
+    let inventory: UUID?
+    let binding: VisionInputBinding
+    let permit: UUID?
+}
+
 /// A Paste waiting for its receipt (ClipboardPolicy.receiptLength): the ping sent after the text, whose
 /// pong says the Mac has read it.
 struct ClipboardReceipt: Equatable {
     /// The receipt ping's payload, random.
     let nonce: Data
+    let target: ClipboardTarget
     /// This device's clipboard's change count when the text went: dealt with once the Mac has it.
     let changeCount: Int
     /// Its time ran out ("Didn’t reach…" shown, the chip offered again); a receipt that comes later
@@ -383,14 +393,21 @@ extension StreamClient {
         let mac = macName.isEmpty ? "Mac" : macName
         switch decision {
         case .send(let payload):
-            send(.clipboard, payload: payload)
+            guard let target = clipboardTarget, let peer = connection else { return }
+            func pinned(_ kind: StreamMessageKind, _ bytes: Data) -> Bool {
+                let msg = StreamMessage(kind: kind, timestamp: Date().timeIntervalSince1970, isKeyframe: false, payload: bytes)
+                return link.send(msg.serialized(), onlyOn: peer)
+            }
+            clipboardPasteWork?.cancel()
+            clipboardPasteWork = nil
+            guard pinned(.clipboard, payload) else { return }
             // Its receipt: a ping after it through the same door, whose pong says the Mac has read it.
             // Until then nothing says it was sent, and the copy is not dealt with.
             let nonce = Data((0..<ClipboardPolicy.receiptLength).map { _ in UInt8.random(in: .min ... .max) })
-            send(.ping, payload: nonce)
+            guard pinned(.ping, nonce) else { return }
             let count = UIPasteboard.general.changeCount
             if let text { clipboardSent = ClipboardPolicy.Sent(text: text, changeCount: count) }
-            clipboardReceipt = ClipboardReceipt(nonce: nonce, changeCount: count)
+            clipboardReceipt = ClipboardReceipt(nonce: nonce, target: target, changeCount: count)
             hideClipboardChip()
             clipboardReceiptExpiry?.cancel()
             // Its bytes count too: an image's 11 MB of JSON is seconds on most uplinks (#300's D5).
@@ -428,8 +445,9 @@ extension StreamClient {
         #if DEBUG
         print("clipboard: the Mac has read it (its receipt" + (receipt.late ? ", after its time ran out)" : ")"))
         #endif
-        guard pastesNow(late: receipt.late) else { receiptNoted(pasted: false); return }
-        pasteOnMac()
+        guard receipt.target.permit != nil, receipt.target == clipboardTarget, Self.clipboardOn,
+              pastesNow(late: receipt.late) else { receiptNoted(pasted: false); return }
+        pasteOnMac(for: receipt.target)
     }
 
     /// Whether ⌘V goes now (ClipboardPolicy.pastesOnReceipt: the switch, a receipt in time, something
@@ -454,12 +472,12 @@ extension StreamClient {
     /// pointer sprite shows as a key of the portrait key row does (`sendFromKeyRow`): a paste moves no
     /// pointer. Then the note, "Pasted on ‹Mac›.", or "Sent…" when the session lost what streams
     /// meanwhile; the session's end cancels both (`resetClipboard`).
-    private func pasteOnMac() {
+    private func pasteOnMac(for target: ClipboardTarget) {
         clipboardPasteWork?.cancel()
         let work = DispatchWorkItem { [weak self] in
             guard let self else { return }
             self.clipboardPasteWork = nil
-            guard self.connected, self.pastesNow(late: false) else { self.receiptNoted(pasted: false); return }
+            guard self.clipboardTarget == target, Self.clipboardOn, self.pastesNow(late: false) else { self.receiptNoted(pasted: false); return }
             KeyChord.paste.forEach(self.sendFromKeyRow)
             #if DEBUG
             print("clipboard: ⌘V sent to the Mac")

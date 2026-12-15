@@ -93,10 +93,10 @@ final class IPadRemoteAudioController {
         }
     }
 
-    func receiveAudio(_ packet: Data, from origin: ObjectIdentifier) {
+    func receiveAudio(_ packet: Data, from origin: ObjectIdentifier, playWithTap: ((Data, UUID) -> Void)? = nil) {
         guard peer == origin else { return }
         switch status {
-        case .starting(let id), .listening(let id): play(packet, id)
+        case .starting(let id), .listening(let id): (playWithTap ?? play)(packet, id)
         default: return
         }
     }

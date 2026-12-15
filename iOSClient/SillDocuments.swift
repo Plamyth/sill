@@ -68,6 +68,26 @@ enum SillDocuments {
         return values?.volumeAvailableCapacityForImportantUsage
     }
 
+    // Older builds accepted relay credentials from this path. Never import a public file as trust.
+    static func isolateLegacyRelay(in documents: URL, support: URL) throws {
+        let fm = FileManager.default
+        let directory = support.appendingPathComponent("Sill/LegacyRelay", isDirectory: true)
+        let item = documents.appendingPathComponent("canvas-relay.json")
+        guard fm.fileExists(atPath: item.path) else { return }
+        let info = try fm.attributesOfItem(atPath: item.path)
+        guard info[.type] as? FileAttributeType == .typeRegular else { return }
+        try fm.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.protectionKey: FileProtectionType.complete])
+        let destination = directory.appendingPathComponent(UUID().uuidString)
+        try fm.moveItem(at: item, to: destination)
+        #if os(iOS)
+        try fm.setAttributes([.protectionKey: FileProtectionType.complete], ofItemAtPath: destination.path)
+        var privateFolder = directory
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try privateFolder.setResourceValues(values)
+        #endif
+    }
+
     // MARK: Files from a Mac (#417)
 
     /// Documents: On My ‹iPad› › Sill.

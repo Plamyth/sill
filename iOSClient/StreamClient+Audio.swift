@@ -214,16 +214,25 @@ extension StreamClient {
             }
             #endif
             if ccrAudio {
-                self.remoteAudioControl.receiveAudio(data, from: peer)
                 #if os(iOS)
-                if let tap, tap === self.recorder, let id = self.recordingPlaybackID, tap.recordsPlayback(id) {
-                    self.queue.async { [self] in
-                        guard link.connection === origin, recordingTap === tap else { return }
-                        audioAdmission.withAdmission(admission) {
-                            tap.playback(data, stamp: header.timestamp, subscription: id)
+                guard let tap, tap === self.recorder, let id = self.recordingPlaybackID, tap.recordsPlayback(id) else {
+                    self.remoteAudioControl.receiveAudio(data, from: peer)
+                    return
+                }
+                self.remoteAudioControl.receiveAudio(data, from: peer) { packet, subscription in
+                    guard subscription == id else { return }
+                    self.playRemoteAudioPacket(packet, requestID: id) { [weak self] samples, rate, channels in
+                        guard let self else { return }
+                        self.queue.async { [self] in
+                            guard link.connection === origin, recordingTap === tap else { return }
+                            audioAdmission.withAdmission(admission) {
+                                tap.playback(samples, rate: rate, channels: channels, stamp: header.timestamp, subscription: id)
+                            }
                         }
                     }
                 }
+                #else
+                self.remoteAudioControl.receiveAudio(data, from: peer)
                 #endif
             } else if let state = Wire.decode(RemoteAudioState.self, from: data) {
                 self.remoteAudioControl.receive(state, from: peer)

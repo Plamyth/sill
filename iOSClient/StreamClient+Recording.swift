@@ -45,7 +45,7 @@ struct RecordingStart {
 }
 
 extension StreamClient {
-    /// Record Sound (#303's key): the Mac's sound in the next recording, while it sends it. On unless turned off.
+    /// Stock Sill remembers the sound switch. CCR needs an active playback subscription and a new opt-in per recording.
     static let recordSoundKey = "Sill.recordSound"
 
     /// How long a recording's note stays over the stream and in Settings.
@@ -274,8 +274,12 @@ extension StreamClient {
         recordingEndedAt = ProcessInfo.processInfo.systemUptime
         defer { DeviceIdleTimer.shared.update() }
         guard let rec = recorder else {
-            // The count, before "1": nothing was made.
             recording = RecordingStatus()
+            if case .writerFailed = ending,
+               let note = RecordingPolicy.Copy.note(ending, movies: 0, failure: nil, device: Self.deviceWord,
+                                                     mac: nil, macTakesAsks: false) {
+                showRecordingNote(note, warning: true)
+            }
             #if DEBUG
             print("recording: cancelled during the count")
             #endif

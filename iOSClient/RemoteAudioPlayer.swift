@@ -28,7 +28,9 @@ final class RemoteAudioPlayer: @unchecked Sendable {
     private var ownsPlaybackLease = false
     private let audioLeaseId = UUID()
 
+    typealias RecordingTap = ([Float], Double, Int) -> Void
     func receive(_ packet: Data, subscription: UUID, admission ticket: IPadAudioAdmission.Ticket? = nil,
+                 recording: RecordingTap? = nil,
                  report: @escaping (IPadRemoteAudioController.PlaybackEvent) -> Void) {
         if let admission, !admission.withAdmission(ticket, {}) { return }
         let epoch = epochLock.withLock { $0 }
@@ -48,14 +50,14 @@ final class RemoteAudioPlayer: @unchecked Sendable {
                 diagnostics.count(.decodedPackets)
                 diagnostics.count(.decodedFrames, UInt64(decoded.count / encoded.channels))
                 append(decoded, rate: encoded.sampleRate, channels: encoded.channels, epoch: epoch, admission: ticket,
-                       diagnostics: diagnostics, report: report)
+                       diagnostics: diagnostics, recording: recording, report: report)
             } else if let plain = AudioPacket.unpack(packet) {
                 let decoded = plain.samples.map { Float($0) / 32768 }
                 diagnostics.count(.decodedPackets)
                 diagnostics.count(.decodedFrames, UInt64(decoded.count / plain.channels))
                 if decoded.isEmpty { diagnostics.count(.emptyDecodedPackets) }
                 append(decoded, rate: plain.sampleRate, channels: plain.channels, epoch: epoch, admission: ticket,
-                       diagnostics: diagnostics, report: report)
+                       diagnostics: diagnostics, recording: recording, report: report)
             } else { diagnostics.count(.invalidAudioPackets) }
         }
     }
@@ -91,7 +93,7 @@ final class RemoteAudioPlayer: @unchecked Sendable {
 
     private func append(_ incoming: [Float], rate newRate: Double, channels newChannels: Int, epoch: UInt64,
                         admission ticket: IPadAudioAdmission.Ticket?,
-                        diagnostics: IPadMicrophoneDiagnostics.Attempt,
+                        diagnostics: IPadMicrophoneDiagnostics.Attempt, recording: RecordingTap?,
                         report: @escaping (IPadRemoteAudioController.PlaybackEvent) -> Void) {
         let append = { [self] in
             epochLock.withLock { current in
@@ -114,6 +116,7 @@ final class RemoteAudioPlayer: @unchecked Sendable {
                                      diagnostics: diagnostics, report: report)
                     }
                 }
+                if !incoming.isEmpty { recording?(incoming, newRate, newChannels) }
                 let perMs = Int(newRate / 1000) * newChannels
                 lock.withLock {
                     if readIndex > 48_000 * 8 { samples.removeFirst(readIndex); readIndex = 0 }

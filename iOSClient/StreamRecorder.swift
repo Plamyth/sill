@@ -63,7 +63,7 @@ final class StreamRecorder: @unchecked Sendable {
         case failed(String)
     }
 
-    /// The end: the movies written (finished, or kept by their fragments), each one's 0:00 on the Mac's clock as
+    /// The movies whose writer finished after appending video, each one's 0:00 on the Mac's clock as
     /// the recording kept it (the rig finds the test tone's clicks by it), and the writer's reason if it failed.
     struct Outcome {
         var movies: [URL]
@@ -110,8 +110,7 @@ final class StreamRecorder: @unchecked Sendable {
 
     private var timeline: RecordingTimeline<Data>
     private var part: Part?
-    private var movies: [URL] = []
-    private var partStarts: [Double] = []
+    private var completed: [(url: URL, start: Double)] = []
     private var failure: String?
     /// The frames an action may name, by id, while the timeline's call that named them is carried out.
     private var frames: [Int: (data: Data, key: Bool)] = [:]
@@ -200,19 +199,22 @@ final class StreamRecorder: @unchecked Sendable {
     }
 
     // The subscription is pinned at the end of the countdown. A later subscription never enters this film.
-    func playback(_ data: Data, stamp: Double, subscription: UUID) {
-        guard live, !tapStopped, recordsPlayback(subscription), data.count == 5 + 480 * 4 else { return }
+    func playback(_ samples: [Float], rate: Double, channels: Int, stamp: Double, subscription: UUID) {
+        guard live, !tapStopped, recordsPlayback(subscription) else { return }
         let arrival = CACurrentMediaTime()
         queue.async { [self] in
-            guard let packet = AudioPacket.unpack(data),
-                  let pcm = RecordedSound.stereo(samples: packet.samples, rate: packet.sampleRate, channels: packet.channels),
-                  let time = timeline.clock.sound(stamp: stamp), let now = timeline.clock.stop(arrival: arrival),
+            guard let pcm = RecordedSound.stereo(samples: samples, rate: rate, channels: channels) else {
+                fail("현재 재생 형식은 녹음할 수 없습니다. Mac 소리 포함을 끄고 다시 시작해 주세요")
+                return
+            }
+            guard let time = timeline.clock.sound(stamp: stamp), let now = timeline.clock.stop(arrival: arrival),
                   abs(time - now) <= 2 else { return }
-            if timeline.formats[-1] == nil {
+            let changed = timeline.formats[-1]?.framesPerPacket != pcm.left.count
+            if changed {
                 timeline.audioFormat(epoch: -1, .init(framesPerPacket: pcm.left.count, primingFrames: 0))
             }
             let (_, writes) = timeline.audio(epoch: -1, seq: playbackSequence, index: 0,
-                                              segmentStart: playbackSequence == 0, stamp: stamp)
+                                              segmentStart: changed || playbackSequence == 0, stamp: stamp)
             playbackSequence &+= 1
             if !writes.isEmpty { sound(writes, decoded: [0: pcm]) }
         }
@@ -268,7 +270,8 @@ final class StreamRecorder: @unchecked Sendable {
             finished = true
             run(timeline.stop(arrival: arrival), now: arrival)
             finishAll { [self] in
-                let outcome = Outcome(movies: movies, partStarts: partStarts, failure: failure)
+                let saved = completed.sorted { $0.start < $1.start }
+                let outcome = Outcome(movies: saved.map(\.url), partStarts: saved.map(\.start), failure: failure)
                 DispatchQueue.main.async { done(outcome) }
             }
         }
@@ -282,6 +285,8 @@ final class StreamRecorder: @unchecked Sendable {
         let video: AVAssetWriterInput
         let audio: AVAssetWriterInput?
         let format: CMVideoFormatDescription
+        var wrotePicture = false
+        var start: Double = 0
         var lastTicks: Int64?
         /// The newest picture, held back until the next one or the part's end gives its duration.
         var held: (data: Data, ticks: Int64, isKeyframe: Bool)?
@@ -351,14 +356,15 @@ final class StreamRecorder: @unchecked Sendable {
                                                AVChannelLayoutKey: Data(bytes: &layout, count: MemoryLayout<AudioChannelLayout>.size)]
                 let input = AVAssetWriterInput(mediaType: .audio, outputSettings: settings, sourceFormatHint: pcmFormat)
                 input.expectsMediaDataInRealTime = true
-                if writer.canAdd(input) { writer.add(input); audio = input }
+                guard writer.canAdd(input) else { fail("녹화 파일에 소리를 추가할 수 없습니다"); return }
+                writer.add(input)
+                audio = input
             }
             guard writer.startWriting() else { fail(reason(writer.error)); return }
             writer.startSession(atSourceTime: Self.videoTime(0))
             setup.protect(url)
-            movies.append(url)
-            partStarts.append((timeline.clock.anchor ?? 0) + timeline.partStart)
             part = Part(writer: writer, video: video, audio: audio, format: format)
+            part?.start = (timeline.clock.anchor ?? 0) + timeline.partStart
             if n == 1 { post(.started) }
         } catch {
             fail(reason(error))
@@ -392,6 +398,7 @@ final class StreamRecorder: @unchecked Sendable {
             if part.writer.status == .failed { fail(reason(part.writer.error)) }
             return false
         }
+        part.wrotePicture = true
         frameBytes += Int64(held.data.count)
         return true
     }
@@ -410,10 +417,15 @@ final class StreamRecorder: @unchecked Sendable {
         part.video.markAsFinished()
         part.audio?.markAsFinished()
         writer.endSession(atSourceTime: end)
+        let wrotePicture = part.wrotePicture, start = part.start
         closing += 1
         writer.finishWriting { [self] in
             queue.async { [self] in
-                if writer.status == .failed { fail(reason(writer.error)) }
+                if writer.status == .completed && wrotePicture {
+                    completed.append((writer.outputURL, start))
+                } else {
+                    fail(reason(writer.error))
+                }
                 closing -= 1
                 if closing == 0 { let waiting = whenClosed; whenClosed = []; waiting.forEach { $0() } }
             }

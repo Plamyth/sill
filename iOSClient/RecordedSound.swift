@@ -25,15 +25,17 @@ import Foundation
 /// anything before it is trimmed. Pure: Foundation only, checked by Tests/checks/recording.
 struct RecordedSound {
     static let rate = 48_000
-    // SystemAudioCapture sends 10 ms of signed, interleaved stereo PCM per message.
-    static func stereo(samples: [Int16], rate: Double, channels: Int) -> (left: [Float], right: [Float])? {
-        guard rate == Double(Self.rate), channels == 2, samples.count == 2 * Self.rate / 100 else { return nil }
+    // The admitted CCR player decodes both AAC-ELD and raw PCM into interleaved floats.
+    static func stereo(samples: [Float], rate: Double, channels: Int) -> (left: [Float], right: [Float])? {
+        guard rate == Double(Self.rate), (1...2).contains(channels), !samples.isEmpty,
+              samples.count.isMultiple(of: channels), samples.count / channels <= Self.rate / 2 else { return nil }
+        if channels == 1 { return (samples, samples) }
         var left: [Float] = [], right: [Float] = []
         left.reserveCapacity(samples.count / 2)
         right.reserveCapacity(samples.count / 2)
         for i in stride(from: 0, to: samples.count, by: 2) {
-            left.append(Float(samples[i]) / 32768)
-            right.append(Float(samples[i + 1]) / 32768)
+            left.append(samples[i])
+            right.append(samples[i + 1])
         }
         return (left, right)
     }

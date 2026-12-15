@@ -304,6 +304,14 @@ final class DeviceIdleTimer {
 struct StreamScreen: View {
     @ObservedObject var client: StreamClient
     @State private var canvasPresented = false
+
+    private func openCanvasWorkspace() {
+        guard !client.isSecondaryScene else { return }
+        if case .counting = client.recording.phase { client.stopRecording(.cancel) }
+        else { client.stopRecording(.leftScreen) }
+        canvasPresented = true
+    }
+
     @State private var drawerOpen = false
     @State private var menuOpen = false
     @State private var workspaceMenuOpen = false
@@ -2128,7 +2136,7 @@ struct StreamScreen: View {
                        settingsOpen: settingsOpen,
                        menusFit: layout.menusInline, workspaceInline: layout.workspaceInline,
                        buttonWidth: layout.buttonWidth,
-                       openCanvas: { if !client.isSecondaryScene { canvasPresented = true } },
+                       openCanvas: openCanvasWorkspace,
                        toggleKeyboard: { overlay.toggleKeyboard() },
                        setSettings: { setSettings($0, restoreKeyboard: $1) },
                        menusOpened: menusOpened, menusClosed: menusClosed,
@@ -2151,7 +2159,7 @@ struct StreamScreen: View {
                              settingsOpen: settingsOpen,
                              setSettings: { setSettings($0, restoreKeyboard: $1) },
                              menusOpened: menusOpened, menusClosed: menusClosed,
-                             openCanvas: { if !client.isSecondaryScene { canvasPresented = true } },
+                             openCanvas: openCanvasWorkspace,
                              onPanelSize: { if !preview { panelSize = $0 } },
                              displayMenuChanged: { displayMenuOpen = $0 },
                              workspaceMenuChanged: { workspaceMenuOpen = $0 },
