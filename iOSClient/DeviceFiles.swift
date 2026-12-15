@@ -135,7 +135,7 @@ final class DeviceFiles: @unchecked Sendable {
     /// On `queue`.
     var onSnapshot: ((Snapshot) -> Void)?
     /// A send dropped because another transfer runs (`send`'s race with its start), on `queue`.
-    var onDropped: (() -> Void)?
+    var onDropped: ((Int) -> Void)?
     /// The transfer from the Mac as the chip shows it, at each change (throttled to `publishEvery` while parts
     /// come). On `queue`.
     var onIncoming: ((IncomingFiles) -> Void)?
@@ -163,9 +163,9 @@ final class DeviceFiles: @unchecked Sendable {
     }
 
     /// Sends `sources` to the Mac on the session's connection `connection` as one transfer: their sizes
-    /// first, then the offer. Refused (the snapshot says why) while another runs.
-    func send(_ sources: [Source], on connection: NWConnection) {
-        queue.async { [self] in start(sources, on: connection) }
+    /// first, then the offer. A photo pick keeps its original negative serial across queue handoff.
+    func send(_ sources: [Source], on connection: NWConnection, pickerSerial: Int? = nil) {
+        queue.async { [self] in start(sources, on: connection, pickerSerial: pickerSerial) }
     }
 
     /// Stop only the transfer displayed when Cancel was tapped, even if a new one is preparing.
@@ -333,9 +333,14 @@ final class DeviceFiles: @unchecked Sendable {
 
     // MARK: The transfer
 
-    private func start(_ sources: [Source], on connection: NWConnection) {
-        serials += 1
-        let serial = serials
+    private func start(_ sources: [Source], on connection: NWConnection, pickerSerial: Int?) {
+        let serial: Int
+        if let pickerSerial {
+            serial = pickerSerial
+        } else {
+            serials += 1
+            serial = serials
+        }
         let names = sources.map { FileNames.clean($0.name) }
         let snapshot = Snapshot(serial: serial, phase: .preparing, names: names, total: 0, acked: 0, since: Self.clock())
         // One at a time: the rows and the share sheet's question offer nothing while one runs
@@ -343,7 +348,7 @@ final class DeviceFiles: @unchecked Sendable {
         // and the running one's chip stays.
         guard preparing == nil, out == nil, !sources.isEmpty else {
             for s in sources where s.ownCopy { Self.deleteOwnCopy(s.url) }
-            if !sources.isEmpty { onDropped?() }
+            if !sources.isEmpty { onDropped?(serial) }
             return
         }
         preparing = Preparing(serial: serial, connection: connection, sources: sources, snapshot: snapshot)
@@ -355,7 +360,13 @@ final class DeviceFiles: @unchecked Sendable {
         }
         DispatchQueue.global(qos: .userInitiated).async { [weak self] in
             let sized = Self.sizes(sources)
-            self?.queue.async { self?.prepared(serial, sized) }
+            let deliver: @Sendable () -> Void = { [weak self] in
+                self?.queue.async { [weak self] in self?.prepared(serial, sized) }
+            }
+            // A pick's first snapshot was posted to main above. Let any Cancel already
+            // waiting there reach this queue before we can offer the photos.
+            if pickerSerial != nil { DispatchQueue.main.async(execute: deliver) }
+            else { deliver() }
         }
     }
 

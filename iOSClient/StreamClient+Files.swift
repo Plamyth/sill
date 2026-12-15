@@ -30,12 +30,11 @@ extension StreamClient {
     private var macWord: String { macName.isEmpty ? "Mac" : macName }
 
     /// What the Files rows and the share sheet's question offer now.
-    var filesOffering: FilePolicy.Offering { filesOffering(ignoringLocal: false) }
+    var filesOffering: FilePolicy.Offering { filesOffering(continuing: nil) }
 
-    /// `ignoringLocal`: the Photos picker's items still loading (`showFilesLocally`, before DeviceFiles has
-    /// them) do not count as a transfer of this device's: the send they lead to is theirs.
-    private func filesOffering(ignoringLocal: Bool) -> FilePolicy.Offering {
-        let sending = fileOut.map { !$0.isOver && !(ignoringLocal && $0.isLocal) } ?? false
+    /// Only the picker that owns the displayed preparation can continue it.
+    private func filesOffering(continuing pickerSerial: Int?) -> FilePolicy.Offering {
+        let sending = fileOut.map { !$0.isOver && $0.serial != pickerSerial } ?? false
         return FilePolicy.deviceOffers(connected: connected, hostFiles: hostFiles, hostVersion: hostVersion, locked: macLocked,
                                        sessionPaired: settings.host?.sessionPaired, sending: sending)
     }
@@ -180,49 +179,59 @@ extension StreamClient {
         sendFiles(sources, on: connection)
     }
 
-    private func sendFiles(_ sources: [DeviceFiles.Source], on expected: NWConnection?) {
-        guard !sources.isEmpty else { return }
-        guard filesOffering(ignoringLocal: true) == .yes, let c = expected, connection === c else {
+    func isPreparingPhotos(serial: Int) -> Bool {
+        serial < 0 && serial == -filesLocalToken && fileOut?.serial == serial && fileOut?.phase == .preparing
+    }
+
+    func sendFiles(_ sources: [DeviceFiles.Source], on expected: NWConnection?, pickerSerial: Int? = nil) {
+        guard !sources.isEmpty, pickerSerial.map(isPreparingPhotos(serial:)) ?? true,
+              filesOffering(continuing: pickerSerial) == .yes, let c = expected, connection === c else {
             for s in sources where s.ownCopy { DeviceFiles.deleteOwnCopy(s.url) }
-            filesDropped()
+            if let pickerSerial { filesDropped(serial: pickerSerial) }
             #if DEBUG
             print("files: \(sources.count) picked, not sent: the session offers \(filesOffering)")
             #endif
             return
         }
         updateFilesContext()
-        deviceFiles.send(sources, on: c)
+        deviceFiles.send(sources, on: c, pickerSerial: pickerSerial)
         noteAction()
         #if DEBUG
         print("files: sending \(sources.count) \(sources.count == 1 ? "file" : "files") to the Mac")
         #endif
     }
 
-    /// The chip's Cancel (and Stop Sending): DeviceFiles' transfer, or the Photos picker's items still loading,
-    /// whose send is then dropped (`filesLocalToken`).
+    /// The picker may have registered its send before its first queued snapshot arrives.
+    /// Cancel that serial on both sides, never whichever transfer happens to be current.
     func cancelFiles(serial: Int) {
         guard let out = fileOut, out.serial == serial, !out.isOver else { return }
-        if out.isLocal {
-            showFilesLocally(.stopped(reason: FileReason.cancelled.rawValue, message: nil, byPeer: false, name: nil), names: out.names)
-        } else {
-            deviceFiles.cancel(serial: serial)
-        }
+        deviceFiles.cancel(serial: serial)
+        stopPreparingPhotos(serial: serial, reason: .cancelled)
         noteAction()
     }
 
-    /// Something to show before DeviceFiles has a transfer: the Photos picker's items loading (`preparing`), or
-    /// what could not be had of them (a stop with its reason), as the chip shows a transfer.
-    func showFilesLocally(_ phase: OutgoingFiles.Phase, names: [String]) {
+    func stopPreparingPhotos(serial: Int, reason: FileReason, name: String? = nil) {
+        guard isPreparingPhotos(serial: serial), var out = fileOut else { return }
+        out.phase = .stopped(reason: reason.rawValue, message: nil, byPeer: false, name: name)
+        out.since = ProcessInfo.processInfo.systemUptime
+        fileSnapshot(out)
+        filesLocalToken += 1
+    }
+
+    /// Negative IDs belong to this client, positive IDs to ordinary sends in DeviceFiles.
+    @discardableResult
+    func showFilesLocally(_ phase: OutgoingFiles.Phase, names: [String]) -> Int {
         filesLocalToken += 1
         let s = OutgoingFiles(serial: -filesLocalToken, phase: phase, names: names, total: 0, acked: 0,
                               since: ProcessInfo.processInfo.systemUptime)
         fileSnapshot(s)
+        return s.serial
     }
 
-    /// A pick that never became a transfer (the session no longer took files, or one of this device's had
-    /// just started): the Photos picker's own "getting ready" goes, so nothing waits for it.
-    func filesDropped() {
-        guard let out = fileOut, out.isLocal, !out.isOver else { return }
+    /// A rejected or expired send must not dismiss another pick's preparation.
+    func filesDropped(serial: Int) {
+        guard isPreparingPhotos(serial: serial) else { return }
+        filesLocalToken += 1
         fileOut = nil
         endFilesBackgroundTaskIfIdle()
     }
@@ -231,6 +240,7 @@ extension StreamClient {
     /// VoiceOver hears at its start and end, the background task while it runs, the auto-lock hold, and at
     /// its end the moves it held.
     func fileSnapshot(_ s: OutgoingFiles) {
+        guard !s.isLocal || s.serial == -filesLocalToken else { return }
         let was = fileOut
         fileOut = s
         fileOutExpiry?.cancel()
@@ -297,9 +307,8 @@ extension StreamClient {
     /// The session ended: its transfer with it (`lost`; the Mac deletes what it had when the connection
     /// goes). The chip's last word stays for its moment; a shared file keeps waiting for the next session.
     func filesSessionEnded() {
-        // A Photos provider can finish after reconnecting to another Mac.
-        filesLocalToken += 1
-        filesDropped()
+        // Invalidate pending providers. Active senders report their own lost connection.
+        if let out = fileOut { filesDropped(serial: out.serial) }
         deviceFiles.stop(.lost, tellPeer: false)
         hostFiles = nil
         lastFileProgressAt = nil
@@ -325,6 +334,7 @@ extension StreamClient {
                 source = DeviceFiles.Source(url: moved, name: name, ownCopy: true, type: source.type)
             } catch {
                 try? fm.removeItem(at: url)
+                guard !OutgoingFiles.holdsMoves(fileOut) else { return }
                 showFilesLocally(.stopped(reason: FileReason.cantRead.rawValue, message: nil, byPeer: false, name: FileNames.clean(name)), names: [name])
                 return
             }

@@ -22,23 +22,21 @@ enum FilePickers {
     /// original loads (from iCloud, if it lives there), then they go as one transfer; if any cannot be had,
     /// none go, and the chip says which.
     static func send(_ results: [PHPickerResult], client: StreamClient) {
-        guard !results.isEmpty else { return }
+        guard !results.isEmpty, client.filesOffering == .yes, let connection = client.connection else { return }
         let names = results.map { $0.itemProvider.suggestedName ?? "사진" }
-        client.showFilesLocally(.preparing, names: names)
-        let token = client.filesLocalToken
+        let serial = client.showFilesLocally(.preparing, names: names)
         load(results) { sources, failed in
             // Cancelled while they loaded: nothing goes, and Sill's copies go.
-            guard client.filesLocalToken == token else {
+            guard client.isPreparingPhotos(serial: serial) else {
                 for s in sources { DeviceFiles.deleteOwnCopy(s.url) }
                 return
             }
             if let first = failed.first {
                 for s in sources { DeviceFiles.deleteOwnCopy(s.url) }
-                client.showFilesLocally(.stopped(reason: FileReason.cantRead.rawValue, message: nil, byPeer: false,
-                                                 name: FileNames.clean(first)), names: names)
+                client.stopPreparingPhotos(serial: serial, reason: .cantRead, name: FileNames.clean(first))
                 return
             }
-            client.sendFiles(sources)
+            client.sendFiles(sources, on: connection, pickerSerial: serial)
         }
     }
 
