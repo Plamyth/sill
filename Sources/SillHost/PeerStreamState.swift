@@ -71,6 +71,11 @@ struct PeerStreamState {
         failure = reason
     }
 
+    mutating func refreshDisplayInventory(_ revision: UUID) {
+        guard !closed, pending == nil, source == .desktop, epoch != nil else { return }
+        display?.inventoryID = revision
+    }
+
     mutating func acknowledgeCurrentSelection() {
         guard !closed, pending == nil, epoch != nil else { return }
         sequence &+= 1

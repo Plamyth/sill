@@ -197,6 +197,38 @@ struct Checks {
               "settings convergence never restores an older human selection")
         await pending.close()
 
+        var scoped = inventory
+        var target = scoped.infos[0]
+        target.bounds = DisplayBounds(x: 30, y: 50, width: 800, height: 600)
+        func refresh(_ signature: String) {
+            scoped.update([target, inventory.infos[1]], signatures: ["physical1/rect", signature])
+        }
+        refresh("other/before")
+        let driver = FakeCapture()
+        let scopedPeer = PeerStreamSession(driver: driver, configuration: { .standard }, inventory: { scoped })
+        let original = DisplaySelection(displayID: 1, inventoryID: scoped.revision!, origin: .human)
+        scopedPeer.selectDisplay(original); await settle()
+        let first = scopedPeer.epoch, revision = scopedPeer.selectionRevision
+        refresh("other/after")
+        scopedPeer.catalogChanged(); await settle()
+        check(scopedPeer.state.display?.inventoryID == scoped.revision,
+              "Dock gets the current inventory when only the other monitor changed")
+        check(first != nil && scopedPeer.epoch == first && driver.starts == 1 && scopedPeer.selectionRevision == revision,
+              "inventory refresh cannot restart video or impersonate a selection")
+        scopedPeer.selectDisplay(original); await settle()
+        check(scopedPeer.selectionRevision == revision, "old requests stay invalid after inventory refresh")
+        let valid = scoped.revision
+        target.bounds?.x = 31
+        refresh("other/moved")
+        scopedPeer.catalogChanged(); await settle()
+        check(scopedPeer.state.display?.inventoryID == valid, "different frame cannot renew Dock authority")
+        target.bounds?.x = 30
+        target.role = "ipadExtendedDesktop"
+        refresh("other/virtual")
+        scopedPeer.catalogChanged(); await settle()
+        check(scopedPeer.state.display?.inventoryID == valid, "a virtual role cannot renew a physical selection")
+        await scopedPeer.close()
+
         let displayDriver = FakeCapture()
         let displayPeer = PeerStreamSession(driver: displayDriver, configuration: { .standard }, inventory: { inventory })
         displayPeer.selectDisplay(DisplaySelection(displayID: 1, inventoryID: inventory.revision!)); await settle()
