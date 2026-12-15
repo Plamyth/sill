@@ -172,6 +172,9 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
     private var dragSender: ((InputEvent) -> Void)?
     private var previousTap: UUID?
     private var landingPermit: UUID?
+    private var padCanPress: Bool {
+        captureInputSender == nil || (landingPermit != nil && landingPermit == currentPermit())
+    }
     private var stroke = PadStroke()
     private var mouse: (id: ObjectIdentifier, point: CGPoint, secondary: Bool, send: (InputEvent) -> Void)?
     private weak var indirectScroll: UIPanGestureRecognizer?
@@ -454,7 +457,8 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
         let point = touch.location(in: self)
         let id = ObjectIdentifier(touch)
         if phase == .began {
-            guard !dragging, !scrolling, !trackerDriving, indirectScroll == nil else { return }
+            guard !dragging, !scrolling, !trackerDriving, indirectScroll == nil,
+                  captureInputSender == nil || currentPermit() != nil else { return }
             hoverPoint = nil
             previousTap = nil
             momentum.stop()
@@ -598,6 +602,7 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
         for step in steps {
             switch step {
             case .press:
+                guard padCanPress else { dragSender = nil; return }
                 momentum.stop()
                 clickHaptic.impactOccurred(intensity: 1)
                 catchUp()
@@ -819,7 +824,8 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
         }
         guard !strokes.silent, !palm, !dragging, !stroke.suppressTap, !tracker.sawSecondFinger else { return }
         let send = sender(for: gesture)
-        previousTap = landingPermit == currentPermit() ? landingPermit : nil
+        guard padCanPress else { previousTap = nil; return }
+        previousTap = landingPermit
         recognizerInputs.removeValue(forKey: ObjectIdentifier(gesture))
         click(down: .leftDown, up: .leftUp, using: send)
     }
@@ -827,7 +833,7 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
     /// Two fingers is the right button, the way a Mac trackpad's secondary click works.
     @objc private func handleTwoFingerTap(_ gesture: UITapGestureRecognizer) {
         previousTap = nil
-        guard !strokes.silent, !pinchedThisStroke, !palm, !dragging else { return }
+        guard !strokes.silent, !pinchedThisStroke, !palm, !dragging, padCanPress else { return }
         let send = sender(for: gesture)
         recognizerInputs.removeValue(forKey: ObjectIdentifier(gesture))
         click(down: .rightDown, up: .rightUp, using: send)
@@ -1228,6 +1234,8 @@ extension EnvironmentValues {
 /// A rejected click must never release another input surface's ongoing drag.
 struct PointerStroke {
     private var owner: (permit: UUID, contact: UUID, up: PointerAction)?
+
+    func canBegin(permit: UUID) -> Bool { owner?.permit != permit }
 
     mutating func accept(_ action: PointerAction, permit: UUID, contact: UUID) -> Bool {
         if owner?.permit != permit { owner = nil }

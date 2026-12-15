@@ -8,6 +8,8 @@ struct PointerStrokeCheck {
         for (down, up) in [(PointerAction.leftDown, PointerAction.leftUp), (.rightDown, .rightUp)] {
             var stroke = PointerStroke()
             precondition(stroke.accept(down, permit: first, contact: pad))
+            precondition(!stroke.canBegin(permit: first))
+            precondition(stroke.canBegin(permit: next))
             for foreign in [PointerAction.move, .rightDown, .leftDown, .rightUp, .leftUp] {
                 precondition(!stroke.accept(foreign, permit: first, contact: mouse))
             }
@@ -15,6 +17,7 @@ struct PointerStrokeCheck {
             precondition(!stroke.accept(up == .leftUp ? .rightUp : .leftUp, permit: first, contact: pad))
             precondition(stroke.accept(up, permit: first, contact: pad))
             precondition(!stroke.accept(up, permit: first, contact: pad))
+            precondition(stroke.canBegin(permit: first))
             precondition(stroke.accept(down, permit: first, contact: mouse))
             precondition(stroke.accept(down, permit: next, contact: pad))
             precondition(!stroke.accept(up, permit: next, contact: mouse))
