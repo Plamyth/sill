@@ -60,6 +60,7 @@ struct DisplayScopedApplicationActivation<Element> {
         }
         guard current() else { return .refused }
         guard Self.valid(bounds) else { return failed("bounds") }
+        let moving = placement == .moveToSelectedDisplay
         guard let pids = runningPIDs(), pids.count <= 1, pids.allSatisfy({ $0 > 0 }) else { return failed("pid") }
         guard let before = await windows() else { return failed("sc-snapshot") }
         guard current() else { return .refused }
@@ -69,7 +70,13 @@ struct DisplayScopedApplicationActivation<Element> {
             guard runningPIDs() == pids else { return failed("pid") }
             pid = existing
             if windowID == nil, !before.contains(where: { $0.pid == existing && $0.isApplicationWindow }) {
-                guard axWindowCount(existing) == 0 else { return failed("ax-window-state") }
+                var count = axWindowCount(existing)
+                if moving, count == nil {
+                    await pause()
+                    guard current(), runningPIDs() == pids else { return .refused }
+                    count = axWindowCount(existing)
+                }
+                guard count == 0 else { return failed(count == nil ? "ax-window-state" : "ax-window-present") }
                 guard current() else { return failed("current-state") }
                 guard runningPIDs() == pids else { return failed("pid") }
                 guard let opened = await launch() else { return failed("open-unconfirmed") }
@@ -92,17 +99,25 @@ struct DisplayScopedApplicationActivation<Element> {
         }
         var oldIDs = Set(before.map(\.id))
         if launched { oldIDs.formUnion(preDispatchWindowIDs()) }
-        let moving = placement == .moveToSelectedDisplay
         var restoringID: UInt32?
         var restoringFrame: CGRect?
         var restoringSource: CGRect?
-        for attempt in 0..<16 {
+        var resolving: Window?
+        var resolveRetries = 2
+        var lastAttempt = moving && launched ? 39 : 15
+        var attempt = -1
+        while attempt < lastAttempt {
+            attempt += 1
             guard current() else { return .refused }
             guard runningPIDs() == [pid] else { return failed("pid") }
             guard let snapshot = await windows() else { return failed("sc-snapshot") }
             guard current() else { return .refused }
+            guard runningPIDs() == [pid] else { return failed("pid") }
             let owned = snapshot.filter { $0.pid == pid && $0.isVisible && Self.valid($0.frame) }
-            let localMinimized = snapshot.contains { $0.pid == pid && $0.isApplicationWindow && !$0.isVisible && belongs($0.frame) }
+            let minimizedWindows = snapshot.filter {
+                $0.pid == pid && $0.isApplicationWindow && !$0.isVisible && Self.valid($0.frame) &&
+                    (!launched || !oldIDs.contains($0.id))
+            }
             var candidates = owned.filter { window in
                 let eligible = belongs(window.frame) || (moving && window.sourceBounds.map(Self.valid) == true)
                 if let restoringID { return window.id == restoringID && eligible }
@@ -112,7 +127,7 @@ struct DisplayScopedApplicationActivation<Element> {
             if moving, windowID == nil, restoringID == nil {
                 let local = candidates.filter { belongs($0.frame) }
                 if !local.isEmpty { candidates = local }
-                else if localMinimized { candidates = [] }
+                else if minimizedWindows.contains(where: { belongs($0.frame) }) { candidates = [] }
                 if candidates.count > 1 {
                     guard candidates.allSatisfy({ $0.frontRank != nil }), Set(candidates.compactMap(\.frontRank)).count == candidates.count else { return failed("window-order-unconfirmed") }
                     candidates.sort { $0.frontRank! < $1.frontRank! }
@@ -129,15 +144,26 @@ struct DisplayScopedApplicationActivation<Element> {
                     return aInside == bInside ? a.id < b.id : aInside
                 }
             }
+            if let resolving {
+                guard let first = candidates.first, first.id == resolving.id, first.frame == resolving.frame,
+                      first.sourceBounds == resolving.sourceBounds else { return failed("resolve-target-changed") }
+            }
             if let window = candidates.first {
                 if moving, let restoringFrame {
                     guard window.frame == restoringFrame, window.sourceBounds == restoringSource else { return failed("restore-frame-changed") }
                 }
                 guard let element = resolve(window) else {
+                    if moving, restoringID == nil, resolveRetries > 0, attempt < lastAttempt {
+                        guard current(), runningPIDs() == [pid] else { return .refused }
+                        resolving = window
+                        resolveRetries -= 1
+                        await pause()
+                        continue
+                    }
                     guard restoringID == window.id else { return failed("resolve") }
                     guard current() else { return .refused }
                     guard runningPIDs() == [pid] else { return failed("pid") }
-                    if attempt < 15 { await pause(); continue }
+                    if attempt < lastAttempt { await pause(); continue }
                     return failed("restore-unconfirmed")
                 }
                 guard current() else { return failed("current-state") }
@@ -146,7 +172,7 @@ struct DisplayScopedApplicationActivation<Element> {
                     guard restoringID == window.id else { return failed("frame") }
                     guard current() else { return .refused }
                     guard runningPIDs() == [pid] else { return failed("pid") }
-                    if attempt < 15 { await pause(); continue }
+                    if attempt < lastAttempt { await pause(); continue }
                     return failed("restore-unconfirmed")
                 }
                 guard current() else { return .refused }
@@ -237,7 +263,7 @@ struct DisplayScopedApplicationActivation<Element> {
                     guard restoringID == window.id, targetFailure == "frame" else { return current() ? failed(targetFailure) : .refused }
                     guard current() else { return .refused }
                     guard runningPIDs() == [pid] else { return failed("pid") }
-                    if attempt < 15 { await pause(); continue }
+                    if attempt < lastAttempt { await pause(); continue }
                     return failed("restore-unconfirmed")
                 }
                 var confirmationPauses = 6
@@ -274,10 +300,9 @@ struct DisplayScopedApplicationActivation<Element> {
                 }
                 return current() ? failed(focusFailure) : .refused
             }
-            if !launched, restoringID == nil {
-                var minimized = snapshot.filter { window in
-                    window.pid == pid && window.isApplicationWindow && !window.isVisible && Self.valid(window.frame) &&
-                        (belongs(window.frame) || (moving && window.sourceBounds.map(Self.valid) == true)) && (windowID == nil || window.id == windowID)
+            if restoringID == nil, !launched || (moving && !minimizedWindows.isEmpty) {
+                var minimized = minimizedWindows.filter { window in
+                    (belongs(window.frame) || (moving && window.sourceBounds.map(Self.valid) == true)) && (windowID == nil || window.id == windowID)
                 }.sorted { $0.id < $1.id }
                 if moving, windowID == nil {
                     let local = minimized.filter { belongs($0.frame) }
@@ -303,8 +328,14 @@ struct DisplayScopedApplicationActivation<Element> {
                 guard current() else { return .refused }
                 guard runningPIDs() == [pid] else { return failed("pid") }
                 guard restored else { reportFailure("restore-unconfirmed"); return .refused }
+                // A new window may first appear minimized on the last discovery read.
+                // Only the pinned restoration can use these settlement reads.
+                if launched { lastAttempt = max(lastAttempt, attempt + 6) }
             }
-            if attempt < 15 { await pause() }
+            if attempt < lastAttempt { await pause() }
+        }
+        if moving, launched, restoringID == nil {
+            return failed(pids.isEmpty ? "launch-no-new-window" : "reopen-no-new-window")
         }
         return failed(restoringID == nil ? "no-target-window" : "restore-unconfirmed")
     }

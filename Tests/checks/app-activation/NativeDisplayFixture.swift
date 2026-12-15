@@ -15,7 +15,12 @@ enum AXError { case success, failure }
     static var onFrame: (() -> Void)?, frameReads = 0
     static var onRestore: (() -> Void)?
     static var axCount: Int? = 0
+    static var soleAXID: Int?
+    static var requestedActivation = false
+    static var failNextAXCount = false
     static var onSnapshot: (() -> Void)?, snapshotReads = 0
+    static var snapshotOK = true, requiresActiveOpen = false
+    static var onUnhide: (() -> Void)?
     static var onOpen: (() -> Void)?
     static var activateOK = true, frontmostOK = true
     static var onRegistryRead: (() -> Void)?
@@ -23,8 +28,12 @@ enum AXError { case success, failure }
     static var onResize: (() -> Void)?, frontOrder: [UInt32]? = nil
     static var moveOK = true, resizeOK = true, ignoreResize = false, allCGAvailable = true
     static var allCGExtraIDs: [UInt32] = []
+    static var allCGOmitMinimized = false
     static var globalCGReads = 0
     static func reset(running: Bool = true) {
+        soleAXID = nil; requestedActivation = false
+        allCGOmitMinimized = false
+        snapshotOK = true; requiresActiveOpen = false; onUnhide = nil; failNextAXCount = false
         globalCGReads = 0; onResize = nil; frontOrder = nil; allCGAvailable = true; allCGExtraIDs = []; moveOK = true; resizeOK = true; ignoreResize = false
         activateOK = true; frontmostOK = true; resolveNeedsTitleMismatch = false; onRegistryRead = nil; NSRunningApplication.hiddenRegistryReads = 0
         trusted = true; screenGranted = true; focus = true; resolveOK = true; frameOK = true
@@ -42,7 +51,15 @@ enum AXError { case success, failure }
 @MainActor func CGPreflightScreenCaptureAccess() -> Bool { NativeState.screenGranted }
 let kAXWindowsAttribute = "AXWindows"
 let kAXFrontmostAttribute = "AXFrontmost"
+let kAXHiddenAttribute = "AXHidden"
 @MainActor func AXUIElementSetAttributeValue(_ app: Int, _ attribute: CFString, _ value: CFTypeRef) -> AXError {
+    if attribute as String == kAXHiddenAttribute {
+        precondition(app == 42 && (value as? Bool) == false)
+        NativeState.effects.append("unhide")
+        NSRunningApplication.apps[0].isHidden = false
+        NativeState.onUnhide?()
+        return .success
+    }
     precondition(attribute as String == kAXFrontmostAttribute && app == 42)
     NativeState.effects.append("activate")
     return NativeState.frontmostOK ? .success : .failure
@@ -50,8 +67,10 @@ let kAXFrontmostAttribute = "AXFrontmost"
 @MainActor func AXUIElementCreateApplication(_ pid: Int32) -> Int { Int(pid) }
 func AXUIElementSetMessagingTimeout(_ app: Int, _ seconds: Float) {}
 @MainActor func AXUIElementCopyAttributeValue(_ app: Int, _ attribute: CFString, _ value: UnsafeMutablePointer<CFTypeRef?>) -> AXError {
+    if NativeState.failNextAXCount { NativeState.failNextAXCount = false; return .failure }
     guard let count = NativeState.axCount else { return .failure }
-    value.pointee = Array(repeating: 1, count: count) as NSArray
+    let id = NativeState.soleAXID ?? NativeState.windows.first.map { Int($0.windowID) } ?? 1
+    value.pointee = Array(repeating: id, count: count) as NSArray
     return .success
 }
 
@@ -59,7 +78,7 @@ func AXUIElementSetMessagingTimeout(_ app: Int, _ seconds: Float) {}
     if options.contains(.excludeDesktopElements) && !options.contains(.optionOnScreenOnly) {
         NativeState.globalCGReads += 1
         guard NativeState.allCGAvailable else { return nil }
-        let values: [[String: Any]] = NativeState.windows.map { window in
+        let values: [[String: Any]] = NativeState.windows.filter { !NativeState.allCGOmitMinimized || $0.isOnScreen }.map { window in
             [kCGWindowNumber as String: NSNumber(value: window.windowID), kCGWindowOwnerPID as String: NSNumber(value: window.owningApplication!.processID),
              kCGWindowIsOnscreen as String: window.isOnScreen, kCGWindowLayer as String: window.windowLayer]
         }
@@ -76,7 +95,7 @@ func AXUIElementSetMessagingTimeout(_ app: Int, _ seconds: Float) {}
                 return [kCGWindowNumber as String: NSNumber(value: id), kCGWindowOwnerPID as String: NSNumber(value: id == 999 ? 42 : 70),
                         kCGWindowIsOnscreen as String: true, kCGWindowLayer as String: 0]
             }
-            guard let window = NativeState.windows.first(where: { $0.windowID == id }) else { return nil }
+            guard let window = NativeState.windows.first(where: { $0.windowID == id && $0.isOnScreen }) else { return nil }
             return [kCGWindowNumber as String: NSNumber(value: id), kCGWindowOwnerPID as String: NSNumber(value: window.owningApplication!.processID),
                     kCGWindowIsOnscreen as String: window.isOnScreen, kCGWindowLayer as String: window.windowLayer]
         }
@@ -93,7 +112,12 @@ func AXUIElementSetMessagingTimeout(_ app: Int, _ seconds: Float) {}
     var processIdentifier: Int32 = 42
     var bundleIdentifier: String? = "com.example.app"
     var launchDate: Date? = Date(timeIntervalSince1970: 100)
-    var isTerminated = false, isHidden = false
+    var isTerminated = false
+    private var hidden = false
+    var isHidden: Bool {
+        get { Self.apps.first(where: { $0.instanceIdentity == instanceIdentity })?.hidden ?? hidden }
+        set { hidden = newValue }
+    }
     init() {}
     convenience init?(processIdentifier pid: Int32) {
         let current = Self.apps.filter { $0.processIdentifier == pid && !$0.isTerminated }
@@ -133,7 +157,8 @@ func AXUIElementSetMessagingTimeout(_ app: Int, _ seconds: Float) {}
     var pending: [(NSRunningApplication?, Error?) -> Void] = []
     func urlForApplication(withBundleIdentifier id: String) -> URL? { URL(fileURLWithPath: "/inert/app") }
     func openApplication(at url: URL, configuration: OpenConfiguration, completionHandler: @escaping (NSRunningApplication?, Error?) -> Void) {
-        precondition(!configuration.activates && !configuration.createsNewApplicationInstance)
+        precondition(!configuration.createsNewApplicationInstance)
+        NativeState.requestedActivation = configuration.activates
         opens += 1
         NativeState.onOpen?()
         if automatic {
@@ -141,7 +166,7 @@ func AXUIElementSetMessagingTimeout(_ app: Int, _ seconds: Float) {}
             let app = NSRunningApplication(); app.processIdentifier = callbackPID
             if let original { app.instanceIdentity = original.instanceIdentity; app.launchDate = original.launchDate }
             NSRunningApplication.apps = [app]
-            if createsWindow { NativeState.window(3, pid: callbackPID, x: 30) }
+            if createsWindow && (!NativeState.requiresActiveOpen || configuration.activates) { NativeState.window(3, pid: callbackPID, x: 30) }
             NSRunningApplication.hiddenRegistryReads = registryReadDelay
             completionHandler(app, nil)
         } else { pending.append(completionHandler) }
@@ -162,6 +187,7 @@ struct SCContent { var windows: [SCWindow] }
     static func shareableContent(excludingDesktopWindows: Bool, onScreenWindowsOnly: Bool, timeout: Double) async -> SCContent? {
         precondition(!excludingDesktopWindows && !onScreenWindowsOnly && timeout == 0.6)
         NativeState.snapshotReads += 1; NativeState.onSnapshot?()
+        if !NativeState.snapshotOK { return nil }
         return SCContent(windows: NativeState.windows)
     }
 }
@@ -218,6 +244,160 @@ __PRODUCTION_NATIVE__
         func check(_ b: Bool, _ label: String) { checks += 1; precondition(b, label) }
         let request = ActivateApplication(requestID: UUID(uuidString: "00000000-0000-0000-0000-000000000247")!, bundleID: "com.example.app", generation: "g", videoEpoch: UUID(), displayID: 1, displayInventoryID: UUID())
         let target = CGRect(x: -1000, y: 0, width: 1000, height: 800)
+        let reviewOnly = CommandLine.arguments.contains("--dock-review-only")
+        if reviewOnly || CommandLine.arguments.contains("--dock-readiness-only") {
+            var failures = 0
+            let other = CGRect(x: 0, y: 0, width: 1600, height: 1000)
+            let review = ["active reopen", "late reopen", "reopen revoked", "reopen new window",
+                          "hidden", "hidden wrong frame", "hidden unreadable frame", "hidden AX replaced",
+                          "hidden multi", "hidden revoked", "new minimized", "last minimized", "last minimized revoked",
+                          "last minimized unsettled"]
+            let existing = ["active reopen", "late cold", "late reopen", "transient snapshot", "persistent snapshot",
+                          "early AX unknown", "persistent AX unknown", "exact resolve", "changed order", "revoked",
+                          "hidden", "hidden replaced", "hidden multi", "hidden revoked", "hidden AX unknown",
+                          "sole minimized", "minimized extra", "minimized ambiguous", "minimized AX transient",
+                          "minimized AX unknown", "new minimized", "no focus", "persistent resolve",
+                          "new foreground", "replaced PID", "hidden delayed", "minimized order changed",
+                          "minimized new local", "minimized extra local", "minimized no CG",
+                          "minimized empty CG", "reopen revoked", "reopen new window", "no window after open"]
+            for state in (reviewOnly ? review : existing + review.filter { !existing.contains($0) }) {
+                NativeState.reset(running: state != "late cold")
+                var allowed = true, r = request
+                r.moveWindowToSelectedDisplay = true
+                NativeState.frontOrder = [9]
+                var expected = ["move", "raise", "key", "activate"]
+                var opens = 0, success = true, id: UInt32 = 9
+                let lastMinimized = state.hasPrefix("last minimized")
+                if lastMinimized || ["active reopen", "late cold", "late reopen", "early AX unknown", "persistent AX unknown",
+                    "new minimized", "reopen revoked", "reopen new window", "no window after open"].contains(state) {
+                    id = 3; opens = 1; NativeState.frontOrder = [3]
+                    NativeState.requiresActiveOpen = state == "active reopen"
+                    if state == "active reopen" { expected = []; success = false }
+                    if state.hasPrefix("late") || lastMinimized { NSWorkspace.shared.createsWindow = false }
+                    if state == "early AX unknown" { NativeState.failNextAXCount = true }
+                    if state == "persistent AX unknown" { NativeState.axCount = nil }
+                    NativeState.onSnapshot = {
+                        if state == "late cold" && NativeState.snapshotReads == 19 ||
+                           state == "late reopen" && NativeState.snapshotReads == 20 { NativeState.window(3, x: 30) }
+                        // Initial + pre-dispatch snapshots, then the 40th and last discovery read.
+                        if lastMinimized && NativeState.snapshotReads == 42 {
+                            NativeState.window(3, x: 30)
+                            NativeState.windows[0].isOnScreen = false
+                            NativeState.minimized[3] = true
+                        }
+                        if !NativeState.windows.isEmpty { NativeState.axCount = 1 }
+                        if state == "new minimized", NativeState.snapshotReads == 3 {
+                            NativeState.windows[0].isOnScreen = false; NativeState.minimized[3] = true
+                        }
+                    }
+                    if state == "persistent AX unknown" { opens = 0; expected = []; success = false }
+                    if state == "new minimized" || lastMinimized { expected.insert("restore", at: 0) }
+                    if state == "last minimized revoked" {
+                        NativeState.onRestore = { allowed = false }
+                        expected = ["restore"]; success = false
+                    }
+                    if state == "last minimized unsettled" {
+                        NativeState.restoreVisible = false
+                        expected = ["restore"]; success = false
+                    }
+                    if state == "reopen revoked" {
+                        NativeState.onOpen = { allowed = false }
+                        expected = []; success = false
+                    }
+                    if state == "reopen new window" {
+                        NativeState.onSnapshot = { if NativeState.snapshotReads == 2 { NativeState.window(3) } }
+                        opens = 0; expected = []; success = false
+                    }
+                    if state == "no window after open" {
+                        NSWorkspace.shared.createsWindow = false
+                        expected = []; success = false
+                    }
+                } else {
+                    NativeState.window(9, x: 30); NativeState.axCount = 1
+                }
+                if state.hasSuffix("snapshot") {
+                    NativeState.onSnapshot = { NativeState.snapshotOK = state == "transient snapshot" && NativeState.snapshotReads > 1 }
+                    if state == "persistent snapshot" { success = false; expected = [] }
+                }
+                if ["exact resolve", "changed order", "revoked", "persistent resolve", "replaced PID", "new foreground"].contains(state) {
+                    if state == "exact resolve" { r.windowID = 9 }
+                    if state == "changed order" {
+                        NativeState.window(10, x: 600); NativeState.axCount = 2; NativeState.frontOrder = [9, 10]
+                    }
+                    NativeState.onSnapshot = {
+                        NativeState.resolveOK = NativeState.snapshotReads > 2 && state != "persistent resolve"
+                        if NativeState.snapshotReads > 2 {
+                            if state == "changed order" { NativeState.frontOrder = [10, 9] }
+                            if state == "revoked" { allowed = false }
+                            if state == "new foreground" { NativeState.window(10); NativeState.frontOrder = [10, 9] }
+                            if state == "replaced PID" { NSRunningApplication.apps[0].instanceIdentity = UUID() }
+                        }
+                    }
+                    if state != "exact resolve" { expected = []; success = false }
+                }
+                if state.hasPrefix("hidden") {
+                    NSRunningApplication.apps[0].isHidden = true
+                    NativeState.windows[0].isOnScreen = false
+                    if state == "hidden multi" { NativeState.window(10); NativeState.windows[1].isOnScreen = false; NativeState.axCount = 2 }
+                    if state == "hidden AX unknown" { NativeState.axCount = nil }
+                    if state == "hidden wrong frame" {
+                        NativeState.soleAXID = 10
+                        NativeState.frames[10] = NativeState.frames[9]!.offsetBy(dx: 1, dy: 0)
+                    }
+                    if state == "hidden unreadable frame" { NativeState.frameOK = false }
+                    NativeState.onUnhide = {
+                        if state == "hidden AX replaced" { NativeState.soleAXID = 10 }
+                        NativeState.windows[0].isOnScreen = state != "hidden delayed"
+                        if state == "hidden delayed" {
+                            NativeState.onSnapshot = { if NativeState.snapshotReads == 4 { NativeState.windows[0].isOnScreen = true } }
+                        }
+                        if state == "hidden replaced" { NativeState.windows.removeAll(); NativeState.window(10); NativeState.frontOrder = [10] }
+                        if state == "hidden revoked" { allowed = false }
+                    }
+                    success = state == "hidden" || state == "hidden delayed"
+                    let rejected = ["hidden multi", "hidden AX unknown", "hidden wrong frame", "hidden unreadable frame"]
+                    expected = success ? ["unhide"] + expected : (rejected.contains(state) ? [] : ["unhide"])
+                }
+                if state.hasPrefix("minimized") || state == "sole minimized" {
+                    NativeState.windows[0].isOnScreen = false; NativeState.minimized[9] = true
+                    if state == "minimized extra" { NativeState.allCGExtraIDs = [999] }
+                    if state == "minimized no CG" { NativeState.allCGAvailable = false }
+                    if state == "minimized empty CG" { NativeState.allCGOmitMinimized = true }
+                    if state == "minimized new local" || state == "minimized extra local" {
+                        NativeState.frames[9]!.origin.x = -800
+                        NativeState.onSnapshot = {
+                            if NativeState.snapshotReads == 4 {
+                                NativeState.window(10, x: -500); NativeState.axCount = 2
+                                NativeState.windows[1].isOnScreen = state == "minimized new local"
+                                NativeState.minimized[10] = state == "minimized extra local"
+                                NativeState.frontOrder = [10, 9]
+                            }
+                        }
+                    }
+                    if state == "minimized order changed" {
+                        NativeState.onSnapshot = { if NativeState.snapshotReads == 4 { NativeState.allCGExtraIDs = [999] } }
+                    }
+                    if state == "minimized ambiguous" { NativeState.window(10, x: 600); NativeState.windows[1].isOnScreen = false; NativeState.minimized[10] = true; NativeState.axCount = 2 }
+                    if state.hasPrefix("minimized AX") {
+                        NativeState.onSnapshot = { NativeState.axCount = state.hasSuffix("transient") && NativeState.snapshotReads > 1 ? 1 : nil }
+                    }
+                    success = state == "sole minimized" || state == "minimized AX transient" || state == "minimized empty CG"
+                    expected = success ? ["restore"] + expected : []
+                }
+                if state == "no focus" { NativeState.focus = false; success = false }
+                let status = await NativeDisplayApplicationActivation(bundleID: r.bundleID, sizer: WindowSizer(),
+                    displayFrames: { [1:target, 3:other] }).perform(r, bounds:target, current:{ allowed })
+                let ok = (status == .activated) == success && NativeState.effects == expected && NSWorkspace.shared.opens == opens &&
+                    !NativeState.requestedActivation && (!success || NativeState.frames[id].map(target.contains) == true) &&
+                    NativeState.snapshotReads <= (lastMinimized ? 50 : 44)
+                checks += 1
+                if !ok { failures += 1 }
+                print("\(ok ? "PASS" : "FAIL") \(state) status=\(status.rawValue) reads=\(NativeState.snapshotReads) opens=\(NSWorkspace.shared.opens) autoActivate=\(NativeState.requestedActivation) effects=\(NativeState.effects)")
+            }
+            print("DOCK_READINESS checks=\(checks) failures=\(failures)")
+            if failures > 0 { exit(1) }
+            return
+        }
         if CommandLine.arguments.contains("--hidden-window-classification-only") {
             var failures = 0
             func verify(_ b: Bool, _ label: String) { checks += 1; if !b { failures += 1; print("FAIL " + label) } }
