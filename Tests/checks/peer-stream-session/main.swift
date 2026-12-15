@@ -227,6 +227,19 @@ struct Checks {
         refresh("other/virtual")
         scopedPeer.catalogChanged(); await settle()
         check(scopedPeer.state.display?.inventoryID == valid, "a virtual role cannot renew a physical selection")
+        target.role = nil
+        target.bounds?.x = 31
+        driver.rect.origin.x = 31
+        refresh("other/reposition")
+        scopedPeer.catalogChanged(); await settle()
+        let repositioned = scopedPeer.epoch
+        check(repositioned != nil && repositioned != first && driver.starts == 2,
+              "moving the selected monitor establishes a new video epoch")
+        refresh("other/reconnect")
+        scopedPeer.catalogChanged(); await settle()
+        check(scopedPeer.state.display?.inventoryID == scoped.revision &&
+              scopedPeer.epoch == repositioned && driver.starts == 2,
+              "after verified restart, unrelated changes renew Dock for the new frame")
         await scopedPeer.close()
 
         let displayDriver = FakeCapture()

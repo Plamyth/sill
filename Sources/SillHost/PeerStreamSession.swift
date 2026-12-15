@@ -92,9 +92,6 @@ final class PeerStreamSession {
         }
         cancelLaunch()
         displayIdentity = display.flatMap { snapshot.identity(of: $0.displayID) }
-        selectedPhysicalDisplay = display.flatMap { selection in
-            snapshot.infos.first { $0.id == selection.displayID && $0.role == nil }
-        }
         recoveryAttempted = false
         enqueue(ticket)
     }
@@ -136,6 +133,12 @@ final class PeerStreamSession {
             let configurationVersion = configurationRevision
             let attempt = UUID()
             do {
+                let requestedInventory = inventory()
+                let physical = ticket.display.flatMap { selection -> DisplayInfo? in
+                    guard requestedInventory.contains(selection),
+                          requestedInventory.identity(of: selection.displayID) == displayIdentity else { return nil }
+                    return requestedInventory.infos.first { $0.id == selection.displayID && $0.role == nil }
+                }
                 let resolved = try await driver.resolve(source: ticket.source, display: ticket.display,
                     identity: displayIdentity, config: configuration(), viewport: viewport)
                 guard state.isCurrent(ticket) else { continue }
@@ -172,6 +175,7 @@ final class PeerStreamSession {
                 guard state.commit(ticket, epoch: epoch) else { continue }
                 appliedConfigurationRevision = configurationVersion
                 description = resolved
+                selectedPhysicalDisplay = physical
                 refreshDisplay(in: currentInventory)
                 commit?(epoch, publication, { [weak driver] in Task { @MainActor in driver?.requestKeyframe() } })
                 onChanged?()
