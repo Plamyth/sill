@@ -6,6 +6,16 @@ struct PointerStrokeCheck {
     static func main() {
         let first = UUID(), next = UUID(), pad = UUID(), mouse = UUID()
         for (down, up) in [(PointerAction.leftDown, PointerAction.leftUp), (.rightDown, .rightUp)] {
+            var firstSurface = PointerStroke.Contact(), secondSurface = PointerStroke.Contact()
+            var gate = PointerStroke()
+            precondition(firstSurface.accept(down, permit: first, stroke: &gate))
+            precondition(!secondSurface.accept(down, permit: first, stroke: &gate))
+            precondition(firstSurface.accept(up, permit: first, stroke: &gate))
+            precondition(!secondSurface.accept(.move, permit: first, stroke: &gate))
+            precondition(!secondSurface.accept(up, permit: first, stroke: &gate))
+            precondition(secondSurface.accept(.move, permit: first, stroke: &gate))
+            precondition(secondSurface.accept(down, permit: first, stroke: &gate))
+            precondition(secondSurface.accept(up, permit: first, stroke: &gate))
             var stroke = PointerStroke()
             precondition(stroke.accept(down, permit: first, contact: pad))
             precondition(!stroke.canBegin(permit: first))

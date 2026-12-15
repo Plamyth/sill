@@ -1233,6 +1233,23 @@ extension EnvironmentValues {
 
 /// A rejected click must never release another input surface's ongoing drag.
 struct PointerStroke {
+    // Each captured sender owns its own contact. A denied contact cannot turn
+    // into a hover if the other surface releases its drag before this one ends.
+    struct Contact {
+        private let id = UUID()
+        private var rejected = false
+
+        mutating func accept(_ action: PointerAction, permit: UUID, stroke: inout PointerStroke) -> Bool {
+            if rejected {
+                if action == .leftUp || action == .rightUp { rejected = false }
+                return false
+            }
+            let accepted = stroke.accept(action, permit: permit, contact: id)
+            if !accepted, action == .leftDown || action == .rightDown { rejected = true }
+            return accepted
+        }
+    }
+
     private var owner: (permit: UUID, contact: UUID, up: PointerAction)?
 
     func canBegin(permit: UUID) -> Bool { owner?.permit != permit }

@@ -7096,12 +7096,12 @@ final class StreamClient: ObservableObject {
     func captureSurfaceSender() -> (InputEvent) -> Void {
         let send = captureInputSender()
         guard let permit = visionInputPermit else { return { _ in } }
-        let contact = UUID()
+        var contact = PointerStroke.Contact()
         return { [weak self] event in
             guard let self else { return }
             if case .pointer(let action, _, _) = event {
                 guard self.visionInputPermit == permit,
-                      self.pointerStroke.accept(action, permit: permit, contact: contact) else { return }
+                      contact.accept(action, permit: permit, stroke: &self.pointerStroke) else { return }
             }
             send(event)
         }
