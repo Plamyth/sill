@@ -228,6 +228,33 @@ struct HardwareKeyboardPolicy: Equatable {
 /// overrides both for a run, on an iPad too (`claims`'s `override`).
 ///
 /// Pure: Foundation only, checked in Tests/checks/hardware-keyboard.
+/// Which of the stream's input views is the current one, the only one whose touches and keys reach the Mac
+/// (InputOverlayProxy). Each layout makes its own (landscape, the upright halves), and a window resized across a
+/// layout's threshold makes and drops them as it goes. The current one is the newest made that is in a window,
+/// and with none in one (a view made but not placed yet) the newest made, so the old layout's view leaving, after
+/// the new one is made, changes nothing. Before build 115 it was simply the last made: a Stage Manager window made
+/// smaller, then full screen and back (the owner, 2026-12-17) could make a view for a layout that went again at
+/// once, and the view left on screen was never the current one again, so no finger reached the Mac. Pure.
+enum CurrentInputView {
+    static func pick<ID>(made: [ID], inWindow: (ID) -> Bool) -> ID? { made.last(where: inWindow) ?? made.last }
+
+    enum Leaving<ID: Equatable>: Equatable {
+        /// Not the current one: nothing changes.
+        case notCurrent
+        /// The current one, and none is on screen after it: the keyboard's view is gone.
+        case gone
+        /// The current one, and this view on screen takes over (it joins as a new view would).
+        case handedTo(ID)
+    }
+
+    /// `leaving` has just left its window (`inWindow` already says no for it).
+    static func leaving<ID: Equatable>(_ leaving: ID, made: [ID], inWindow: (ID) -> Bool) -> Leaving<ID> {
+        guard pick(made: made, inWindow: { $0 == leaving || inWindow($0) }) == leaving else { return .notCurrent }
+        guard let next = made.last(where: inWindow), next != leaving else { return .gone }
+        return .handedTo(next)
+    }
+}
+
 enum MacKeyCommands {
     /// UserDefaults' key (`-Sill.macKeyCommands 0` turns it off for one run, in the normal app too).
     static let key = "Sill.macKeyCommands"

@@ -659,5 +659,38 @@ do {
     check("연결 해제 즉시 자동 보유 해제, 연결 즉시 다시 보유", gone == [.letGo] && came == [.take(automatic: true)])
 }
 
+// CurrentInputView (build 115): the current input view is the newest made that is in a window. The owner's report
+// (2026-12-17): a Stage Manager window made smaller, then full screen and back, and no finger reached the Mac again:
+// a view made last for a layout that went at once left the one on screen never current again.
+do {
+    let inWindow: (Set<String>) -> (String) -> Bool = { on in { on.contains($0) } }
+    check("두 뷰가 모두 창에 있으면 새 뷰", CurrentInputView.pick(made: ["A", "B"], inWindow: inWindow(["A", "B"])) == "B")
+    check("새 뷰가 바로 사라지면 화면에 남은 뷰가 현재 뷰(이번 결함)", CurrentInputView.pick(made: ["A", "B"], inWindow: inWindow(["A"])) == "A")
+    check("창에 있는 뷰 중 가장 새 뷰", CurrentInputView.pick(made: ["A", "B", "C"], inWindow: inWindow(["A", "C"])) == "C")
+    check("아직 창에 없는 새 뷰는 마지막으로 만든 뷰", CurrentInputView.pick(made: ["A", "B"], inWindow: inWindow([])) == "B")
+    check("만든 뷰가 없으면 없음", CurrentInputView.pick(made: [String](), inWindow: inWindow([])) == nil)
+    // Leaving: the old layout's view after the new one is made changes nothing; the transient view going hands the
+    // keyboard to the one on screen; the last one going is gone.
+    // The new view not placed yet: the old one goes, and the new one joins as it is placed (the same end state).
+    check("새 뷰가 아직 창 밖일 때 옛 뷰가 떠나면 없음, 새 뷰는 창에 들어오며 합류",
+          CurrentInputView.leaving("A", made: ["A", "B"], inWindow: inWindow([])) == .gone)
+    check("새 뷰가 창에 들어간 뒤 옛 뷰가 떠나도 변화 없음",
+          CurrentInputView.leaving("A", made: ["A", "B"], inWindow: inWindow(["B"])) == .notCurrent)
+    check("잠깐 만든 뷰가 떠나면 화면의 뷰가 이어받음",
+          CurrentInputView.leaving("B", made: ["A", "B"], inWindow: inWindow(["A"])) == .handedTo("A"))
+    check("마지막 뷰가 떠나면 없음", CurrentInputView.leaving("A", made: ["A"], inWindow: inWindow([])) == .gone)
+    // The whole report, as the proxy sees it: A on screen (small window), B made for full screen, A2 back, B and A2
+    // dropped by the bounce while A never left. Every step, the view on screen is the current one.
+    var made = ["A"], on: Set<String> = ["A"]
+    check("처음엔 A", CurrentInputView.pick(made: made, inWindow: inWindow(on)) == "A")
+    made.append("B"); on.insert("B")
+    check("전체 화면의 B", CurrentInputView.pick(made: made, inWindow: inWindow(on)) == "B")
+    on.remove("B")
+    check("B가 떠나면 A가 이어받음", CurrentInputView.leaving("B", made: made, inWindow: inWindow(on)) == .handedTo("A")
+          && CurrentInputView.pick(made: made, inWindow: inWindow(on)) == "A")
+    made.removeAll { $0 == "B" }
+    check("B가 해제된 뒤에도 A", CurrentInputView.pick(made: made, inWindow: inWindow(on)) == "A")
+}
+
 print(fails == 0 ? "통과: \(passes)개 검사 (키보드 20,000세션·스크롤 10,000회 포함)" : "실패: 전체 \(passes + fails)개 중 \(fails)개")
 exit(fails == 0 ? 0 : 1)

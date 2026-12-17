@@ -2643,9 +2643,20 @@ final class InputOverlayProxy {
 
     private func foregrounded() { change("the app came back") { $0.foregrounded() } }
 
-    /// The current input view: the one the layout on screen made last. Another's events (a rotation's
-    /// old view resigning on its way out) change nothing here.
-    weak var view: InputOverlayView?
+    /// The current input view (CurrentInputView): the newest made that is in a window. Another's events (a
+    /// rotation's old view resigning on its way out) change nothing here.
+    var view: InputOverlayView? {
+        CurrentInputView.pick(made: madeViews.compactMap(\.view), inWindow: { $0.window != nil })
+    }
+    private struct Made { weak var view: InputOverlayView? }
+    /// Every input view the layouts made, oldest first, while it lives.
+    private var madeViews: [Made] = []
+
+    /// A layout made `view` (InputOverlay.makeUIView).
+    func made(_ view: InputOverlayView) {
+        madeViews.removeAll { $0.view == nil }
+        madeViews.append(Made(view: view))
+    }
     /// The rule, and what it was told.
     private(set) var policy = HardwareKeyboardPolicy(attached: HardwareKeyboardMonitor.shared.attached)
     /// The person's own keyboard came up or went: the Keyboard button lights, the tour counts it.
@@ -2705,8 +2716,15 @@ final class InputOverlayProxy {
     }
 
     func left(_ view: InputOverlayView) {
-        guard view === self.view else { return }
-        change("the input view left its window") { $0.left(); return [] }
+        let made = madeViews.compactMap(\.view)
+        switch CurrentInputView.leaving(ObjectIdentifier(view), made: made.map(ObjectIdentifier.init),
+                                        inWindow: { id in made.first { ObjectIdentifier($0) == id }?.window != nil }) {
+        case .notCurrent: return
+        case .gone: change("the input view left its window") { $0.left(); return [] }
+        case .handedTo:
+            // The layout's view that stayed on screen is the current one again: it joins as a new view does.
+            change("the input view left its window; the one on screen takes over") { $0.joined() }
+        }
     }
 
     func unpromptedKindIsAutomatic(for view: InputOverlayView) -> Bool {
@@ -3295,7 +3313,7 @@ struct InputOverlay: UIViewRepresentable {
     func makeUIView(context: Context) -> InputOverlayView {
         let view = InputOverlayView(frame: .zero)
         view.keyboardProxy = proxy
-        proxy.view = view
+        proxy.made(view)
         return view
     }
 

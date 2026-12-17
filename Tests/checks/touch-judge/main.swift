@@ -252,5 +252,40 @@ do {
     check(E.clock(videoSize: .zero) == nil, "no frame: no clock")
 }
 
+// MARK: A cancel, from every state, leaves each judge idle, and the next touch is judged as ever (build 115: the
+// owner's Stage Manager report; the system cancels whatever it takes as a window resizes or goes full screen).
+do {
+    // TouchHold: held, and held while dragging.
+    for drags in [false, true] {
+        var h = TouchHold()
+        _ = h.began(at: CGPoint(x: 10, y: 10), drags: true)
+        if drags { _ = h.moved(to: CGPoint(x: 60, y: 10)) }
+        let out = h.cancelled()
+        check(!h.isHeld && !h.isDragging, "hold \(drags ? "dragging" : "held"): a cancel leaves it idle")
+        check(out == (drags ? [.leftUp(CGPoint(x: 60, y: 10))] : []), "hold \(drags ? "dragging" : "held"): a drag's button comes up, nothing clicks")
+        _ = h.began(at: CGPoint(x: 5, y: 5), drags: true)
+        check(h.ended(at: CGPoint(x: 5, y: 5)) == [.rightClick(CGPoint(x: 5, y: 5))], "after the cancel, the next hold right-clicks as ever")
+    }
+    // TrackpadGestures: a cancel at each stage (one finger, two, three that silenced and armed, armed and moving), then
+    // the next stroke: one finger is not silent, and three fingers swiping still make their gesture.
+    for stage in 1...4 {
+        var t = TrackpadGestures()
+        let n = min(stage, 3)
+        for i in 0..<n { _ = t.down(i, at: CGPoint(x: 100 + 40 * i, y: 300), time: 0.01 * Double(i), holding: false) }
+        if stage == 4 { for i in 0..<n { t.moved(i, to: CGPoint(x: 100 + 40 * i, y: 250), time: 0.1) } }
+        for i in 0..<n { t.cancelled(i) }
+        _ = t.down(10, at: CGPoint(x: 200, y: 200), time: 1, holding: false)
+        check(!t.silent, "stage \(stage): after a cancel the next stroke's first finger is heard")
+        _ = t.up(10, at: CGPoint(x: 200, y: 200), time: 1.05)
+        for i in 0..<3 { _ = t.down(20 + i, at: CGPoint(x: 100 + 40 * i, y: 300), time: 2 + 0.01 * Double(i), holding: false) }
+        for step in 1...10 { for i in 0..<3 { t.moved(20 + i, to: CGPoint(x: 100 + 40 * i - 20 * step, y: 300), time: 2.05 + 0.02 * Double(step)) } }
+        let g = t.up(20, at: CGPoint(x: -100, y: 300), time: 2.3)
+        for i in 1..<3 { _ = t.up(20 + i, at: CGPoint(x: 100 + 40 * i - 200, y: 300), time: 2.31) }
+        check(g == .gesture(.swipeLeft, fingers: 3), "stage \(stage): after a cancel three fingers still swipe: \(g)")
+    }
+    // DockScrub: a cancelled stroke clicks nothing (the overlay drops it) and the next lands as ever.
+    check(DockScrub.begin(applies: true, x: 0.5, y: 0.95) != nil, "after a cancel the Dock's band takes the next finger")
+}
+
 print("touch-judge: \(checks) checks, \(failures) failed")
 exit(failures == 0 ? 0 : 1)
