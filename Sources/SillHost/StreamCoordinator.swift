@@ -3166,7 +3166,7 @@ package final class StreamCoordinator {
         case .scrollGesture(let phase, _, _): guard phase == .began else { return }; needsFocus = false
         case .key(_, let down, _): guard down else { return }; needsFocus = true
         case .text: needsFocus = true
-        case .magnify, .rotate: return      // dropped by this host's injector
+        case .magnify(let phase, _, _, _), .rotate(let phase, _, _, _): guard phase == .began else { return }; needsFocus = false
         }
         let now = CFAbsoluteTimeGetCurrent()
         guard now - lastRaiseCheck > 0.5 else { return }     // a burst of keys or scroll ticks is one check
@@ -3278,7 +3278,8 @@ package final class StreamCoordinator {
     private func injectorProbePoint(_ event: InputEvent) -> CGPoint? {
         guard let rect = currentSourceRect() else { return nil }
         switch event {
-        case .pointer(_, let x, let y), .scroll(let x, let y, _, _), .scrollGesture(_, let x, let y):
+        case .pointer(_, let x, let y), .scroll(let x, let y, _, _), .scrollGesture(_, let x, let y),
+             .magnify(_, let x, let y, _), .rotate(_, let x, let y, _):
             return InputLanding.point(x: x, y: y, in: rect, displayScale: streamDisplayScale)
         default: return nil
         }
@@ -4145,7 +4146,7 @@ package final class StreamCoordinator {
         case .scroll, .scrollGesture: return .scroll
         case .key(_, let down, _): return down ? .keyDown : .keyUp
         case .text: return .text
-        case .magnify, .rotate: return .scroll   // a two-finger gesture, as scroll weighs; never injected here
+        case .magnify, .rotate: return .scroll   // a two-finger gesture (PinchGestures), as scroll weighs
         }
     }
 
@@ -4193,6 +4194,9 @@ package final class StreamCoordinator {
         if var list = Wire.decode(WindowList.self, from: message.payload) {
             list.clipboard = clipboard.advertised
             list.keyRepeat = KeyRepeat.generation
+            // This host takes a two-finger pinch and turn as the Mac's own trackpad gestures (PinchGestures,
+            // H9), so a device whose Pinch is Zoom on ‹Mac› sends them instead of zooming its picture.
+            list.pinch = Pinch.generation
             let stops = catalog.desktopCandidates
             if !synthetic || catalog.testDisplays != nil, stops.count > 1 {
                 list.desktopDisplays = stops.count

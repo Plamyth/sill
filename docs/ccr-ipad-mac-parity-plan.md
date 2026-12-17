@@ -37,6 +37,7 @@ H5 iPad Face ID로 맥 암호 창 채우기
 H6 터치 동등성 호스트 신호(창 프레임, fn/🌐, 텍스트 포커스, 확대 단축키)
 H7 보고 있는 모니터만 스크린샷
 H8 자동 비트레이트·최고화질 기본값 (완료, 설치 대기)
+H9 두 손가락 핀치·회전을 맥 트랙패드 제스처로 (완료, 설치 대기)
 ```
 
 ### P1 꽉 찬 맥 화면 (iPad만)
@@ -130,6 +131,16 @@ H8 자동 비트레이트·최고화질 기본값 (완료, 설치 대기)
 - 화면 표시: 이번에는 맥 로그 한 줄만 남긴다("Encoder 120 fps at 300 Mbps → 30 fps at 75 Mbps, of 300 …"). 기기 화면 표시는 프로토콜 변경이 필요해 하지 않았다.
 - 검사: `Tests/checks/rate-governor`(변이 37개 모두 잡힘), `Tests/checks/away-quality`(기본값 변이 4개 포함).
 - 설치 뒤 확인: 원격에서 fps 하강 로그와 정지 화면 선명해짐, 회복 뒤 120 fps·상한 복귀, 두 기기 동시 연결 시 좋은 기기 화질 유지.
+
+### H9 핀치·회전을 맥 트랙패드 제스처로 (2026-12-17 사용자 보고 "핀치 안먹는다", 코드 완료, 설치 대기)
+
+- 원인: 호스트가 `InputEvent.magnify`·`.rotate`를 버리고(a47cbbf0 빌드 수리의 "older host" 처리) 창 목록에 `pinch`를 보내지 않아, iPad가 `macTakesPinch=false`로 핀치를 자기 화면 확대로만 썼다.
+- 주입: upstream Sill PR #261(aa81e434)의 순수 `PinchGestures`를 그대로 가져왔다. 시작 시 포인터를 손가락 아래로 옮기고(1 pt 넘게 떨어졌을 때, 두 제스처 중 처음 것만), 한 제스처의 모든 이벤트를 시작 위치에 보내고, 값은 한 번에 두 배·90도로 묶고, 1초 조용하면 감시가 열린 제스처를 닫고, 호스트 종료(`releaseAll`)에도 닫는다. `InputInjector`가 각 단계를 창 서버의 제스처 이벤트(유형 29, 하위 유형 8 확대·5 회전, 값 필드 113·114, 단계 필드 132: 1 시작·2 변경·4 끝)로 올린다. 근거: upstream 작성자의 macOS 27.2 실기(Maps, Safari, Figma), AXElements `CGEventAdditions.h`(kCGEventGesture 29), WebKit bug 225788(kCGEventGestureHIDType 8 = kIOHIDEventTypeZoom).
+- 대체 경로: 창 서버가 제스처 이벤트를 만들지 못하면(`CGEvent` 생성 실패 또는 유형 29가 유지되지 않음) 확대를 ⌘=·⌘-로 보낸다(`PinchGestures.KeyZoom`, 크기 1.25배마다 한 번, 이벤트당 최대 4번). 회전은 키가 없어 버린다. iPad는 호스트가 `pinch`를 알리면 자기 화면 확대를 하지 않으므로 확대가 두 번 일어나지 않는다.
+- 알림: 창 목록에 `pinch = Pinch.generation`(1)을 넣는다(`StreamCoordinator.listMessage`). 포커스·탐침·입력 종류 분기도 핀치·회전을 받는다(`PointerControl.movesPointer` 포함).
+- 두 손가락 가로 스와이프(뒤로·앞으로): 기존 `.scrollGesture` 경로가 연속·단계(began/changed/ended) 가로 스크롤(`wheel2`)을 올린다(`InputInjector.postScroll`). Safari는 "페이지 간 쓸어넘기기"가 기본값(두 손가락)일 때 이 이벤트로 뒤로·앞으로 간다. 실측은 울산에서 한다.
+- 검사: `Tests/checks/pinch-gestures`(upstream 26개 + KeyZoom 7개 변이, 무작위 4,000 세션과 KeyZoom 2,000 세션).
+- 설치 뒤 확인: Safari·미리보기·지도에서 핀치 확대·축소와 회전, 핀치 중 연결 끊김 1초 뒤 제스처 닫힘, Safari 두 손가락 가로 스와이프로 뒤로·앞으로.
 
 ## 아직 증명되지 않은 것
 
