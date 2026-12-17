@@ -471,8 +471,6 @@ struct StreamScreen: View {
     /// when nothing needs it (`FullScreenPolicy.putAwayAgain`). A person's showing, hiding, or opening something
     /// over it ends it.
     @State private var shownByItself = false
-    /// The iPad's extended desktop, asked once per connection (`askDefaultExtendedDesktop`).
-    @State private var defaultExtendedPending = UIDevice.current.userInterfaceIdiom == .pad
     /// The window's safe area while the controls last showed (its status bar's room included): where the swipe
     /// in's preview lays them out, so they land where the shown layout puts them; nil before any was read.
     @State private var shownInsets: FullScreenPolicy.Insets? = nil
@@ -932,7 +930,6 @@ struct StreamScreen: View {
         // first ends the wait.
         .onChange(of: FullScreenPolicy.hideAllowed(fullScreenSituation), initial: true) { _, _ in autoHideInterface() }
         .onChange(of: fullScreenSituation.somethingOpen) { _, open in if open { autoHidePending = false; shownByItself = false } }
-        .onChange(of: client.canSelectIPadExtendedDesktop, initial: true) { _, _ in askDefaultExtendedDesktop() }
         .onAppear {
             overlay.onSillMenu = { summonSillMenu() }
             overlay.tapClosesMenu = { closeMenuByTap() }
@@ -1076,7 +1073,6 @@ struct StreamScreen: View {
                                     fps: fps, extendedDesktop: nativeSize)
             viewport.room = room
             client.sendViewport(viewport)
-            askDefaultExtendedDesktop()
         }
     }
 
@@ -1767,16 +1763,6 @@ struct StreamScreen: View {
         hideChrome(by: "a swipe to the left")
     }
 
-    /// The Mac's extended desktop sized to the iPad is the default screen of a connection (the 2026-11-03
-    /// decision): asked once, the moment the Mac can make it and the first viewport is out, unless a person has
-    /// picked another source or monitor in this launch (`StreamClient.defaultExtendedDesktopOpen`).
-    private func askDefaultExtendedDesktop() {
-        guard defaultExtendedPending, !client.isSecondaryScene, harnessSafeArea == nil,
-              client.defaultExtendedDesktopOpen, client.canSelectIPadExtendedDesktop else { return }
-        defaultExtendedPending = false
-        client.selectIPadExtendedDesktop()
-    }
-
     /// iOS's Shake to Undo for the app: off only while the interface is hidden and a shake is Sill's
     /// (FullScreenPolicy.shakeToUndoOff), so a shake never brings an Undo alert then; otherwise as it was.
     private func applyShakeToUndo() {
@@ -2371,9 +2357,10 @@ struct StreamScreen: View {
 
             ZStack {
                 // Scaled and moved by the picture's zoom, inside the clip below.
-                ZoomedStreamView(client: client, zoom: zoom)
+                // An iPad's real monitor fills the pane, panned by the Mac's pointer (StreamClient.pictureFillPan).
+                ZoomedStreamView(client: client, zoom: zoom, fills: isPadDevice)
                 // Same frame as the video, so a touch maps straight onto the streamed frame (through the
-                // zoom, StreamZoom.unzoomedPoint).
+                // zoom, StreamZoom.unzoomedPoint, and the fill's pan).
                 InputOverlay(videoSize: client.videoSize,
                              send: { client.sendInput($0) },
                              setOwnPointer: { client.setOwnPointer($0, from: $1) },
@@ -2392,6 +2379,7 @@ struct StreamScreen: View {
                              macHasISOKeys: { ISOKeys.macHasThem(keyRepeat: client.hostKeyRepeat) },
                              readZoom: { [zoom] in zoom.zoom },
                              writeZoom: { [zoom] in zoom.set($0) },
+                             fillPan: isPadDevice ? { [client] in client.pictureFillPan } : nil,
                              captureInputSender: { client.captureSurfaceSender() })
                 // Trackpad mode (TouchMode, #178): the whole picture is the Mac's trackpad, over the input view,
                 // which still takes the Pencil, iPadOS's pointer and the keyboard (`pointerTouch`). Its clicks carry
@@ -3081,9 +3069,6 @@ struct MacDisplayChooser: View {
         let monitors = client.displays.filter { client.isSecondaryScene ? $0.role == nil : (!isPad || $0.role != "ipadExtendedDesktop") }
         ForEach(Array(monitors.enumerated()), id: \.element.id) { index, display in
             Button {
-                // A person's own pick of another monitor ends the extended desktop's turn as the default
-                // (StreamClient.defaultExtendedDesktopOpen).
-                if !client.isSecondaryScene { StreamClient.defaultExtendedDesktopOpen = false }
                 client.selectDisplay(display)
                 pickerOpen = false
             } label: {

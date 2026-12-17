@@ -562,7 +562,7 @@ final class StreamClient: ObservableObject {
     private var choicesSent = 0
     @Published var active: StreamSource = .none {
         didSet {
-            if oldValue != active { revokeMenuRequests(); cancelApplicationActivation(clearCatalog: true) }
+            if oldValue != active { revokeMenuRequests(); cancelApplicationActivation(clearCatalog: true); pictureFillMayHaveChanged() }
             #if os(visionOS)
             if oldValue != active { revokeVisionTextDrafts() }
             #endif
@@ -582,7 +582,7 @@ final class StreamClient: ObservableObject {
     @Published var icons: [String: UIImage] = [:]      // by bundle ID
     @Published var apps: [AppInfo] = []                // installed apps, for "All apps"
     @Published private(set) var displays: [DisplayInfo] = [] { didSet { refreshExtendedDesktopAdmission() } }
-    @Published private(set) var activeDisplayID: UInt32?
+    @Published private(set) var activeDisplayID: UInt32? { didSet { if oldValue != activeDisplayID { pictureFillMayHaveChanged() } } }
     @Published private(set) var supportsDisplaySelection = false { didSet { refreshExtendedDesktopAdmission() } }
     private var displayInventoryID: UUID? { didSet { refreshExtendedDesktopAdmission() } }
     private var automaticDisplaySelection: Int?
@@ -681,13 +681,6 @@ final class StreamClient: ObservableObject {
     private func extendedDesktopBinding(_ pending: PendingExtendedDesktop) -> ExtendedDesktopAdmission.Binding {
         ExtendedDesktopAdmission.Binding(peer: ObjectIdentifier(pending.peer), macID: pending.macID, host: pending.host)
     }
-
-    /// The iPad's own extended desktop is the first screen of every connection (StreamScreen's
-    /// `askDefaultExtendedDesktop`, 2026-11-03's decision, built 2026-12-17). It stays the default until a person
-    /// picks another monitor in the chooser (`MacDisplayChooser` sets this false); then every later connection of
-    /// this launch goes the way their pick leads. Only a new launch of the app opens it again: nothing is stored.
-    static var defaultExtendedDesktopOpen = true
-    var defaultExtendedDesktopOpen: Bool { Self.defaultExtendedDesktopOpen }
 
     func selectIPadExtendedDesktop(recovering: Bool = false) {
         guard !isSecondaryScene else { return }
@@ -7594,6 +7587,7 @@ final class StreamClient: ObservableObject {
     /// layout, `active` and the pad's fingers (PointerPresence.sprite). Runs when any of them changes,
     /// and at Q1's timer. Main thread.
     func renderPointer() {
+        followPictureCursor()
         presence.follow(pointerFeed.current)
         let now = ProcessInfo.processInfo.systemUptime
         onPointerChange?(presence.sprite(now: now))
@@ -7606,6 +7600,44 @@ final class StreamClient: ObservableObject {
             lingerRender = work
             DispatchQueue.main.asyncAfter(deadline: .now() + (ends - now) + 0.01, execute: work)
         }
+    }
+
+    // MARK: The picture filling the pane
+
+    /// The part of a filling picture that shows (`pictureFillPan`). Main thread; the middle until the pointer goes out
+    /// toward an edge, and again when the frame's size changes or the session ends.
+    private(set) var picturePan = PicturePan()
+
+    /// How the picture is drawn where its screen fills the pane (`StreamView.fills`: the iPad's main scene, landscape),
+    /// or nil for the picture letterboxed as it was. Noah, 2026-12-17: connecting shows the Mac's own screen filling
+    /// the iPad, with no letterbox. Only a real monitor fills: the iPad's own extended desktop already has the pane's
+    /// shape, a window or a phone's picture is another matter, and a screen on an external display is left as it was.
+    /// Main thread.
+    var pictureFillPan: PicturePan? {
+        #if os(iOS)
+        guard UIDevice.current.userInterfaceIdiom == .pad, !isSecondaryScene, active == .desktop,
+              displayView.externalScreenID == nil else { return nil }
+        let role = activeDisplayID.flatMap { id in displays.first { $0.id == id } }?.role
+        return role == nil ? picturePan : nil
+        #else
+        return nil
+        #endif
+    }
+
+    /// The Mac's pointer is where this device or the Mac last put it (the feed's anchor): the part of a filling
+    /// picture that shows follows it to the edge it goes toward (`PictureFit.follow`), so the Apple menu and the clock
+    /// at the Mac's far sides can be reached. Called after every pointer report and every position sent. Main thread.
+    func followPictureCursor() {
+        guard pictureFillPan != nil, let cursor = pointerFeed.current.anchor else { return }
+        let next = PictureFit.follow(picturePan, cursor: cursor, in: displayView.bounds, videoSize: videoSize)
+        guard next != picturePan else { return }
+        picturePan = next
+        displayView.pictureFillChanged()
+    }
+
+    /// The source or the monitor changed: whether the picture fills the pane may have too. Any thread.
+    private func pictureFillMayHaveChanged() {
+        DispatchQueue.main.async { [weak self] in self?.displayView.pictureFillChanged() }
     }
 
     /// This device's own pointer and what drew it (§7.5): the trackpad's cursor, the Pencil's
@@ -7654,6 +7686,7 @@ final class StreamClient: ObservableObject {
     /// before; the Mac's arrow waits for the host's next report, which is in the new geometry already
     /// (PointerPresence.recentresOnNewFrame). The display view calls it. Main thread.
     func pointerFrameChanged() {
+        picturePan = PicturePan()
         presence.follow(pointerFeed.current)
         guard presence.recentresOnNewFrame(now: ProcessInfo.processInfo.systemUptime) else { return }
         setOwnPointer(CGPoint(x: 0.5, y: 0.5), from: presence.origin)
@@ -7668,6 +7701,7 @@ final class StreamClient: ObservableObject {
     /// and again on `queue`, behind anything of the old connection still being handled there, so no
     /// late report of it outlives the reset. Main thread.
     private func resetPointerFeed() {
+        picturePan = PicturePan()
         pointerFeed.reset()
         queue.async {
             self.pointerFeed.reset()
@@ -7707,7 +7741,10 @@ final class StreamClient: ObservableObject {
     /// The same for what was sent, whichever kind carried it (a Pencil's message is a pointer event at
     /// its last sample; its leave has no place). `what` names it for a debug build's console only.
     private func pointerNote(_ sent: PointerFeedState.Sent, _ what: @autoclosure () -> String) {
-        guard pointerFeed.sent(sent, now: CACurrentMediaTime()) else { return }
+        let came = pointerFeed.sent(sent, now: CACurrentMediaTime())
+        // A filling picture follows every position this device sends too, not only the one that takes the pointer.
+        if case .pointer = sent { DispatchQueue.main.async { [weak self] in self?.followPictureCursor() } }
+        guard came else { return }
         #if DEBUG
         // What took it, so a console says which input went (full screen's swipe in sends none).
         print("pointer: this device has it (\(what()))")

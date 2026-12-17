@@ -249,12 +249,11 @@ activation_fields += '\n' + select_platform(extract(viewport, 'func sendViewport
 
 fixture = fixture.rstrip()[:-1] + '\n'+activation_fields+'\n'+fields+'\n'+permit+'\n'+binding+'\n'+pause+'\n'+held+'\n'+pip_only+'\n'+scene_observer+'\n'+selected+'\n}\n'
 geometry = 'enum HEVCDisplayView {\n' + extract((root/'iOSClient/HEVCDisplayView.swift').read_text(), 'static func videoRect(') + '\n}\n'
-geometry += 'struct GeometryProbe { let screenScale: CGFloat? = nil; var bounds: CGRect; var videoSize: CGSize; var zoom = StreamZoom()\n'
+geometry += 'struct GeometryProbe { let screenScale: CGFloat? = nil; var bounds: CGRect; var videoSize: CGSize; var zoom = StreamZoom(); var fillPan: (() -> PicturePan?)? = nil\n'
 geometry += extract((root/'iOSClient/InputOverlay.swift').read_text(), 'private var videoRect:').replace('private ', '') + '\n'
 geometry += extract((root/'iOSClient/InputOverlay.swift').read_text(), 'private func normalized(').replace('private ', '') + '\n}\n'
 geometry += extract(screen, 'enum IPadViewportSizing {') + '\n'
 geometry += 'final class WorkspaceViewportProducer { let client: StreamClient; var panelSize: CGSize; var availableSize: CGSize; var textScale: Double?; var isPadDevice = true; var hiddenRoomSize = CGSize.zero; var pendingViewport: Task<Void, Never>?\n'
-geometry += 'func askDefaultExtendedDesktop() {}\n'
 geometry += 'init(client: StreamClient, panel: CGSize, available: CGSize) { self.client = client; panelSize = panel; availableSize = available }\n'
 geometry += select_platform(extract(screen, 'private func sendViewport(after'), vision=False, ios=True).replace('private ', '') + '\n}\n'
 fixture += geometry

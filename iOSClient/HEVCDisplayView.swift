@@ -150,9 +150,34 @@ final class HEVCDisplayView: UIView {
     /// letterboxed rect `resizeAspect` draws, or one for one at the top-left where the picture is the pane's own pixels
     /// less a hairline (an iPhone's pixel-for-pixel Virtual Desktop); what maps a touch to a fraction of the frame.
     /// Returns `.zero` while the video size is unknown, so callers can tell "no video" from "top left".
-    static func videoRect(in bounds: CGRect, videoSize: CGSize, screenScale: CGFloat? = nil) -> CGRect {
-        PictureFit.rect(in: bounds, videoSize: videoSize, screenScale: screenScale)
+    ///
+    /// `pan`: the picture fills the pane instead, the overflow cropped (the iPad's main scene on a real monitor,
+    /// `StreamClient.pictureFillPan`): the rect is then larger than `bounds` on the overflowing axis.
+    static func videoRect(in bounds: CGRect, videoSize: CGSize, screenScale: CGFloat? = nil, pan: PicturePan? = nil) -> CGRect {
+        PictureFit.rect(in: bounds, videoSize: videoSize, screenScale: screenScale, pan: pan)
     }
+
+    /// How the picture is drawn in this pane right now: the filling pan, or nil for the picture as it was
+    /// (`StreamClient.pictureFillPan`, set by `StreamView` where the screen fills the pane).
+    private(set) var fillPan: (() -> PicturePan?)?
+
+    /// Which screen draws this view filling its pane (`StreamView.fills`): nil where the picture is letterboxed as before.
+    func setFillPan(_ provider: (() -> PicturePan?)?) {
+        let changed = (fillPan == nil) != (provider == nil)
+        fillPan = provider
+        if changed { setNeedsLayout() }
+    }
+
+    /// Where the picture is drawn in this view: the pane for a letterboxed one, which the layer fits itself, and the
+    /// whole of a filling picture, which the clip below cuts to the pane.
+    private var pictureFrame: CGRect {
+        guard let pan = fillPan?() else { return bounds }
+        let rect = Self.videoRect(in: bounds, videoSize: pointerVideoSize, screenScale: screenScale, pan: pan)
+        return rect.isEmpty ? bounds : rect
+    }
+
+    /// The pointer moved far enough to pan the filling picture (`StreamClient.followPictureCursor`): lay it out again.
+    func pictureFillChanged() { setNeedsLayout() }
 
     /// This view's screen's pixels a point (the pointer sprite's and the readout's `videoRect`).
     private var screenScale: CGFloat? { window?.screen.scale ?? traitCollection.displayScale }
@@ -231,8 +256,11 @@ final class HEVCDisplayView: UIView {
         updateDisplay()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        nativeLayer?.frame = bounds
-        presentationShield.frame = bounds
+        let picture = pictureFrame
+        // Only a filling picture is cut to the pane: a letterboxed one never leaves it.
+        clipsToBounds = fillPan?() != nil
+        nativeLayer?.frame = picture
+        presentationShield.frame = picture
         backgroundReturnLabel.frame = bounds
         CATransaction.commit()
         placeCursor()   // rotation and letterbox changes move the video rect under it
@@ -240,7 +268,7 @@ final class HEVCDisplayView: UIView {
         if let debugFrame {
             CATransaction.begin()
             CATransaction.setDisableActions(true)
-            debugFrame.frame = Self.videoRect(in: bounds, videoSize: pointerVideoSize, screenScale: screenScale)
+            debugFrame.frame = Self.videoRect(in: bounds, videoSize: pointerVideoSize, screenScale: screenScale, pan: fillPan?())
             CATransaction.commit()
         }
         if let hud {
@@ -345,7 +373,7 @@ final class HEVCDisplayView: UIView {
         CATransaction.setDisableActions(true)
         defer { CATransaction.commit() }
         if case .epoch = nativeBinding, presentation.admitted == nil { cursorLayer.isHidden = true; return }
-        let rect = Self.videoRect(in: bounds, videoSize: pointerVideoSize, screenScale: screenScale)
+        let rect = Self.videoRect(in: bounds, videoSize: pointerVideoSize, screenScale: screenScale, pan: fillPan?())
         guard let p = pointer, rect.width > 0, rect.height > 0 else {
             cursorLayer.isHidden = true
             return
@@ -1001,7 +1029,7 @@ final class HEVCDisplayView: UIView {
         guard canRenderNativeMedia, nativeLayer == nil, retiring == nil, nativeBinding != .closed else { return }
         let child = AVSampleBufferDisplayLayer()
         child.videoGravity = .resizeAspect
-        child.frame = bounds
+        child.frame = pictureFrame
         layer.insertSublayer(child, at: 0)
         nativeLayer = child
         observeLayer(child)
@@ -1100,6 +1128,10 @@ struct StreamView: UIViewRepresentable {
     let client: StreamClient
     /// The picture's zoom, which the sprite counters (`HEVCDisplayView.setZoom`).
     var zoom = StreamZoom()
+    /// The iPad's main scene on a real monitor draws the picture filling the pane, its overflow cropped, and panned by
+    /// the Mac's pointer (`StreamClient.pictureFillPan`, which says no for any other source). Every other screen
+    /// leaves it false: the picture letterboxed as it was.
+    var fills = false
 
     /// Hosts the client's single display view. SwiftUI may build the new layout's host before it
     /// dismantles the old one, so detach the view from wherever it was first.
@@ -1111,6 +1143,7 @@ struct StreamView: UIViewRepresentable {
         #endif
         wirePointer(view)
         view.setZoom(zoom)
+        view.setFillPan(fillProvider)
         return view
     }
 
@@ -1132,7 +1165,12 @@ struct StreamView: UIViewRepresentable {
         client.renderPointer()
     }
 
-    func updateUIView(_ uiView: HEVCDisplayView, context: Context) { uiView.setZoom(zoom) }
+    func updateUIView(_ uiView: HEVCDisplayView, context: Context) {
+        uiView.setZoom(zoom)
+        uiView.setFillPan(fillProvider)
+    }
+
+    private var fillProvider: (() -> PicturePan?)? { fills ? { [weak client] in client?.pictureFillPan } : nil }
 }
 
 // MARK: - The picture's zoom
@@ -1186,12 +1224,15 @@ final class StreamZoomModel: ObservableObject {
 struct ZoomedStreamView: View {
     let client: StreamClient
     @ObservedObject var zoom: StreamZoomModel
+    /// `StreamView.fills`.
+    private let fills: Bool
     private let videoSize: CGSize
     @Environment(\.displayScale) private var displayScale
 
-    init(client: StreamClient, zoom: StreamZoomModel) {
+    init(client: StreamClient, zoom: StreamZoomModel, fills: Bool = false) {
         self.client = client
         self.zoom = zoom
+        self.fills = fills
         videoSize = client.videoSize
     }
 
@@ -1200,7 +1241,7 @@ struct ZoomedStreamView: View {
             let bounds = CGRect(origin: .zero, size: pane.size)
             let fit = PictureFit.oneToOne(in: bounds, videoSize: videoSize, screenScale: displayScale)
                 ? PictureFit.rect(in: bounds, videoSize: videoSize, screenScale: displayScale).size : pane.size
-            StreamView(client: client, zoom: zoom.zoom)
+            StreamView(client: client, zoom: zoom.zoom, fills: fills)
                 .frame(width: fit.width, height: fit.height)
                 .frame(width: pane.size.width, height: pane.size.height, alignment: .topLeading)
         }

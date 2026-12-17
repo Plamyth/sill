@@ -61,7 +61,7 @@ assert "edges: chromeHidden ? [.top, .leading, .trailing] : []" in screen
 assert screen.index("availableSize = size") < screen.index(".safeAreaInset(edge: .bottom, spacing: 0)")
 for text, marker in [(screen, "private func liveContentArea("), (portrait, "private func livePicturePane(")]:
     pane = block(text, marker)
-    assert "ZoomedStreamView(client: client, zoom: zoom)" in pane and pane.count("InputOverlay(") == 1
+    assert "ZoomedStreamView(client: client, zoom: zoom" in pane and pane.count("InputOverlay(") == 1
     assert ".onGeometryChange(for: CGSize.self" in pane and "RemoteDock(" not in pane
 for text, marker in [(screen, "private func contentArea("), (portrait, "private func picturePane(")]:
     assert "if preview {\n            Color.clear" in block(text, marker)

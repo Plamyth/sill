@@ -35,6 +35,9 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// Pixel size of the streamed frame. Zero until the host's parameter sets arrive; input is
     /// ignored until then, since there is nothing on screen to aim at.
     var videoSize: CGSize = .zero
+    /// The pan of a picture that fills the pane (`StreamClient.pictureFillPan`), read for every touch so it lands
+    /// where the layer draws it; nil, or a closure that says nil, where the picture is letterboxed.
+    var fillPan: (() -> PicturePan?)?
     var send: (InputEvent) -> Void = { _ in }
     var captureInputSender: (() -> (InputEvent) -> Void)?
     private var inputGeneration = 0
@@ -359,7 +362,8 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
 
     /// Where the layer actually draws the video inside this view (PictureFit: one for one where the picture is this
     /// pane's own pixels less a hairline, as the stream view's frame is then).
-    private var videoRect: CGRect { HEVCDisplayView.videoRect(in: bounds, videoSize: videoSize, screenScale: screenScale) }
+    /// A filling picture is larger than this view and partly off it (`fillPan`): the part on it is the view's.
+    private var videoRect: CGRect { HEVCDisplayView.videoRect(in: bounds, videoSize: videoSize, screenScale: screenScale, pan: fillPan?()) }
 
     /// This view's screen's pixels a point.
     private var screenScale: CGFloat? { window?.screen.scale ?? traitCollection.displayScale }
@@ -2172,7 +2176,7 @@ extension InputOverlayView {
 
     /// The top middle of the picture, where the composition shows.
     private var compositionAnchor: CGRect {
-        let rect = videoRect
+        let rect = videoRect.intersection(bounds)
         let area = rect.width > 0 ? rect : bounds
         return CGRect(x: area.midX, y: area.minY + 16, width: 0, height: 0)
     }
@@ -2901,6 +2905,8 @@ struct InputOverlay: UIViewRepresentable {
     /// view.
     var readZoom: (() -> StreamZoom)? = nil
     var writeZoom: ((StreamZoom) -> Void)? = nil
+    /// `InputOverlayView.fillPan`: the landscape screen's, where the picture fills the pane.
+    var fillPan: (() -> PicturePan?)? = nil
     var captureInputSender: (() -> (InputEvent) -> Void)? = nil
 
     func makeUIView(context: Context) -> InputOverlayView {
@@ -2923,6 +2929,7 @@ struct InputOverlay: UIViewRepresentable {
         uiView.macHasISOKeys = macHasISOKeys
         uiView.readZoom = readZoom
         uiView.writeZoom = writeZoom
+        uiView.fillPan = fillPan
         uiView.macTakesPinch = macTakesPinch
         // Called straight from a UIKit text-input callback, never from inside a SwiftUI update,
         // so writing the binding here needs no hop.

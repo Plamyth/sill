@@ -112,3 +112,42 @@ no Settings panel, drawer or pull-down, and nothing that would bring the menu st
   new row.
 - **Not measured.** On a device: that the bar's drag does not make a button's tap feel late, that a finger tap that closes the menu does not also
   reach the Mac (the code returns before the click), and the tap in Trackpad mode (the same hook as the direct mode's, not exercised).
+
+## The Mac's own screen, filling the iPad (build 111, same branch, not uploaded)
+
+Noah, 2026-12-17, after 110: "connect, show the MacBook's own screen, but fill the iPad with no letterbox." This **replaces** 2026-11-03's "the extended
+desktop is the first screen" and 110's automatic request for it. The plan's "기본 화면" row says so.
+
+- **Removed (110's code, no leftovers).** `StreamScreen.askDefaultExtendedDesktop`, `defaultExtendedPending` and its two callers (the
+  `canSelectIPadExtendedDesktop` change and the first viewport), `StreamClient.defaultExtendedDesktopOpen` (static and instance), and the chooser's
+  `defaultExtendedDesktopOpen = false` line. The automatic display pick (`requestAutomaticDisplay`) was never changed: it picks the Mac's main
+  real monitor (`isMain && role == nil`) and only stands aside while an extended desktop is wanted (`wantsExtendedDesktop`, false until a person asks), so a
+  plain connection now streams the main monitor. The iPad's extended desktop stays in the monitor chooser (`selectIPadExtendedDesktop`) and its
+  whole-screen size (`IPadViewportSizing.initialSurface(room:)`) is kept: it is what that button asks for.
+- **Fill.** `PictureFit.rect(..., pan:)`: with a `PicturePan` the picture is `fillRect` (the larger of the two scales, the overflowing side cropped,
+  the origin moved by `pan` of the overflow); nil is the letterboxed picture as before. `rect` stays the one rule for the layer
+  (`HEVCDisplayView.pictureFrame`: `nativeLayer` and the shield take the fill rect, the view clips to the pane only while filling), the sprite
+  (`placeCursor`) and every touch (`InputOverlayView.videoRect` feeds `normalized`, scroll steps and the composition anchor), so a tap and the Mac's
+  click are one point. Zoom composes as before: it scales the whole pane about its middle and `unzoomedPoint` runs before the rect.
+- **Where it applies.** `StreamClient.pictureFillPan`: an iPad, not a secondary scene, `active == .desktop`, the active display a real monitor
+  (`role == nil`), the view not on an external screen, and only where the screen asks (`StreamView.fills`, `InputOverlay.fillPan`: the landscape
+  `liveContentArea` on an iPad). Not for the iPad's extended desktop (already the pane's shape), a window, the portrait/laptop layout, an external screen
+  or an iPhone: all still letterboxed exactly as before.
+- **Following the pointer: the edge band, not the offset-proportional rule.** The pan is the part of the overflow that shows, and `PictureFit.follow`
+  moves it only when the Mac's pointer comes within a band (a tenth of the pane) of the edge of what shows, just far enough to put the pointer a band in;
+  at the Mac's own edge (0 or 1) the shown part ends there. I tried the suggested `offset = cursor.x * overflow` on paper first. It has the nicer
+  invariant (the pointer is always at cursor x of the pane) but it moves the picture under every tap that lands away from the last pointer (up to the
+  whole overflow, 210 pt on the 12.9" with a MacBook), and a tap's move and click are computed one after the other, so the pan that follows the move
+  must not change what the click maps to; with the band the picture does not move at all for a tap or drag in the middle nine tenths, which is where
+  nearly all of them are. The cost: reaching the Apple menu by touch takes one tap near the left edge (it shows what is there, and that tap goes to what
+  is there) before the menu bar's left end shows; a pointer or trackpad moves there without a click.
+- **Where the pointer comes from.** `pointerFeed.current.anchor`: this device's last position (every direct touch, pointer and trackpad send) or the
+  Mac's report, whichever is newer. `followPictureCursor` runs after each report (`renderPointer`) and after each pointer position sent
+  (`pointerNote`, one main hop each, nothing when the picture does not fill). It is main-thread, the pan is a plain property (no SwiftUI redraw), and it
+  lays the display view out again only when the pan changed. A new frame size or the session's end puts the pan back in the middle.
+- **Checks.** New `picture-fill` (305,452: rects of six shapes on four panes, a touch's round trip, cursor 0 and 1 showing the Mac's ends from any
+  pan, the MacBook on the iPad by the numbers and the Apple menu coming on screen, the band, same shape means pan 0, no pan means letterboxed, 20,000
+  random pointer walks: the pointer is always on the pane and an inside pointer never moves the pan). `menu-state`'s geometry probe takes `fillPan`.
+- **Not measured, for the real iPad.** That the layer's frame changing at touch rate is smooth; the fill's resampling (1.54:1 scaled to 1024 pt tall,
+  a non-integer scale, as the fit was); Trackpad mode's pad still maps its own size to the whole frame (a swipe across the pad moves the pointer a
+  seventh further than the picture shows); Follow the Pointer's zoom pan in the landscape screen is unchanged and independent.
