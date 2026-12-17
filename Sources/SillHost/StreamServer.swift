@@ -1863,6 +1863,9 @@ final class StreamServer {
     /// On `queue`: the stream's frame rate and the Mac's Prioritize speed (RateGovernor.plan).
     private var rateFps = 60
     private var rateSpeedFirst = false
+    /// On `queue`: what the encoder runs now, which a remote client's queue is sized to
+    /// (RateGovernor.pacing); Low at 60 fps before any stream, the old fixed sizes.
+    private var ratePlan = RateGovernor.Plan(fps: 60, bitrate: 4_000_000)
     /// On `queue`: when the last client left.
     private var rateLeftAt: TimeInterval = 0
     /// A device that connects within this of the last one leaving starts where it left off.
@@ -1884,6 +1887,7 @@ final class StreamServer {
             rateCap = cap
             rateFps = fps
             rateSpeedFirst = prioritizeSpeed
+            ratePlan = RateGovernor.plan(target: governedBitrate ?? cap, cap: cap, fps: fps, prioritizeSpeed: prioritizeSpeed)
             governRate()
         }
     }
@@ -1897,6 +1901,7 @@ final class StreamServer {
         rateLock.lock(); let was = rateTarget ?? rateCap; rateTarget = next; rateLock.unlock()
         let old = RateGovernor.plan(target: was, cap: rateCap, fps: rateFps, prioritizeSpeed: rateSpeedFirst)
         let new = RateGovernor.plan(target: next, cap: rateCap, fps: rateFps, prioritizeSpeed: rateSpeedFirst)
+        ratePlan = new
         guard new != old else { return }
         onEncoderPlan?(new, RateGovernor.line(from: old, to: new, cap: rateCap))
     }
@@ -3231,6 +3236,8 @@ final class StreamServer {
     /// net.waitKey, dropped ones as net.dropped, sent ones as net.sent.
     private func paceRemote(_ client: Client, message: StreamMessage, data: Data) -> Bool {
         var ask = false
+        // Sized to the running stream and what this link carried (RateGovernor.pacing, H8).
+        let pacing = RateGovernor.pacing(ratePlan, carriedKbps: client.judge.carriedKbps)
         client.backlogFloor = min(client.backlogFloor, client.pendingBytes)
         if client.needsKeyframe {
             guard message.isKeyframe else {
@@ -3245,7 +3252,7 @@ final class StreamServer {
                 return ask
             }
             let sets = client.videoLane == .peer ? client.peerVideo.lastParameterSets : lastParameterSets
-            guard client.awaitingFirstKeyframe || client.pendingBytes <= Self.remoteBacklogBudget, let ps = sets else {
+            guard client.awaitingFirstKeyframe || client.pendingBytes <= pacing.backlog, let ps = sets else {
                 // Its queue is still full: this keyframe is lost to it too. Ask again once it has
                 // drained (within the spacing) rather than wait for the encoder's own periodic one.
                 Stats.shared.bump("net.waitKey")
@@ -3259,9 +3266,9 @@ final class StreamServer {
         } else {
             let tooMuch: Bool
             if !client.keyframesInFlight.isEmpty {
-                tooMuch = client.pendingBytes - client.keyframeBytesInFlight > Self.remoteHoldCap
+                tooMuch = client.pendingBytes - client.keyframeBytesInFlight > pacing.hold
             } else {
-                tooMuch = client.pendingBytes > max(Self.remoteBacklogBudget, client.backlogFloor + Self.remoteBacklogSlack)
+                tooMuch = client.pendingBytes > max(pacing.backlog, client.backlogFloor + pacing.slack)
             }
             if tooMuch {
                 Stats.shared.bump("net.dropped")
@@ -3277,16 +3284,8 @@ final class StreamServer {
         return false
     }
 
-    /// A remote client's backlog that never drops a frame: about a quarter second at 8 Mbps, 30
-    /// frames of the Low preset.
-    static let remoteBacklogBudget = 256 * 1024
-    /// Growth over what a keyframe left behind that still counts as noise (a thumbnail pass is 11
-    /// small JPEGs).
-    static let remoteBacklogSlack = 128 * 1024
-    /// How much may queue behind a keyframe the connection is still taking: about a second of the
-    /// Low preset's deltas (60 × ~8 KB), what piles up while a large keyframe is taken on a hotspot;
-    /// past it the stream is more than the link carries.
-    static let remoteHoldCap = 512 * 1024
+    // The backlog, slack and hold of a remote client's queue: RateGovernor.pacing, sized to the
+    // running stream since H8 (the fixed 256, 128 and 512 KB before it are its floor).
     /// A queue this short holds nothing but control messages (pongs, a settings reply): a
     /// keyframe asked for now leads it.
     static let remoteIdleBytes = 16 * 1024

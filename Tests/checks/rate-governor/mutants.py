@@ -33,6 +33,14 @@ MUTANTS = [
     ("RG27 refined while it moves", "now - lastRepaint >= Self.after, now - lastPassAt", "now - lastPassAt"),
     ("RG28 a repaint keeps the count", "mutating func repainted() { done = 0 }", "mutating func repainted() { }"),
     ("RG29 refined at full share", "guard short, done", "guard done"),
+    ("RG30 the backlog fixed at the floor", "var backlog = frame * backlogFrames", "var backlog = 0.0"),
+    ("RG31 one frame of backlog", "static let backlogFrames = 2.0, slackFrames = 1.0", "static let backlogFrames = 1.0, slackFrames = 1.0"),
+    ("RG32 the measure ignored", "            backlog = min(backlog, carriedBytes * backlogSecondsCarried)\n", ""),
+    ("RG33 no floor", "return Pacing(backlog: max(Int(backlog), pacingFloor.backlog)", "return Pacing(backlog: Int(backlog)"),
+    ("RG34 a second behind a keyframe", "static let holdSeconds = 0.25", "static let holdSeconds = 1.0"),
+    ("RG35 the hold unmeasured", "            hold = min(hold, carriedBytes * Double(ageOver) / 1000)\n", ""),
+    ("RG36 drops two seconds running ignored", "let congested = s.short || s.dead || late || dropping", "let congested = s.short || s.dead || late"),
+    ("RG37 one second's drop congests", "let dropping = s.withheld > 0 && withheldBefore", "let dropping = s.withheld > 0"),
 ]
 caught = 0
 for name, old, new in MUTANTS:
