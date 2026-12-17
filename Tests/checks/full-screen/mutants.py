@@ -92,7 +92,8 @@ MUTANTS = {
                                        "static func shakeToUndoOff(_ level: ChromeLevel, switchOn: Bool) -> Bool { true }"),
     "P12 the rows always in This iPad": ("macSettingsShown ? .afterFrameRate : .thisDevice", ".thisDevice"),
     "P13 the hint four times": ("static let hintTimes = 3", "static let hintTimes = 4"),
-    "P14 the hint never forced": ("forced || shownBefore < hintTimes", "shownBefore < hintTimes"),
+    "P14 the hint never forced": ("forced || (AutoGuide.shows(.fullScreenHint, onIPad: onIPad) && shownBefore < hintTimes)", "(AutoGuide.shows(.fullScreenHint, onIPad: onIPad) && shownBefore < hintTimes)"),
+    "P15 the hint by itself on an iPad": ("forced || (AutoGuide.shows(.fullScreenHint, onIPad: onIPad) && shownBefore < hintTimes)", "forced || shownBefore < hintTimes"),
     "P15 clear of the home indicator too": ("            top = insets.top; left = insets.left; right = insets.right\n        case .safeArea:",
                                             "            top = insets.top; left = insets.left; right = insets.right; bottom = insets.bottom\n        case .safeArea:"),
     "P16 the fold ignored": ("        if let foldTop, foldTop > rect.minY, foldTop < rect.maxY {\n            rect.size.height = foldTop - rect.minY\n        }\n", ""),
@@ -141,7 +142,7 @@ for name, (old, new) in MUTANTS.items():
         print(f"{name}: NOT APPLIED (pattern found {orig.count(old)} times)"); continue
     path = os.path.join(OUT, "mutant.swift")
     open(path, "w").write(orig.replace(old, new))
-    b = subprocess.run(["swiftc", "-O", path, os.path.join(ROOT, "iOSClient/DuoPosture.swift"),
+    b = subprocess.run(["swiftc", "-O", path, os.path.join(ROOT, "iOSClient/AutoGuide.swift"), os.path.join(ROOT, "iOSClient/DuoPosture.swift"),
                         os.path.join(ROOT, "iOSClient/PhonePortraitLayout.swift"), os.path.join(SP, "main.swift"),
                         "-o", os.path.join(OUT, "mutant")],
                        capture_output=True, text=True)

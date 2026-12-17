@@ -528,12 +528,13 @@ enum FullScreenPolicy {
 
     /// The hint as the interface hides ("Swipe in from the left edge…"): the first `hintTimes` times on this
     /// device (`Sill.fullScreenHints`, a count), and every time with DEBUG `-SillFullScreenHint 1`. VoiceOver
-    /// hears it every time, as an announcement.
+    /// hears it every time, as an announcement. Never by itself on an iPad (AutoGuide.fullScreenHint): Settings'
+    /// footnote says it there.
     static let hintTimes = 3
     static let hintSeconds: Double = 2.5
 
-    static func showsHint(shownBefore: Int, forced: Bool) -> Bool {
-        forced || shownBefore < hintTimes
+    static func showsHint(shownBefore: Int, forced: Bool, onIPad: Bool) -> Bool {
+        forced || (AutoGuide.shows(.fullScreenHint, onIPad: onIPad) && shownBefore < hintTimes)
     }
 
     // MARK: The room

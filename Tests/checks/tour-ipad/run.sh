@@ -5,5 +5,5 @@
 #   Tests/checks/tour-ipad/run.sh
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
-swiftc -O iOSClient/TourPolicy.swift iOSClient/PhonePortraitLayout.swift iOSClient/DuoPosture.swift iOSClient/FullScreenPolicy.swift iOSClient/AppIconChoice.swift "$here/main.swift" -o "$out/check"
+swiftc -O iOSClient/AutoGuide.swift iOSClient/TourPolicy.swift iOSClient/PhonePortraitLayout.swift iOSClient/DuoPosture.swift iOSClient/FullScreenPolicy.swift iOSClient/AppIconChoice.swift "$here/main.swift" -o "$out/check"
 "$out/check"

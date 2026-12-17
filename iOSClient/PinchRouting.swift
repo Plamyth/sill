@@ -209,28 +209,21 @@ struct PinchKeys: Equatable {
 /// Sill's magnifier (the iPad menu's 돋보기): it turns the Mac's Accessibility Zoom on and off with ⌥⌘8, the Mac's own
 /// shortcut, which the Mac takes only while System Settings › Accessibility › Zoom › "Use keyboard shortcuts to zoom" is on
 /// (off on a Mac as shipped; a host that turns it on is the plan's H6). The iPad cannot read the Mac's zoom, so `on` is
-/// what Sill last sent. The first time it is turned on on this device, it says where that switch is. Pure.
+/// what Sill last sent. Where that switch is, Settings' footnote says; nothing comes up to say it (build 115, AutoGuide). Pure.
 struct MacMagnifier: Equatable {
     /// ⌥⌘8, the keyboard's own (SystemShortcuts.macZoomToggle).
     static let toggle = SystemShortcuts.macZoomToggle
-    /// UserDefaults: this device has shown the guide once.
-    static let guidedKey = "Sill.macZoomGuided"
 
     private(set) var on = false
-    /// The guide shows with this turn on (the first on this device).
-    private(set) var showsGuide = false
 
-    /// The button: flips `on` and returns that ⌥⌘8 goes; `guided` says whether this device has shown the guide.
-    mutating func toggle(guided: Bool) {
-        on.toggle()
-        showsGuide = on && !guided
-    }
+    /// The button: flips `on`, as ⌥⌘8 goes.
+    mutating func toggle() { on.toggle() }
 
     /// The indicator's tap or the toggle's off: off, as sent.
-    mutating func turnOff() { on = false; showsGuide = false }
+    mutating func turnOff() { on = false }
 
     static let buttonTitle = "돋보기"
     static let indicator = "돋보기 켜짐 · 끄기"
     static let guide = "Mac에서 확대되지 않으면 Mac의 시스템 설정 › 손쉬운 사용 › 확대/축소에서 ‘키보드 단축키를 사용하여 확대/축소’를 켜세요."
-    static let footnote = "두 손가락을 벌리거나 오므리면 Mac에서 손가락 아래 내용이 확대되거나 축소됩니다. Sill 메뉴의 돋보기를 켜면 Mac의 손쉬운 사용 확대/축소를 켜고, 그동안 두 손가락 핀치로 Mac 화면 전체의 배율을 조절합니다."
+    static let footnote = "두 손가락을 벌리거나 오므리면 Mac에서 손가락 아래 내용이 확대되거나 축소됩니다. Sill 메뉴의 돋보기를 켜면 Mac의 손쉬운 사용 확대/축소를 켜고, 그동안 두 손가락 핀치로 Mac 화면 전체의 배율을 조절합니다. " + guide
 }

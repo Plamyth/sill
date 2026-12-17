@@ -15,7 +15,8 @@ MUTANTS = {
     "AC5 stalled shown": [("        guard let link, link.isBehind else { return nil }", "        guard let link else { return nil }")],
     "AC6 the button drops the resolution": [("let change = HostSettingsChange(bitrate: bitrate, captureScale: link.suggestedCaptureScale)", "let change = HostSettingsChange(bitrate: bitrate)")],
     "AC7 the round-trip callout beside the Mac's own judgement": [("away == nil && remote && slowLink", "remote && slowLink")],
-    "AC8 the line offers Settings whenever there is a suggestion": [("        if c.button != nil { return", "        if link.suggestedBitrate != nil { return")],
+    "AC8 the line offers Settings whenever there is a suggestion": [("        if c.button != nil, AutoGuide", "        if link.suggestedBitrate != nil, AutoGuide")],
+    "AC18 an iPad's line advises again (build 115)": [("if c.button != nil, AutoGuide.shows(.linkAdvice, onIPad: onIPad) {", "if c.button != nil {")],
     "AC9 no linger": [("    static let linger = 2.0", "    static let linger = 0.0")],
     "AC10 announced on every update": [("guard visible, !announced, let t = text else { return nil }", "guard visible, let t = text else { return nil }")],
     "AC11 a flip back does not restart the linger": [("            text = report\n            clearedAt = nil\n", "            text = report\n")],
@@ -38,7 +39,7 @@ for name, edits in MUTANTS.items():
     if src is None: continue
     path = os.path.join(OUT, "AwayCopy.swift")
     open(path, "w").write(src)
-    b = subprocess.run(["swiftc", "-O", path, os.path.join(ROOT, "Sources/StreamProtocol/HostSettings.swift"), os.path.join(SP, "main.swift"),
+    b = subprocess.run(["swiftc", "-O", path, os.path.join(ROOT, "iOSClient/AutoGuide.swift"), os.path.join(ROOT, "Sources/StreamProtocol/HostSettings.swift"), os.path.join(SP, "main.swift"),
                         "-o", os.path.join(OUT, "mutant")], capture_output=True, text=True)
     if b.returncode != 0:
         print(f"{name}: DOES NOT COMPILE\n{b.stderr[:600]}"); continue

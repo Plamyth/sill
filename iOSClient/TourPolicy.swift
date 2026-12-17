@@ -100,6 +100,8 @@ struct TourMoment: Equatable {
     var voiceOver: Bool
     /// Release: always; Debug: only with `-SillTourState`.
     var enabled: Bool
+    /// An iPad: the tour never comes by itself there (AutoGuide.tour); Settings' Take the Tour and What's New open it.
+    var onIPad: Bool
 }
 
 enum TourReason: String, Equatable {
@@ -290,7 +292,7 @@ enum TourPolicy {
     /// The automatic tour's one decision per session and layout (§4): at the picture, or at the
     /// first turn after it, a beat later and only if nothing has happened since.
     static func automatic(_ m: TourMoment, _ layout: TourLayout, _ memory: TourMemory) -> TourDecision {
-        guard m.enabled else { return .pass(.nothingOwed) }
+        guard m.enabled, AutoGuide.shows(.tour, onIPad: m.onIPad) else { return .pass(.nothingOwed) }
         guard !m.offered else { return .pass(.nothingOwed) }
         guard let picture = m.pictureAt else { return .wait(until: nil) }
         // Before the picture's decision every step owed in this layout, from the picture or from

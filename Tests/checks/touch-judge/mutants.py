@@ -48,7 +48,7 @@ PINCH = [
     ("P1 the magnifier's pinch the app's", "if magnifierOn { return .macZoomKeys }", "if magnifierOn && macTakesPinch { return .macZoomKeys }"),
     ("P2 the magnifier's keys the app's", "case .macZoomKeys: return zoomIn ? SystemShortcuts.macZoomIn : SystemShortcuts.macZoomOut", "case .macZoomKeys: return zoomIn ? SystemShortcuts.appZoomIn : SystemShortcuts.appZoomOut"),
     ("P3 a key every change", "let due = Int((total / Self.step).rounded(.towardZero))", "let due = Int(total.sign == .minus ? -1 : 1) * (sent + 1)"),
-    ("P4 the guide every time", "showsGuide = on && !guided", "showsGuide = on"),
+    ("P4 the guide left out of Settings' footnote", "조절합니다. \" + guide", "조절합니다.\""),
     ("P5 another toggle", "static let toggle = SystemShortcuts.macZoomToggle", "static let toggle = SystemShortcuts.macZoomIn"),
     ("P6 an iPad's pinch the picture's again", "        onIPad || on(stored:", "        on(stored:"),
 ]

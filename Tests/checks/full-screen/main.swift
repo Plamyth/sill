@@ -538,10 +538,13 @@ check(FullScreenPolicy.rowsPlace(macSettingsShown: false) == .thisDevice, "they 
 
 // MARK: - The hint
 
-check(FullScreenPolicy.showsHint(shownBefore: 0, forced: false), "the first time, the hint")
-check(FullScreenPolicy.showsHint(shownBefore: FullScreenPolicy.hintTimes - 1, forced: false), "the third time, the hint")
-check(!FullScreenPolicy.showsHint(shownBefore: FullScreenPolicy.hintTimes, forced: false), "the fourth time, none")
-check(FullScreenPolicy.showsHint(shownBefore: 99, forced: true), "-SillFullScreenHint 1 forces it")
+check(FullScreenPolicy.showsHint(shownBefore: 0, forced: false, onIPad: false), "the first time, the hint")
+check(FullScreenPolicy.showsHint(shownBefore: FullScreenPolicy.hintTimes - 1, forced: false, onIPad: false), "the third time, the hint")
+check(!FullScreenPolicy.showsHint(shownBefore: FullScreenPolicy.hintTimes, forced: false, onIPad: false), "the fourth time, none")
+check(FullScreenPolicy.showsHint(shownBefore: 99, forced: true, onIPad: false), "-SillFullScreenHint 1 forces it")
+// An iPad: never by itself (build 115, AutoGuide); only the DEBUG flag, for a photo.
+check(!FullScreenPolicy.showsHint(shownBefore: 0, forced: false, onIPad: true), "an iPad's first time: no hint")
+check(FullScreenPolicy.showsHint(shownBefore: 0, forced: true, onIPad: true), "an iPad: -SillFullScreenHint 1 still forces it")
 check(FullScreenPolicy.hintTimes == 3 && FullScreenPolicy.hintSeconds == 2.5, "three times, two and a half seconds")
 
 // MARK: - The room

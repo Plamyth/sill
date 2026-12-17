@@ -2117,9 +2117,7 @@ final class StreamClient: ObservableObject {
     func toggleMacMagnifier(off: Bool = false) {
         if off && !macMagnifier.on { return }
         for e in SystemShortcuts.press(MacMagnifier.toggle) { sendInput(.key(hidUsage: e.usage, down: e.down, modifiers: e.modifiers)) }
-        let defaults = UserDefaults.standard
-        macMagnifier.toggle(guided: defaults.bool(forKey: MacMagnifier.guidedKey))
-        if macMagnifier.showsGuide { defaults.set(true, forKey: MacMagnifier.guidedKey) }
+        macMagnifier.toggle()
     }
     /// Whether this session's Mac repeats a key held down (`WindowList.keyRepeat`, KeyRepeat on the host):
     /// 1 from a Mac with key repeat, 2 from one that also has the ISO keyboards' two extra keys (ISOKeys),

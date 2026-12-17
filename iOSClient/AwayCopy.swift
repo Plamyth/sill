@@ -145,12 +145,11 @@ enum AwayCopy {
 
     /// The stream screen's line while the link is behind: "The link can’t keep up with Pro. Lower it in
     /// Settings." when the panel offers something to pick, else "The link to Mac mini can’t keep up."
-    /// `onIPad`: Sill's buttons are away there until asked for, so the line says how to ask (⌃⌥⌘S, two fingers down from the top).
+    /// `onIPad`: the status alone, no advice (AutoGuide.linkAdvice); Settings' callout, opened by a person, offers the lower quality.
     static func streamLine(link: LinkReport?, away: AwayQuality?, mac: String, onIPad: Bool = false) -> String? {
         guard let c = callout(link: link, away: away, mac: mac), let link else { return nil }
-        if c.button != nil {
-            let line = "현재 연결로는 \(QualityPreset.localizedName(forBitrate: link.bitrate)) 화질을 유지하기 어렵습니다. 설정에서 화질을 낮추세요."
-            return onIPad ? line + " ⌃⌥⌘S나 두 손가락으로 위에서 아래로 쓸어내려 설정을 열 수 있습니다." : line
+        if c.button != nil, AutoGuide.shows(.linkAdvice, onIPad: onIPad) {
+            return "현재 연결로는 \(QualityPreset.localizedName(forBitrate: link.bitrate)) 화질을 유지하기 어렵습니다. 설정에서 화질을 낮추세요."
         }
         return "\(mac) 연결 속도가 스트리밍을 따라가지 못합니다."
     }

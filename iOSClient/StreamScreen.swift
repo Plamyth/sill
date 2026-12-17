@@ -1741,7 +1741,7 @@ struct StreamScreen: View {
         withAnimation(chromeMotion) { chrome = chrome.afterHide }
         applyShakeToUndo()
         client.noteAction()
-        if FullScreenPolicy.showsHint(shownBefore: hintsShown, forced: hintForced) {
+        if FullScreenPolicy.showsHint(shownBefore: hintsShown, forced: hintForced, onIPad: isPadDevice) {
             hintsShown += 1
             showHint()
         }
@@ -2150,7 +2150,7 @@ struct StreamScreen: View {
         let moment = TourMoment(now: now, pictureAt: pictureAt, layoutAt: layoutAt, decided: session.decided,
                                 lastActivityAt: activity, touchesDown: touches.down, busy: tourBusy != nil,
                                 offered: session.offered.contains(layout), voiceOver: tourVoiceOver,
-                                enabled: tourStore.automatic)
+                                enabled: tourStore.automatic, onIPad: isPadDevice)
         switch TourPolicy.automatic(moment, layout, tourStore.memory) {
         case .wait(let until):
             guard let until else { return }
@@ -2476,7 +2476,7 @@ struct StreamScreen: View {
             // A recording's count and light (#284), over the cover too: it records what the Mac sends.
             .overlay { RecordingLight(client: client, linkLineShown: streamLine != nil) }
             .overlay(alignment: .top) { LinkLineView(text: streamLine, lines: streamLineLines) }
-            // Sill's magnifier on (MacMagnifier): its indicator, a tap turns it off; the first time, where the Mac's switch is.
+            // Sill's magnifier on (MacMagnifier): its indicator, a tap turns it off.
             .overlay(alignment: .topTrailing) { MacMagnifierBadge(client: client) }
             // Full screen: the picture as one element for VoiceOver, Switch Control and Voice Control.
             .overlay { HiddenPictureElement(hidden: hidden, mac: client.macName.isEmpty ? "Mac" : client.macName,
@@ -4104,10 +4104,9 @@ extension PhonePortraitLayout.Streaming {
 }
 
 /// Sill's magnifier on (MacMagnifier, build 113): a small "돋보기 켜짐 · 끄기" at the picture's top right whose tap turns
-/// the Mac's zoom off; the first time it is on, under it, where the Mac's keyboard shortcut for zoom is turned on.
+/// the Mac's zoom off. Where the Mac's keyboard shortcut for zoom is turned on, Settings' footnote says (build 115).
 private struct MacMagnifierBadge: View {
     @ObservedObject var client: StreamClient
-    @State private var guideDismissed = false
 
     var body: some View {
         if client.macMagnifier.on {
@@ -4120,18 +4119,8 @@ private struct MacMagnifierBadge: View {
                         .foregroundStyle(.white)
                 }
                 .accessibilityLabel("돋보기 켜짐. 끄기")
-                if client.macMagnifier.showsGuide && !guideDismissed {
-                    Text(MacMagnifier.guide)
-                        .font(.system(size: 12))
-                        .foregroundStyle(.white)
-                        .padding(10)
-                        .frame(maxWidth: 320, alignment: .leading)
-                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(0.72)))
-                        .onTapGesture { guideDismissed = true }
-                }
             }
             .padding(12)
-            .onChange(of: client.macMagnifier.on) { _, _ in guideDismissed = false }
         }
     }
 }
