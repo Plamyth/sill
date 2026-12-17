@@ -263,14 +263,20 @@ extension EnvironmentValues {
 /// its own, so that hiding and showing it never rebuilds the screen's views.
 struct FullScreenSystem: ViewModifier {
     let hidden: Bool
-    /// An iPad has no swipe in from the left edge (that edge is Stage Manager's): nothing there is deferred.
+    /// An iPad has no swipe in from the left edge (that edge is Stage Manager's); its bottom edge is the Mac's Dock
+    /// (FullScreenPolicy.deferredEdges).
     var onIPad = false
+
+    private var deferred: Edge.Set {
+        let edges = FullScreenPolicy.deferredEdges(hidden: hidden, onIPad: onIPad)
+        return Edge.Set().union(edges.contains(.leading) ? .leading : []).union(edges.contains(.bottom) ? .bottom : [])
+    }
 
     func body(content: Content) -> some View {
         content
             .background { if hidden { Color.clear.statusBarHidden(true) } }
             .persistentSystemOverlays(hidden ? .hidden : .automatic)
-            .defersSystemGestures(on: hidden && !onIPad ? .leading : [])
+            .defersSystemGestures(on: deferred)
     }
 }
 

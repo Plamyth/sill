@@ -127,6 +127,9 @@ MUTANTS = {
     "M11 a flick of any length": ("(t >= flickTravel && v >= flickSpeed)", "(v >= flickSpeed)"),
     "M12 a scroll completes": ("        case .macScroll, .notApplicable: return false\n", "        case .macScroll, .notApplicable: (t, v) = (travel, velocity)\n"),
     "M13 a narrower band": ("    static let band: Double = 48\n", "    static let band: Double = 24\n"),
+    "G1 the iPad defers its left edge": ("return onIPad ? [.bottom] : [.leading]", "return onIPad ? [.leading] : [.leading]"),
+    "G2 nothing deferred on the iPad": ("return onIPad ? [.bottom] : [.leading]", "return onIPad ? [] : [.leading]"),
+    "G3 deferred with the menu shown": ("        guard hidden else { return [] }\n", ""),
     "L1 Full Screen leads nowhere": ("var afterHide: ChromeLevel { .hidden }", "var afterHide: ChromeLevel { .shown }"),
 }
 caught = 0

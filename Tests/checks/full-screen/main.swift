@@ -503,6 +503,19 @@ do {
     check(!M.completes(.macScroll, travel: 500, velocity: 2000) && !M.completes(.notApplicable, travel: -500, velocity: -2000), "a scroll never opens or closes")
 }
 
+// MARK: - The system's edges while the menu is away (build 112)
+
+check(FullScreenPolicy.deferredEdges(hidden: true, onIPad: true) == [.bottom], "an iPad defers its bottom edge (the Mac's Dock), not the left or the top")
+check(FullScreenPolicy.deferredEdges(hidden: true, onIPad: false) == [.leading], "an iPhone defers its left edge, its swipe in")
+check(FullScreenPolicy.deferredEdges(hidden: false, onIPad: true).isEmpty && FullScreenPolicy.deferredEdges(hidden: false, onIPad: false).isEmpty,
+      "with the menu shown nothing is deferred")
+// A tap in the bottom band reaches the Mac with no wait: nothing in the window holds it with the menu away.
+for y in stride(from: 600.0, through: 1366.0, by: 1) {
+    if TwoFingerMenuSwipe.holdsAtLanding(.hidden, y: y, band: TwoFingerMenuSwipe.reach(topInset: 24)) {
+        check(false, "a finger at \(y) pt with the menu away is held"); break
+    }
+}
+
 // MARK: - Put away again (an iPad's interface that came back by itself)
 
 do {
