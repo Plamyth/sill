@@ -1744,7 +1744,7 @@ struct HostSettingsPanel: View {
         var text = voiceOver ? "VoiceOver에서 세 손가락 제스처를 사용하므로, 위 항목을 선택하면 \(mac)에서 해당 동작을 실행합니다."
             : "트랙패드나 스트리밍 화면에서 세 손가락을 사용하세요."
         text += " 창을 스트리밍하는 동안 제스처를 사용하면 먼저 데스크탑이 표시됩니다. 반대 제스처는 열린 화면을 닫습니다. \(mac)의 키보드 단축키로 실행하므로, Mac 키보드 설정에서 꺼진 단축키는 작동하지 않습니다."
-        if device == "iPad" { text += " " + FingerMap.line + " " + FingerMap.iPadSettings }
+        if device == "iPad" { text += " " + FingerMap.line + " " + FingerMap.trackpad + " " + FingerMap.iPadSettings }
         return text
     }
 

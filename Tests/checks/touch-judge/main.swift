@@ -167,6 +167,7 @@ do {
     check(FingerMap.tap(count: 2) == FingerMap.undo && FingerMap.tap(count: 1) == nil, "three tapped twice: undo; once: nothing")
     check(Set(FingerMap.table.map { "\($0.fingers)\($0.gesture)" }).count == FingerMap.table.count, "no count and gesture twice")
     check(FingerMap.line.contains("세 손가락은 편집") && FingerMap.line.contains("네 손가락은 Mac 화면 전환"), "the line")
+    check(FingerMap.trackpad.contains("트랙패드 세·네 손가락은 iPad가 먼저") && FingerMap.trackpad.contains("⌃↑") && FingerMap.trackpad.contains("⌃←→"), "a trackpad's three and four fingers: the keys instead")
     check(FingerMap.iPadSettings.contains("멀티태스킹 제스처") && FingerMap.iPadSettings.contains("생산성 제스처"), "where iPadOS's own are turned off")
 }
 
