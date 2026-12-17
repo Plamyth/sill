@@ -682,6 +682,13 @@ final class StreamClient: ObservableObject {
         ExtendedDesktopAdmission.Binding(peer: ObjectIdentifier(pending.peer), macID: pending.macID, host: pending.host)
     }
 
+    /// The iPad's own extended desktop is the first screen of every connection (StreamScreen's
+    /// `askDefaultExtendedDesktop`, 2026-11-03's decision, built 2026-12-17). It stays the default until a person
+    /// picks another monitor in the chooser (`MacDisplayChooser` sets this false); then every later connection of
+    /// this launch goes the way their pick leads. Only a new launch of the app opens it again: nothing is stored.
+    static var defaultExtendedDesktopOpen = true
+    var defaultExtendedDesktopOpen: Bool { Self.defaultExtendedDesktopOpen }
+
     func selectIPadExtendedDesktop(recovering: Bool = false) {
         guard !isSecondaryScene else { return }
         guard !extendedDesktopRequestPending else { return }

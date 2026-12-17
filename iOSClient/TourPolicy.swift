@@ -267,9 +267,11 @@ enum TourPolicy {
     /// PhonePortraitLayout.largerPicture(switchOn:streaming:)); with the Desktop streaming the switch changes
     /// nothing, and the thumbnails show. Settings and What's New light the Settings button: What's New is
     /// mostly its switches.
-    static func targets(_ topic: TourTopic, _ layout: TourLayout, thumbnails: Bool = true) -> [TourTarget] {
+    /// An iPad's bar has no strip of windows (the Mac's own Dock and Mission Control switch them): `iPad` takes it out.
+    static func targets(_ topic: TourTopic, _ layout: TourLayout, thumbnails: Bool = true, iPad: Bool = false) -> [TourTarget] {
         switch topic {
         case .touch: return [.stream]
+        case .bar where iPad: return [.menus, .desktop]
         case .bar where layout == .phone && !thumbnails: return [.apps, .menus, .desktop]
         case .bar: return [.strip, .menus, .desktop]
         case .settings, .whatsNew: return [.settings]
@@ -687,9 +689,13 @@ enum TourPolicy {
             return TourCopy(title: "탭, 길게 누르기, 드래그와 확대", subtitle: "여기서 하는 동작이 \(mac)에 적용됩니다.", rows: rows, hint: hint)
         case .bar:
             var rows: [TourRow]
-            // A phone with Larger Picture has no thumbnails: windows come from Apps, which shows an
-            // open app's next window when it is chosen again (AppDrawer).
-            if layout == .phone && !thumbnails {
+            // The iPad has no strip of windows and no Sill bar of its own until asked for: the card says how to ask.
+            if iPad {
+                let ask = voiceOver ? "‘\(FullScreenPolicy.Copy.action)’ 동작이나 ⌃⌥⌘S를 누르면 표시됩니다." : "외장 키보드의 ⌃⌥⌘S를 누르거나 왼쪽 가장자리에서 안쪽으로 쓸어넘기면 표시됩니다."
+                rows = [row("rectangle.lefthalf.inset.filled", [strong("Sill 메뉴"), plain("는 평소에 숨겨져 있습니다. " + ask)])]
+            } else if layout == .phone && !thumbnails {
+                // A phone with Larger Picture has no thumbnails: windows come from Apps, which shows an
+                // open app's next window when it is chosen again (AppDrawer).
                 rows = [voiceOver
                     ? row("magnifyingglass", [strong("앱"), plain("에서 \(mac)의 앱 목록을 봅니다. 실행 중인 앱을 다시 선택하면 다음 창이 표시됩니다.")])
                     : row("magnifyingglass", [strong("앱"), plain("에서 \(mac)의 앱 목록을 봅니다. 실행 중인 앱을 다시 탭하면 다음 창이 표시됩니다.")])]
@@ -714,6 +720,9 @@ enum TourPolicy {
             }
             let hint: String
             switch layout {
+            case _ where iPad:
+                let place = layout == .landscape ? "상단" : "화면 아래"
+                hint = features.menus ? "\(place) 도구 막대에 메뉴와 데스크탑이 있습니다." : "\(place) 도구 막대에 데스크탑이 있습니다."
             case .landscape: hint = "상단 도구 막대에서 창 목록부터 데스크탑까지입니다."
             case .portrait: hint = "화면 아래 도구 막대에서 창 목록부터 데스크탑까지입니다."
             case .phone where !thumbnails: hint = features.menus ? "화면 아래 버튼 줄에 앱, 메뉴, 데스크탑이 있습니다."
@@ -721,7 +730,7 @@ enum TourPolicy {
             case .phone: hint = features.menus ? "화면 아래 첫 줄에 데스크탑, 둘째 줄에 창 목록과 메뉴가 있습니다."
                                                : "화면 아래 첫 줄에 데스크탑, 둘째 줄에 창 목록이 있습니다."
             }
-            return TourCopy(title: "창과 데스크탑", subtitle: nil, rows: rows, hint: hint)
+            return TourCopy(title: iPad ? "Sill 메뉴와 데스크탑" : "창과 데스크탑", subtitle: nil, rows: rows, hint: hint)
         case .settings:
             // Settings is a whole-screen pane (#393): the Mac's part, then this device's. Full Screen (#360) and its
             // way back, while it can hide the controls here; where Disconnect is; the tour's own rows.

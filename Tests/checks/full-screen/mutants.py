@@ -102,6 +102,10 @@ MUTANTS = {
     "P19 the status bar's inset counted": ("        if topIsStatusBar { top = 0 }\n", ""),
     "W1 the shake's words without the device": ('static func shakeFootnote(device: String) -> String { "Shaking your \\(device) brings the controls back too." }',
                                                 'static func shakeFootnote(device: String) -> String { "Shaking your device brings the controls back too." }'),
+    "A1 a person's interface put away": ("level == .shown && shownByItself && hideAllowed(s)", "level == .shown && hideAllowed(s)"),
+    "A2 put away while something needs it": ("level == .shown && shownByItself && hideAllowed(s)", "level == .shown && shownByItself"),
+    "A3 put away while something is open": ("level == .shown && shownByItself && hideAllowed(s)", "level == .shown && shownByItself && mustShow(s) == nil"),
+    "A4 never put away": ("level == .shown && shownByItself && hideAllowed(s)", "false"),
     "L1 Full Screen leads nowhere": ("var afterHide: ChromeLevel { .hidden }", "var afterHide: ChromeLevel { .shown }"),
 }
 caught = 0

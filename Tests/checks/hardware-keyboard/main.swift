@@ -36,6 +36,7 @@ enum Event: CustomStringConvertible, Equatable {
     case show(Bool)      // setKeyboard(shown:): a restore of the person's keyboard, or a taker taking it down
     case otherTakes      // another responder (a text field the rule does not know) takes the keyboard
     case givesBack       // UIKit makes the view first responder by itself
+    case foreground      // the app came back to the front, or the view's window became key again
 
     var description: String {
         switch self {
@@ -47,6 +48,7 @@ enum Event: CustomStringConvertible, Equatable {
         case .show(let s): return "show(\(s))"
         case .otherTakes: return "otherTakes"
         case .givesBack: return "givesBack"
+        case .foreground: return "foreground"
         }
     }
 }
@@ -121,6 +123,8 @@ struct Sim {
             guard responder != .none else { return }
             responder = .none
             policy.resigned()
+        case .foreground:
+            perform(policy.foregrounded())
         case .givesBack:
             guard inWindow, responder == .none else { return }
             // The view asks the rule for the kind before it becomes first responder (its input view).
@@ -282,6 +286,43 @@ do {
     s.apply(.takers([.drawer])); s.apply(.takers(none))
     check("then a taker closing: taken back", s.actions == [.take(automatic: true)])
 }
+// A trip to another app (P1 of docs/ccr-ipad-mac-parity-plan.md): a keyboard that typed to the Mac before it types to
+// it after. The scene going inactive lets the hold go; coming back takes it, and takes it again at the next moment when
+// UIKit refused the first (a window not key yet), whatever the person's own keyboard was.
+do {
+    var s = run([.join])
+    check("a keyboard attached: the hold is the keyboard's", s.policy.hold == .automatic)
+    s.apply(.takers([.inactive]))
+    check("the app leaves: the keys stop at the Mac", s.policy.hold == .none && s.responder == .none)
+    s.apply(.takers(none))
+    check("the app returns: the keyboard's again", s.policy.hold == .automatic && s.responder == .automatic)
+    var refused = run([.join, .takers([.inactive])])
+    refused.actions = []
+    refused.apply(.takers(none))
+    refused.responder = .none            // UIKit refused: the window was not key yet
+    refused.policy.resigned()
+    refused.actions = []
+    refused.apply(.foreground)
+    check("a refused take: the next foreground takes it", refused.actions == [.take(automatic: true)] && refused.policy.hold == .automatic)
+    refused.actions = []
+    refused.apply(.foreground)
+    check("a foreground over the keyboard's own hold: nothing", refused.actions.isEmpty)
+    var own = run([.join, .toggle, .takers([.inactive])])
+    own.apply(.takers(none))
+    check("the person's own keyboard before the trip: the Mac still has the keys", own.policy.hold == .automatic)
+    var noKeyboard = run([.join], attached: false)
+    noKeyboard.actions = []
+    noKeyboard.apply(.foreground)
+    check("a foreground with no keyboard attached: nothing", noKeyboard.actions.isEmpty)
+    var open = run([.join, .takers([.drawer])])
+    open.actions = []
+    open.apply(.foreground)
+    check("a foreground with something open: nothing", open.actions.isEmpty)
+    var gone = run([.join, .leave])
+    gone.actions = []
+    gone.apply(.foreground)
+    check("a foreground with no view in a window: nothing", gone.actions.isEmpty)
+}
 // UIKit gives the keyboard back by itself (after a presentation): what the view held.
 do {
     var s = run([.join, .takers([.menus])])
@@ -419,7 +460,7 @@ for session in 0..<20_000 {
     if rng.chance(85) { sim.apply(.join); history.append(.join) }
     for _ in 0..<(10 + rng.below(50)) {
         let e: Event
-        switch rng.below(13) {
+        switch rng.below(14) {
         case 0: e = .join
         case 1: e = rng.chance(30) ? .leave : .join
         case 2, 3: e = .attach(rng.chance(55))
@@ -433,6 +474,7 @@ for session in 0..<20_000 {
         case 9: e = .show(rng.chance(50))
         case 10: e = .otherTakes
         case 11: e = .givesBack
+        case 12: e = .foreground
         default: e = .takers(sim.takers.isEmpty ? [.drawer] : none)
         }
         let before = sim.responder
@@ -474,6 +516,7 @@ for session in 0..<20_000 {
         case .attach(let a): moment = a && !attachedBefore
         case .takers(let t): moment = t.isEmpty && !takersBefore.isEmpty
         case .toggle: moment = before == .own
+        case .foreground: moment = true
         default: moment = false
         }
         if moment, sim.wanted, sim.responder == .none {

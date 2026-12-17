@@ -1829,6 +1829,8 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
 
     /// The hardware keys down on the Mac, so each one's up follows its down.
     private var forwarded = ForwardedKeys()
+    /// The S of ⌃⌥⌘S is down: its up is Sill's too (SillMenuChord).
+    private var summonKeyDown = false
     #if os(iOS)
     private var hardwareInputs: [ObjectIdentifier: (send: (InputEvent) -> Void, usage: UInt16)] = [:]
     private var hardwareOwners: [UInt16: ObjectIdentifier] = [:]
@@ -1856,6 +1858,19 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
                 continue
             }
             #endif
+            // ⌃⌥⌘S (SillMenuChord) is Sill's, not the Mac's: its S goes nowhere, down or up (the modifiers went
+            // already, as they do, and come up on their own), and the stream screen brings its interface in or
+            // puts it away. Held, it does not repeat.
+            if down, SillMenuChord.matches(usage: usage, modifiers: modifiers) {
+                Self.hwkey(usage, down: down, via: channel, modifiers: modifiers, to: "Sill's own: the interface")
+                if !summonKeyDown { keyboardProxy?.onSillMenu?() }
+                summonKeyDown = true
+                continue
+            }
+            if !down, usage == SillMenuChord.usage, summonKeyDown {
+                summonKeyDown = false
+                continue
+            }
             // Caps Lock 한·영 전환과 ⌃Space는 iPadOS에 넘긴다. Caps 설정의 활성 여부를 추정해 바꾸지 않는다.
             // ⌃Space with keyboards in two languages or more set up in iOS Settings: iPadOS's switch
             // between them (to Zhuyin, say), never the Mac's; with one, the Mac's shortcut, as before
@@ -1991,6 +2006,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// panel took the keyboard, the tour showed) or is leaving the screen, and UIKit sends it no
     /// release for them.
     private func releaseForwardedKeys() {
+        summonKeyDown = false
         #if os(iOS)
         for up in forwarded.releaseAll() {
             if case .key(let usage, _, _) = up, let id = hardwareOwners[usage], let input = hardwareInputs[id] { input.send(up) }
@@ -2224,6 +2240,27 @@ private final class PaddedLabel: UILabel {
 /// owns; docs/hardware-keyboard-plan.md §2). One per stream screen, so it outlives a rotation (whose
 /// other layout's input view becomes `view`); a new session's screen makes a new one.
 final class InputOverlayProxy {
+    private var foregroundObservers: [NSObjectProtocol] = []
+
+    init() {
+        // The app back in front, or the input view's window key again: a moment (`HardwareKeyboardPolicy.foregrounded`).
+        // A turn later, when the window's key status and the scene phase have settled.
+        let center = NotificationCenter.default
+        foregroundObservers = [
+            center.addObserver(forName: UIApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                DispatchQueue.main.async { self?.foregrounded() }
+            },
+            center.addObserver(forName: UIWindow.didBecomeKeyNotification, object: nil, queue: .main) { [weak self] note in
+                guard let window = note.object as? UIWindow else { return }
+                DispatchQueue.main.async { if self?.view?.window === window { self?.foregrounded() } }
+            },
+        ]
+    }
+
+    deinit { foregroundObservers.forEach(NotificationCenter.default.removeObserver) }
+
+    private func foregrounded() { change("the app came back") { $0.foregrounded() } }
+
     /// The current input view: the one the layout on screen made last. Another's events (a rotation's
     /// old view resigning on its way out) change nothing here.
     weak var view: InputOverlayView?
@@ -2232,6 +2269,8 @@ final class InputOverlayProxy {
     /// The person's own keyboard came up or went: the Keyboard button lights, the tour counts it.
     /// The hardware keyboard's holding never calls it.
     var onOwnChange: ((Bool) -> Void)?
+    /// ⌃⌥⌘S pressed on a hardware keyboard (SillMenuChord): the stream screen brings its interface in or puts it away.
+    var onSillMenu: (() -> Void)?
 
     /// The Keyboard button (and the portrait key row's keyboard cap).
     func toggleKeyboard() { change("the Keyboard button") { $0.toggled() } }

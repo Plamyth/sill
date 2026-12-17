@@ -301,6 +301,25 @@ struct EdgeDwell: Equatable {
     }
 }
 
+// MARK: - The keyboard's way in
+
+/// ⌃⌥⌘S: the way in and out for Sill's interface from a hardware keyboard, beside the swipe in from the left edge
+/// (docs/ccr-ipad-mac-parity-plan.md, P1). Three modifiers and the S of Sill, so it never collides with a Mac
+/// shortcut a person types into the picture and iPadOS keeps none of it; the stream's input view takes it before
+/// it would go to the Mac, and sends the Mac nothing for the S (InputOverlayView.forward).
+enum SillMenuChord {
+    /// The S key's USB HID usage.
+    static let usage: UInt16 = 0x16
+    /// UIKeyModifierFlags' bits (as `UInt64(key.modifierFlags.rawValue)` has them): ⇧ 0x20000, ⌃ 0x40000, ⌥ 0x80000,
+    /// ⌘ 0x100000. Caps Lock and the keypad's bit never count.
+    private static let counted: UInt64 = 0x20000 | 0x40000 | 0x80000 | 0x100000
+    private static let wanted: UInt64 = 0x40000 | 0x80000 | 0x100000
+
+    static func matches(usage: UInt16, modifiers: UInt64) -> Bool {
+        usage == Self.usage && modifiers & counted == wanted
+    }
+}
+
 // MARK: - When, where, and the words
 
 enum FullScreenPolicy {
@@ -317,8 +336,6 @@ enum FullScreenPolicy {
         var tour = false
         /// Pair This iPad…'s overlay, or an outside link waiting to be confirmed.
         var pairing = false
-        /// The link's line over the stream ("The link can’t keep up…", docs/remote-bundle-plan.md §6.7).
-        var linkLine = false
         /// The locked Mac's cover: locked, another user's, unlocking (LockedMac.Shade).
         var lockCover = false
         /// The off-console view: another user's screen shown anyway, with its line (docs/off-console-plan.md).
@@ -331,8 +348,6 @@ enum FullScreenPolicy {
         case tour = "the tour"
         /// A pairing's code or an outside link's confirmation.
         case pairing = "a pairing"
-        /// The link's line asks for a lower quality, in Settings.
-        case linkLine = "the link's line"
         /// The Mac is locked or another user's: no picture, only its cover, and what to do is in the controls.
         case locked = "the Mac's cover"
         /// The off-console view's line says what the picture is.
@@ -360,7 +375,6 @@ enum FullScreenPolicy {
     static func mustShow(_ s: Situation) -> ShowReason? {
         if s.tour { return .tour }
         if s.pairing { return .pairing }
-        if s.linkLine { return .linkLine }
         if s.lockCover { return .locked }
         if s.offConsoleView { return .offConsoleView }
         if !s.streaming { return .nothingStreams }
@@ -372,6 +386,26 @@ enum FullScreenPolicy {
     /// and nothing open over the stream (the row closes the panel first).
     static func hideAllowed(_ s: Situation) -> Bool {
         mustShow(s) == nil && !s.somethingOpen
+    }
+
+    // MARK: The keyboard's way in
+
+    /// What the Sill chord does from `level`: brings the interface in while it is hidden; puts it away while it
+    /// shows, if a hide may start; nothing while something that would bring it straight back is open.
+    enum Summon: Equatable { case show, hide }
+
+    static func summon(_ level: ChromeLevel, hideAllowed: Bool) -> Summon? {
+        level != .shown ? .show : (hideAllowed ? .hide : nil)
+    }
+
+    // MARK: Put away again
+
+    /// An iPad's interface that came in by itself (`mustShow`: the Mac's cover, a window that does not fill the
+    /// screen, nothing streaming) goes away again the moment nothing needs it. One a person brought in (the
+    /// swipe, ⌃⌥⌘S, Settings) stays until they put it away; `shownByItself` is false for it, and for anything
+    /// they opened over an interface that came by itself.
+    static func putAwayAgain(_ level: ChromeLevel, shownByItself: Bool, _ s: Situation) -> Bool {
+        level == .shown && shownByItself && hideAllowed(s)
     }
 
     // MARK: The shake
@@ -474,7 +508,7 @@ enum FullScreenPolicy {
     enum Copy {
         /// The hint's two lines.
         static let hintTitle = "조작 버튼 숨김"
-        static let hintLine = "왼쪽 가장자리에서 안쪽으로 쓸어넘기면 다시 표시됩니다."
+        static let hintLine = "왼쪽 가장자리에서 안쪽으로 쓸어넘기거나 ⌃⌥⌘S를 누르면 다시 표시됩니다."
         /// VoiceOver, every time it hides.
         static let announcement = "Sill의 조작 버튼이 숨겨졌습니다. ‘조작 버튼 표시’ 동작이나 이스케이프 제스처로 다시 표시할 수 있습니다."
         /// VoiceOver, when they come back.
@@ -487,7 +521,7 @@ enum FullScreenPolicy {
         /// Settings › This iPad › Full Screen.
         static let rowTitle = "전체 화면"
         static let rowHint = "Sill의 조작 버튼을 숨깁니다."
-        static let footnote = "Sill의 조작 버튼을 숨기고 화면만 표시합니다. 왼쪽 가장자리에서 안쪽으로 쓸어넘기면 다시 표시됩니다."
+        static let footnote = "Sill의 조작 버튼을 숨기고 화면만 표시합니다. 왼쪽 가장자리에서 안쪽으로 쓸어넘기거나 ⌃⌥⌘S를 누르면 다시 표시됩니다."
         /// Settings › This iPad › Shake to Show Controls, and the line under it.
         static let shakeTitle = "흔들어서 조작 버튼 표시"
         static func shakeFootnote(device: String) -> String { "\(device)를 흔들어도 조작 버튼이 다시 표시됩니다." }

@@ -1,0 +1,88 @@
+**The iPad connects to a full-screen Mac picture: no Sill bar, Dock or window strip, the iPad's own extended desktop first, ⌃⌥⌘S for Sill's interface (2026-12-17, branch `codex/ccr-ipad-mac-parity-20261217` from 94315365, build 110).**
+
+P1 of `docs/ccr-ipad-mac-parity-plan.md` ("꽉 찬 맥 화면"), with Noah's decisions of 2026-12-17 and the 2026-11-03 one (the extended desktop as the
+first screen). Not on a device yet: the list at the end is for the real iPad.
+
+- **Hidden by default, once.** An iPad's stream screen hides its interface (the existing full screen, `ChromeLevel.hidden`) as soon as nothing
+  keeps it shown (`FullScreenPolicy.hideAllowed`: no tour, no pairing, no lock cover, a source streaming). `StreamScreen.autoHidePending` makes
+  that one hide per connection; a person who brought the interface in keeps it until they put it away, and Settings or the drawer opened first
+  end the wait. A new connection makes a new screen, so each connection starts hidden again. Phones and secondary scenes are untouched.
+- **What brings it back by itself, and what no longer does.** `mustShow` keeps the tour, a pairing, the Mac's lock cover, the off-console view,
+  nothing streaming and a window that does not fill the screen: each of those needs a control or makes the edge swipe a guess. The link's line
+  ("The link can't keep up…") is gone from the list (`ShowReason.linkLine`, `Situation.linkLine`): it already draws over the hidden picture as a
+  line (`LinkLineView`) and goes by itself. Recording's light and the Sentry/reconnect states were already overlays or their own screen.
+- **Dock and strip.** `RemoteDock` is not shown on an iPad (`!isPadDevice` in the bottom inset) and `TopBar` has no `WindowStrip` there (a
+  `Spacer` keeps the buttons on the right). Both stay for the iPhone: the same files build SillPhone, whose Dock and strip are its own way to
+  switch windows. `client.dockApps`, `activateApplication` and the wire's `dockApps` stay: SillPhone and the activation check use them. The
+  iPad's portrait bar (`PortraitStreamScreen.windowBar`) still has its strip when it is brought in.
+- **Bringing Sill's interface in.** The swipe in from the left edge is as before. New: **⌃⌥⌘S** (`SillMenuChord`, `FullScreenPolicy.summon`)
+  from a hardware keyboard brings it in while hidden and puts it away while shown (if a hide may start). Why this chord: three modifiers and the S
+  of Sill, so no Mac shortcut a person types into the picture is taken (a Mac app's own ⌃⌥⌘ chords are letters it names itself, and ⌘S, ⌥⌘S, ⌃⌘S,
+  ⌃⌥⇧⌘S stay the Mac's: the check pins that), and iPadOS keeps nothing on it. The input view takes it in `forward(...)` (pressesBegan) before
+  the key goes to the Mac: the S goes nowhere, down or up (`summonKeyDown`); the three modifiers were sent already, as for any chord, and come
+  up with the keys. One channel only: a second one (a UIKeyCommand, the menu bar) would fire the toggle twice. The B way (a Mac menu bar item)
+  is the host's and not in this step. The hint and Settings' footnote say both ways.
+- **The extended desktop, first.** `StreamScreen.askDefaultExtendedDesktop` calls `client.selectIPadExtendedDesktop()`, the call the monitor
+  chooser's own button makes, once per connection, the moment `canSelectIPadExtendedDesktop` (the Mac supports it, the first viewport is out) is
+  true: after the first viewport goes out and when the flag changes. A Mac without it is never asked (the flag stays false). Picking another
+  monitor in the chooser sets `StreamClient.defaultExtendedDesktopOpen` false for the launch (static, nothing stored): later connections do not
+  ask again, which is "the person's pick is kept", and only a new launch of the app asks again. The stream may show the Mac's main display
+  for a moment first, if the automatic display pick answers before the viewport; not measured.
+- **No letterbox.** `IPadViewportSizing.initialSurface` takes the room with the interface hidden (`hiddenRoomSize`, the whole iPad screen) as
+  the extended desktop's size, so the Mac makes it as big as the screen; the 8 pt margin both sides is for a Mac the room is not known for.
+  It is the session's first viewport's native size and does not change when the interface comes in (it is taken once, `lastViewport`).
+- **Keys after another app.** `HardwareKeyboardPolicy` already took the keyboard back for the hardware keyboard when the last taker (the
+  scene going inactive is one) closed; what it could not do is retry when UIKit refused the first responder (the window not key yet):
+  the rule then held nothing until some other moment. New `foregrounded()`, a moment like the others, called by `InputOverlayProxy` on
+  `UIApplication.didBecomeActive` and on its own window becoming key. The person's own software keyboard is still not brought back: with a
+  hardware keyboard attached the keys go to the Mac either way, which is what Noah asked.
+- **Build and notes.** 110 (iPad target only; SillPhone stays 4); `IPadReleaseNotes.json` has the 110 entry.
+
+**Checks.** `full-screen` (101,616, the chord, the summon rule, six reasons), `hardware-keyboard` (186, the trip to another app, the refused take,
+`foreground` in the 20,000 sessions, two new mutants), `menu-state` (215, the whole-screen extended desktop in both turns), `ipad-test-destinations`,
+`ipad-app-update`, `monitor-selection`, `viewport-bounds`. `ipad-extended-display`, `ipad-extended-recovery`, `ipad-keyboard-viewport` and
+`ipad-provisioning-viewport` have no `run.sh` and run on the Mini; their fixtures do not compile or assert on the base either (the first: 6
+errors before and after; the recovery one: 78 before and after; `ipad-keyboard-viewport` stops at a `DuoLayout.of(geo.size).isPortrait`
+assertion the base lacks). Their static preflights pass as before. `iPad-remote-audio` fails on the base too (RecordingTap).
+
+**Left alone.** While the interface is hidden the tour waits (`tourBusy`), so a first-time iPad sees it only after bringing the interface in. Mac menu bar item (B), the Mac Dock auto-hide (H1),
+pointer lock, drops, the connection's keep-alive: the plan's later steps.
+
+**For Noah, on the real iPad** (12.9", Host 256): connect and see the Mac's extended desktop to all four edges, the Mac's menu bar and Dock
+in the picture, no iPad status bar or home bar; ⌃⌥⌘S in and out with an external keyboard, and nothing typed into the Mac; the left-edge swipe;
+Settings › Full Screen still works; a Mac without the extended desktop (the old Host) connects and streams its main display; pick another
+monitor, disconnect, connect: that monitor, not the extended desktop; quit the app: the extended desktop again; go to another app and back
+(Home, the app switcher, Slide Over): the external keyboard types into the Mac without a tap; a locked Mac: the interface comes in, and goes again when the Mac is unlocked (one a person summoned first stays).
+
+## Review fixes (same day, same build 110, not uploaded)
+
+An independent review of 02023e48 found three important points and three nits. Each is fixed here.
+
+1. **An interface that came back by itself now goes away again** (`StreamScreen.shownByItself`, `FullScreenPolicy.putAwayAgain`). `showChrome(person: false)`
+   on an iPad (a `mustShow` reason: the Mac's cover, off-console view, a window that does not fill the screen, nothing streaming, the tour) marks the
+   interface as Sill's own; `autoHideInterface` (already on `hideAllowed`'s change) puts it away the moment `hideAllowed` is true again. A person's
+   showing (swipe, ⌃⌥⌘S, Settings, shake) clears the mark, so theirs stays until they put it away; so does anything they open over it
+   (`somethingOpen`, as for `autoHidePending`) and any hide. The "display changed" show is an event with no reason that lasts, so there would be no
+   moment to put it away: on an iPad it no longer shows the interface (it only ends a window fit and resets the zoom); the iPhone is as before.
+   Only an iPad's main scene is marked, so the iPhone never hides by itself. Pinned in `full-screen` (the rule's eight cases, four new mutants A1-A4).
+2. **No window strip on the iPad's portrait bar** (`PortraitStreamScreen.windowBar`): a `Spacer` in the strip's place when `isPad`, as the landscape
+   bar does; the iPhone's `phoneRow2` is untouched.
+3. **The tour's bar card on an iPad** (`TourPolicy.copy(.bar)`, `targets(..., iPad:)`, `TourOverlay`): title "Sill 메뉴와 데스크탑", one row that
+   says the Sill menu is hidden and comes with ⌃⌥⌘S or the left-edge swipe (VoiceOver: the "조작 버튼 표시" action or ⌃⌥⌘S), the Menus and Desktop
+   rows as before, a hint without the window list, targets `[.menus, .desktop]`. The iPhone's card and targets are unchanged. The older `tour` check
+   does not compile on the base (it predates the 0.7 tour: no `.sharing` topic, no `.keyboard` target, missing sources in its `run.sh`); it was
+   failing before 02023e48 and is not repaired here. The new `tour-ipad` check pins the iPad's card and that the iPhone's is the old one.
+4. **Connection memory cycle** (`StreamScreen`): `overlay.onSillMenu = nil` in the screen's `onDisappear`. The closure held the screen, whose `@State`
+   holds the proxy, so the proxy and its two notification observers outlived the connection.
+5. **Release notes and the link line**. The 110 entry said the link-speed line "shows only briefly"; it shows as long as the link is behind and goes 2 s
+   after (`LinkLine`). The note now says that, and that the interface no longer comes in for it. `AwayCopy.streamLine(..., onIPad:)` adds "⌃⌥⌘S나 왼쪽
+   가장자리 쓸어넘기기로 설정을 열 수 있습니다." on an iPad only (its text is shown by `StreamScreen.linkReportLine`, which the iPhone shares: it
+   passes `onIPad: false` there), and the line may take three lines there. Two release-note lines now (the put-away rule, the link line); `away-copy` pins
+   both forms.
+6. **iPhone**: the policy functions are new and the iPad's alone (`shownByItself` is set only on an iPad's main scene, `autoHidePending` was already),
+   the tour and link-line words take a device flag defaulting to the iPhone's old words, the portrait bar and display-change changes are `isPad` branches.
+   `linkLine` removed from `mustShow` in 02023e48 stays as it is: for the iPhone it means the bar no longer comes in when the link slows, which is harmless
+   (the line itself shows over the picture) and was left shared.
+
+**Known behavior, not changed.** On a reconnect the Apps drawer selection is overlaid by the extended desktop ("connect starts with the extended desktop",
+Noah's decision), as noted in the review.

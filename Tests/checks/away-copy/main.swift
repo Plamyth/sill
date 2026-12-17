@@ -179,5 +179,15 @@ do {
     check(!covered.visible && covered.text == nil, "…and something opened over it ends the linger: closed again, no line")
 }
 
+// The stream's line says how to open Settings on an iPad only (its Sill buttons are away until asked for).
+do {
+    let phone = AwayCopy.streamLine(link: link(), away: away(), mac: "Mac mini")
+    let pad = AwayCopy.streamLine(link: link(), away: away(), mac: "Mac mini", onIPad: true)
+    check(phone?.hasSuffix("설정에서 화질을 낮추세요.") == true && phone?.contains("⌃⌥⌘S") == false, "the iPhone's line as it was: \(phone ?? "nil")")
+    check(pad == phone.map { $0 + " ⌃⌥⌘S나 왼쪽 가장자리 쓸어넘기기로 설정을 열 수 있습니다." }, "the iPad's line adds how to open Settings: \(pad ?? "nil")")
+    let none = AwayCopy.streamLine(link: link(bitrate: 4_000_000, suggested: nil, scale: nil), away: away(), mac: "Mac mini", onIPad: true)
+    check(none == "Mac mini 연결 속도가 스트리밍을 따라가지 못합니다.", "a line with nothing to pick in Settings is the same on an iPad")
+}
+
 print(failures == 0 ? "away-copy: all passed" : "away-copy: \(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

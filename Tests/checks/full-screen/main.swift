@@ -406,17 +406,58 @@ check(!FullScreenPolicy.offered(window: .zero, screen: screen), "no window, noth
 typealias S = FullScreenPolicy.Situation
 check(FullScreenPolicy.mustShow(S()) == nil, "nothing calls the interface back while a window streams")
 let reasons: [(S, FullScreenPolicy.ShowReason)] = [
-    (S(tour: true), .tour), (S(pairing: true), .pairing), (S(linkLine: true), .linkLine),
+    (S(tour: true), .tour), (S(pairing: true), .pairing),
     (S(lockCover: true), .locked), (S(offConsoleView: true), .offConsoleView), (S(streaming: false), .nothingStreams),
     (S(coversScreen: false), .window),
 ]
 for (s, reason) in reasons { check(FullScreenPolicy.mustShow(s) == reason, "\(reason.rawValue) brings the interface back") }
-check(FullScreenPolicy.mustShow(S(coversScreen: false, streaming: false, tour: true, pairing: true, linkLine: true, lockCover: true, offConsoleView: true)) == .tour,
+check(FullScreenPolicy.mustShow(S(coversScreen: false, streaming: false, tour: true, pairing: true, lockCover: true, offConsoleView: true)) == .tour,
       "the first reason in order is the one said")
 check(FullScreenPolicy.mustShow(S(somethingOpen: true)) == nil, "something open over the stream is no reason to show")
+check(FullScreenPolicy.ShowReason.allCases.count == 6, "six reasons bring the interface back by itself: the link's line is a line over the picture, not one of them")
 check(FullScreenPolicy.hideAllowed(S()), "a hide is allowed while a window streams")
 check(!FullScreenPolicy.hideAllowed(S(somethingOpen: true)), "no hide while something is open over the stream")
 for (s, reason) in reasons { check(!FullScreenPolicy.hideAllowed(s), "no hide while \(reason.rawValue) would bring it back") }
+
+// MARK: - The keyboard's way in (⌃⌥⌘S)
+
+do {
+    let control: UInt64 = 0x40000, option: UInt64 = 0x80000, command: UInt64 = 0x100000, shift: UInt64 = 0x20000
+    let capsLock: UInt64 = 0x10000, keypad: UInt64 = 0x200000
+    let s = SillMenuChord.usage
+    check(s == 0x16, "the chord's key is S (HID usage 0x16)")
+    check(SillMenuChord.matches(usage: s, modifiers: control | option | command), "⌃⌥⌘S is the chord")
+    check(SillMenuChord.matches(usage: s, modifiers: control | option | command | capsLock), "Caps Lock on does not change it")
+    check(SillMenuChord.matches(usage: s, modifiers: control | option | command | keypad), "nor does the keypad's bit")
+    check(!SillMenuChord.matches(usage: s, modifiers: control | option | command | shift), "⌃⌥⇧⌘S is another shortcut: the Mac's")
+    for (name, flags) in [("⌘S", command), ("⌃⌘S", control | command), ("⌥⌘S", option | command), ("⌃⌥S", control | option), ("S", 0)] {
+        check(!SillMenuChord.matches(usage: s, modifiers: flags), "\(name) is the Mac's, not the chord")
+    }
+    check(!SillMenuChord.matches(usage: 0x17, modifiers: control | option | command), "⌃⌥⌘T is the Mac's, not the chord")
+    check(FullScreenPolicy.summon(.hidden, hideAllowed: true) == .show, "the chord brings a hidden interface in")
+    check(FullScreenPolicy.summon(.hidden, hideAllowed: false) == .show, "the chord brings it in whatever a hide would be")
+    check(FullScreenPolicy.summon(.shown, hideAllowed: true) == .hide, "the chord puts a shown interface away")
+    check(FullScreenPolicy.summon(.shown, hideAllowed: false) == nil, "nothing while something that would bring it back is open")
+}
+
+// MARK: - Put away again (an iPad's interface that came back by itself)
+
+do {
+    // A person's interface (shownByItself false) stays whatever the situation; Sill's goes once nothing needs it.
+    check(!FullScreenPolicy.putAwayAgain(.shown, shownByItself: false, S()), "an interface a person brought in stays when nothing needs it")
+    check(FullScreenPolicy.putAwayAgain(.shown, shownByItself: true, S()), "an interface that came by itself goes when nothing needs it")
+    for (s, reason) in reasons {
+        check(!FullScreenPolicy.putAwayAgain(.shown, shownByItself: true, s), "it stays while \(reason.rawValue) needs it")
+        check(!FullScreenPolicy.putAwayAgain(.shown, shownByItself: false, s), "a person's stays while \(reason.rawValue) needs it, too")
+    }
+    check(!FullScreenPolicy.putAwayAgain(.shown, shownByItself: true, S(somethingOpen: true)), "it stays while something is open over the stream")
+    check(!FullScreenPolicy.putAwayAgain(.hidden, shownByItself: true, S()), "nothing to put away when it is hidden")
+    // One lock of the Mac: it comes in by itself, the cover goes, it goes.
+    var lock = S(lockCover: true)
+    check(FullScreenPolicy.mustShow(lock) == .locked && !FullScreenPolicy.putAwayAgain(.shown, shownByItself: true, lock), "the cover is up: it stays")
+    lock.lockCover = false
+    check(FullScreenPolicy.putAwayAgain(.shown, shownByItself: true, lock), "the cover is gone: it goes")
+}
 
 // MARK: - The shake and the Settings rows
 
@@ -472,7 +513,7 @@ check(FullScreenPolicy.room(size: CGSize(width: 10, height: 10), insets: I(top: 
 check(ChromeLevel.shown.afterHide == .hidden && ChromeLevel.hidden.afterReveal == .shown, "one level: Full Screen hides it all, a swipe brings it all")
 check(ChromeLevel.shown < ChromeLevel.hidden && ChromeLevel.allCases.count == 2, "two levels in this build, ordered")
 check(ChromeLevel.hidden.rawValue - ChromeLevel.shown.rawValue == 2, "room for a level between (#279's second step)")
-check(FullScreenPolicy.Copy.footnote == "Sill의 조작 버튼을 숨기고 화면만 표시합니다. 왼쪽 가장자리에서 안쪽으로 쓸어넘기면 다시 표시됩니다.",
+check(FullScreenPolicy.Copy.footnote == "Sill의 조작 버튼을 숨기고 화면만 표시합니다. 왼쪽 가장자리에서 안쪽으로 쓸어넘기거나 ⌃⌥⌘S를 누르면 다시 표시됩니다.",
       "Full Screen's words")
 check(FullScreenPolicy.Copy.shakeTitle == "흔들어서 조작 버튼 표시", "the switch's title")
 check(FullScreenPolicy.Copy.shakeFootnote(device: "iPad") == "iPad를 흔들어도 조작 버튼이 다시 표시됩니다.", "the switch's words name the device")

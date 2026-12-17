@@ -254,6 +254,7 @@ geometry += extract((root/'iOSClient/InputOverlay.swift').read_text(), 'private 
 geometry += extract((root/'iOSClient/InputOverlay.swift').read_text(), 'private func normalized(').replace('private ', '') + '\n}\n'
 geometry += extract(screen, 'enum IPadViewportSizing {') + '\n'
 geometry += 'final class WorkspaceViewportProducer { let client: StreamClient; var panelSize: CGSize; var availableSize: CGSize; var textScale: Double?; var isPadDevice = true; var hiddenRoomSize = CGSize.zero; var pendingViewport: Task<Void, Never>?\n'
+geometry += 'func askDefaultExtendedDesktop() {}\n'
 geometry += 'init(client: StreamClient, panel: CGSize, available: CGSize) { self.client = client; panelSize = panel; availableSize = available }\n'
 geometry += select_platform(extract(screen, 'private func sendViewport(after'), vision=False, ios=True).replace('private ', '') + '\n}\n'
 fixture += geometry
@@ -833,6 +834,16 @@ func check(_ ok: @autoclosure () -> Bool, _ name: String) {
                 producer.sendViewport(); await producer.pendingViewport?.value
                 let sent = payload(peer.writes.last!, Viewport.self)
                 check(sent.width == panel.width && sent.height == panel.height && sent.scale == nil, "viewport reports reduced panel without changing scale")
+                // The iPad's first connection (docs/ccr-ipad-mac-parity-plan.md, P1): the extended desktop is made as big as the
+                // whole screen (the room with Sill's interface hidden), in either turn and whatever the panel is.
+                let wholeClient = StreamClient(), wholePeer = NWConnection(); wholeClient.connection = wholePeer
+                let whole = WorkspaceViewportProducer(client: wholeClient, panel: panel, available: size)
+                whole.hiddenRoomSize = size
+                whole.sendViewport(); await whole.pendingViewport?.value
+                let wholeSent = payload(wholePeer.writes.last!, Viewport.self)
+                check(wholeSent.extendedDesktop?.width == Double(size.width) && wholeSent.extendedDesktop?.height == Double(size.height),
+                      "the extended desktop is the whole iPad screen: no margin, no bar, no Dock")
+                check(wholeSent.width == panel.width && wholeSent.height == panel.height, "the panel's own size still goes as the viewport")
                 for video in [CGSize(width:1920,height:1080), CGSize(width:1440,height:2560)] {
                     var geometry = GeometryProbe(bounds: CGRect(origin:.zero,size:panel), videoSize:video)
                     let rect = geometry.videoRect

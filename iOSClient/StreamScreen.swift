@@ -192,9 +192,13 @@ enum DuoLayout {
 enum IPadViewportSizing {
     static let panelPadding: CGFloat = 8
 
-    static func initialSurface(panel: CGSize, available: CGSize, isPad: Bool) -> CGSize? {
+    /// `room`: the picture's room with Sill's interface hidden (`hiddenRoomSize`), the whole iPad screen, which is
+    /// what the Mac's extended desktop is made as big as: the picture fills the iPad with no margin, whether the
+    /// interface shows later or not. Zero before the screen has measured one: then the panel's own, as before.
+    static func initialSurface(panel: CGSize, available: CGSize, room: CGSize, isPad: Bool) -> CGSize? {
         guard panel.width > 0, panel.height > 0 else { return nil }
         guard isPad else { return panel }
+        if room.width > 0, room.height > 0 { return room }
         guard available.width > 0, available.height > 0 else { return nil }
         guard available.width > available.height else { return panel }
         return CGSize(width: available.width - 2 * panelPadding,
@@ -457,6 +461,18 @@ struct StreamScreen: View {
     @State private var coversScreen = true
     @State private var externalScreenID: ObjectIdentifier?
     @State private var fittingExternalWindow = false
+    /// An iPad's connection starts with Sill's interface away (docs/ccr-ipad-mac-parity-plan.md, P1): the Mac's
+    /// screen fills the iPad, and the swipe in from the left edge or ⌃⌥⌘S brings the interface (`SillMenuChord`).
+    /// It hides once, as soon as nothing keeps it shown (the tour, a pairing, the Mac's cover, nothing
+    /// streaming), and never again by itself: a person who brought it in keeps it until they put it away. Anything
+    /// of theirs opened first (Settings, the drawer) ends the wait.
+    @State private var autoHidePending = UIDevice.current.userInterfaceIdiom == .pad
+    /// The iPad's interface is shown because `mustShow` brought it in by itself, not a person: it goes away again
+    /// when nothing needs it (`FullScreenPolicy.putAwayAgain`). A person's showing, hiding, or opening something
+    /// over it ends it.
+    @State private var shownByItself = false
+    /// The iPad's extended desktop, asked once per connection (`askDefaultExtendedDesktop`).
+    @State private var defaultExtendedPending = UIDevice.current.userInterfaceIdiom == .pad
     /// The window's safe area while the controls last showed (its status bar's room included): where the swipe
     /// in's preview lays them out, so they land where the shown layout puts them; nil before any was read.
     @State private var shownInsets: FullScreenPolicy.Insets? = nil
@@ -745,7 +761,8 @@ struct StreamScreen: View {
                 }
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("restoreExternalWindowControls")
-            } else if !(chromeHidden && externalScreenID != nil) {
+            } else if !isPadDevice, !(chromeHidden && externalScreenID != nil) {
+                // The iPad has no Dock of Sill's: the Mac's own Dock is in its picture (docs/ccr-ipad-mac-parity-plan.md, P1).
                 if !client.dockApps.isEmpty {
                     RemoteDock(client: client)
                         .padding(.horizontal, 18)
@@ -901,7 +918,8 @@ struct StreamScreen: View {
             guard id != externalScreenID else { return }
             if externalScreenID != nil {
                 zoom.reset()
-                showChrome(by: "display changed", person: false)
+                // An event, with nothing that lasts to put the interface away again for: an iPad stays as it is.
+                if isPadDevice { fittingExternalWindow = false } else { showChrome(by: "display changed", person: false) }
             }
             externalScreenID = id
         }
@@ -910,6 +928,12 @@ struct StreamScreen: View {
                 showChrome(by: reason.rawValue, person: false)
             }
         }
+        // A new iPad connection hides the interface once (`autoHidePending`); something of the person's opened
+        // first ends the wait.
+        .onChange(of: FullScreenPolicy.hideAllowed(fullScreenSituation), initial: true) { _, _ in autoHideInterface() }
+        .onChange(of: fullScreenSituation.somethingOpen) { _, open in if open { autoHidePending = false; shownByItself = false } }
+        .onChange(of: client.canSelectIPadExtendedDesktop, initial: true) { _, _ in askDefaultExtendedDesktop() }
+        .onAppear { overlay.onSillMenu = { summonSillMenu() } }
         // The stream rate follows the panel (`StreamClient.wantedFPS`): re-send when Low Power Mode
         // toggles or the screen's mode changes. Both notifications can arrive off the main thread.
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange).receive(on: RunLoop.main)) { _ in
@@ -943,6 +967,8 @@ struct StreamScreen: View {
         .onDisappear {
             tourWait?.cancel()
             tourWait = nil
+            // The proxy holds this closure, and the closure this screen (and so the proxy): let it go.
+            overlay.onSillMenu = nil
             // Shake to Undo back for the rest of the app, should this screen go while hidden.
             if shakeToUndoTurnedOff {
                 UIApplication.shared.applicationSupportsShakeToEdit = true
@@ -958,7 +984,8 @@ struct StreamScreen: View {
     /// What the Mac's report says for the line now: nil while the link keeps up.
     private var linkReportLine: String? {
         let host = client.settings.host
-        return AwayCopy.streamLine(link: host?.link, away: host?.away, mac: client.macName.isEmpty ? "Mac" : client.macName)
+        return AwayCopy.streamLine(link: host?.link, away: host?.away, mac: client.macName.isEmpty ? "Mac" : client.macName,
+                                   onIPad: isPadDevice)
     }
 
     /// Nothing open over the stream: the Settings panel (which has the callout), the drawer, the
@@ -1005,8 +1032,8 @@ struct StreamScreen: View {
         if client.lockView { return linkLineAllowed ? LockedMac.viewLine : nil }
         return shownLinkLine
     }
-    /// The off-console view's line takes three lines at most, the link's two.
-    private var streamLineLines: Int { client.lockView ? 3 : 2 }
+    /// The off-console view's line takes three lines at most, the link's two (an iPad's three: it says how to open Settings too).
+    private var streamLineLines: Int { client.lockView || isPadDevice ? 3 : 2 }
 
     // MARK: Viewport
 
@@ -1026,7 +1053,7 @@ struct StreamScreen: View {
             var nativeSize: Viewport.ExtendedDesktopSize?
             if client.lastViewport == nil {
                 guard let initial = IPadViewportSizing.initialSurface(
-                    panel: panelSize, available: availableSize, isPad: isPadDevice) else { return }
+                    panel: panelSize, available: availableSize, room: hiddenRoomSize, isPad: isPadDevice) else { return }
                 if isPadDevice {
                     nativeSize = .init(width: Double(initial.width), height: Double(initial.height))
                 }
@@ -1045,6 +1072,7 @@ struct StreamScreen: View {
                                     fps: fps, extendedDesktop: nativeSize)
             viewport.room = room
             client.sendViewport(viewport)
+            askDefaultExtendedDesktop()
         }
     }
 
@@ -1574,15 +1602,14 @@ struct StreamScreen: View {
     }
 
     /// What FullScreenPolicy weighs: whether a hide may start, and the interface must come back by itself (the
-    /// tour, a pairing, the link's line, the Mac's cover or off-console view, nothing streaming, the window no
-    /// longer filling the screen).
+    /// tour, a pairing, the Mac's cover or off-console view, nothing streaming, the window no longer filling the
+    /// screen). The link's line is no reason: it shows over the hidden picture by itself (`LinkLineView`).
     private var fullScreenSituation: FullScreenPolicy.Situation {
         FullScreenPolicy.Situation(coversScreen: coversScreen,
                                    streaming: client.active != .none,
                                    somethingOpen: settingsOpen || drawerOpen || menusOpen || windowMenu != nil,
                                    tour: tour != nil,
                                    pairing: overlayShown,
-                                   linkLine: linkReportLine != nil,
                                    lockCover: client.lockShade != nil,
                                    offConsoleView: client.lockView)
     }
@@ -1648,6 +1675,7 @@ struct StreamScreen: View {
             #endif
             return
         }
+        shownByItself = false
         keyboardBeforeHide = keyboardWasUp ?? keyboardShown
         if keyboardShown { overlay.toggleKeyboard() }
         chromeSlides = true
@@ -1675,6 +1703,7 @@ struct StreamScreen: View {
             return
         }
         guard chrome != .shown else { return }
+        shownByItself = !person && isPadDevice && !client.isSecondaryScene
         hintFade?.cancel()
         hintFade = nil
         withAnimation(chromeMotion) {
@@ -1690,6 +1719,37 @@ struct StreamScreen: View {
         #if DEBUG
         print("full screen: shown by \(why)")
         #endif
+    }
+
+    /// An iPad's interface goes away by itself twice: once at the connection, from the first moment nothing keeps it
+    /// shown (`autoHidePending`), and again when what brought it back by itself is gone (`shownByItself`).
+    private func autoHideInterface() {
+        guard !client.isSecondaryScene, harnessSafeArea == nil else { return }
+        if autoHidePending, FullScreenPolicy.hideAllowed(fullScreenSituation) {
+            autoHidePending = false
+            hideChrome(by: "the connection")
+        } else if FullScreenPolicy.putAwayAgain(chrome, shownByItself: shownByItself, fullScreenSituation) {
+            hideChrome(by: "nothing needs it now")
+        }
+    }
+
+    /// ⌃⌥⌘S (SillMenuChord, from the input view): the interface in while it is hidden, away while it shows.
+    private func summonSillMenu() {
+        switch FullScreenPolicy.summon(chrome, hideAllowed: FullScreenPolicy.hideAllowed(fullScreenSituation)) {
+        case .show: showChrome(by: "⌃⌥⌘S")
+        case .hide: hideChrome(by: "⌃⌥⌘S")
+        case nil: break
+        }
+    }
+
+    /// The Mac's extended desktop sized to the iPad is the default screen of a connection (the 2026-11-03
+    /// decision): asked once, the moment the Mac can make it and the first viewport is out, unless a person has
+    /// picked another source or monitor in this launch (`StreamClient.defaultExtendedDesktopOpen`).
+    private func askDefaultExtendedDesktop() {
+        guard defaultExtendedPending, !client.isSecondaryScene, harnessSafeArea == nil,
+              client.defaultExtendedDesktopOpen, client.canSelectIPadExtendedDesktop else { return }
+        defaultExtendedPending = false
+        client.selectIPadExtendedDesktop()
     }
 
     /// iOS's Shake to Undo for the app: off only while the interface is hidden and a shake is Sill's
@@ -2739,13 +2799,19 @@ private struct TopBar: View {
                        withAnimation(.easeOut(duration: 0.18)) { drawerOpen.toggle() }
                    })
 
-            WindowStrip(client: client, width: metrics.thumbWidth, height: metrics.thumbHeight,
-                        radius: metrics.thumbRadius, spacing: metrics.thumbSpacing,
-                        pad: metrics.thumbPad, fade: metrics.thumbFade, menuFor: $windowMenu)
-                .frame(width: stripWidth)
-                .tourTarget(.strip, inset: WindowStrip.tourBand(pad: metrics.thumbPad))
-            // The book pose: the fold's band, and nothing on it, between the strip and the buttons.
-            if stripWidth != nil { Spacer(minLength: 0) }
+            // The iPad has no strip of windows: the Mac's own Dock and Mission Control switch them
+            // (docs/ccr-ipad-mac-parity-plan.md, P1); the buttons keep the bar's right side.
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                Spacer(minLength: 0)
+            } else {
+                WindowStrip(client: client, width: metrics.thumbWidth, height: metrics.thumbHeight,
+                            radius: metrics.thumbRadius, spacing: metrics.thumbSpacing,
+                            pad: metrics.thumbPad, fade: metrics.thumbFade, menuFor: $windowMenu)
+                    .frame(width: stripWidth)
+                    .tourTarget(.strip, inset: WindowStrip.tourBand(pad: metrics.thumbPad))
+                // The book pose: the fold's band, and nothing on it, between the strip and the buttons.
+                if stripWidth != nil { Spacer(minLength: 0) }
+            }
 
             // The Mac's menus of the streamed app, next to the thumbnails because they are the picked
             // window's app's. Only while the Mac sent some, and where the bar holds it: with none the
@@ -2987,6 +3053,9 @@ struct MacDisplayChooser: View {
         let monitors = client.displays.filter { client.isSecondaryScene ? $0.role == nil : (!isPad || $0.role != "ipadExtendedDesktop") }
         ForEach(Array(monitors.enumerated()), id: \.element.id) { index, display in
             Button {
+                // A person's own pick of another monitor ends the extended desktop's turn as the default
+                // (StreamClient.defaultExtendedDesktopOpen).
+                if !client.isSecondaryScene { StreamClient.defaultExtendedDesktopOpen = false }
                 client.selectDisplay(display)
                 pickerOpen = false
             } label: {

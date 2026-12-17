@@ -192,6 +192,13 @@ struct HardwareKeyboardPolicy: Equatable {
         return hold == .automatic && !wantsAutomatic ? [.letGo] : []
     }
 
+    /// The app came back to the front, or the input view's window became the key window again (a trip to another
+    /// app, Control Center, a Stage Manager window): a moment like any other, which takes the keyboard for the
+    /// hardware keyboard when it is wanted and nobody holds it. UIKit can refuse a first responder while the
+    /// window is not key yet, and the rule then holds nothing until a moment comes: a keyboard that typed to the
+    /// Mac before the trip must type to it after (docs/ccr-ipad-mac-parity-plan.md, P1).
+    mutating func foregrounded() -> [Action] { takeIfWanted }
+
     /// The current view resigned: let go of here, or another responder took the keyboard (a text field
     /// this rule does not know). Not fought: the next moment above takes it back.
     mutating func resigned() {
