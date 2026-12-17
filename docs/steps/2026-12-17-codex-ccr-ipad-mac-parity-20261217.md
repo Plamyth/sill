@@ -267,3 +267,28 @@ desktop is the first screen" and 110's automatic request for it. The plan's "기
   random accelerated moves in the frame) and its new mutants A1–A13, W1.
 - **Not proven, for the real iPad.** The feel against a MacBook's trackpad at tracking speed 2; GCMouse's delta units on a Magic Trackpad vs a
   mouse (if a mouse feels much faster, a second slider is the next step).
+
+## The iPad's side of the Mac's window frames, Globe key, text focus, zoom state and screenshot (H6, H7; not built into a release)
+
+The host sends what `MacParity` names (`WindowList.macParity`); a host that names nothing (Host 256) gets what the iPad always sent, so this build can
+ship before the host is installed. Protocol: `Sources/StreamProtocol/MacParity.swift` and the additions to `Input.swift`, `Switcher.swift`,
+`StreamMessage.swift` (the host's worktree has the same files).
+
+- **Title bar, then drag (row 38).** With `windowFrames`, a one-finger pan that lands on a window's title bar of the display shown (`TitleBarDrag`,
+  `WindowFrame.titleBar`: the finger's frame fractions times the display's points) presses the left button where it landed and follows the finger;
+  the button comes up where the finger lifts (`InputOverlayView.beganTitleDrag`). A tap is a tap; the traffic lights are not a title bar.
+- **Control Center (row 30).** With `globeKey`, a downward swipe from the top band's right quarter sends `.globe(hidUsage: 0x06)` (🌐C).
+  `MacEdgeSwipe.judge(…, controlCenter:)`; the rest of the top edge is the menu bar as before. `StreamClient.sendInput` drops `.globe` for a host
+  that did not name `globeKey`.
+- **Text focus (row 18).** Kind 51 `MacState.textFocus` → `TextFocusKeyboard` (edges only, nothing with a hardware keyboard, never fights a keyboard
+  the person put away, hides only what it showed) → `InputOverlayProxy.setKeyboard`.
+- **Zoom (H6d).** `MacState.zoomOn` sets `MacMagnifier` (`mac(zoomOn:)`); once reported the button only sends ⌥⌘8. `zoomHotkeys == false` is one
+  small notice when 돋보기 is pressed; no popup, no guide (`auto-guide` unchanged).
+- **Screenshot (H7).** `CornerSwipe.screenshot` → kind 52 for the display shown; kind 53 settles the matching request (`ScreenshotPending`, 20 s),
+  the PNG goes to the share sheet (`ScreenshotShare`). Without `screenshot`: ⌘⇧3 and the old notice.
+- **Checks.** New `mac-parity-client` (wire round trips, title bar hit test, text-focus edges, pending requests) with mutants; `touch-judge` gained the
+  Control Center rows, the magnifier's reported state and the new notice (and its mutants); `key-strokes` main.swift got the missing
+  `.magnify, .rotate, .globe` cases (it did not compile before this work: `.magnify`/`.rotate` were already missing).
+- **Not proven, for the real iPad and the host.** A drag from a title bar on glass; 🌐C opening Control Center on the Mac; the keyboard coming
+  up with the Mac's focus; the share sheet with a real 4K PNG (payload cap 48 MiB); a window frame up to about 2 s stale; 🌐Q (Quick Note) not wired.
+

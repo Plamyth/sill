@@ -24,6 +24,11 @@ CODE = [
     ("T7 no ring", "var ringShown: Bool { start != nil }", "var ringShown: Bool { false }"),
     ("T8 the switch off holds anyway", "guard drags else { return [.rightClick(point)] }", "guard drags || true else { return [.rightClick(point)] }"),
     ("T9 the old coast", "static let momentumDecayPerMillisecond = 0.998", "static let momentumDecayPerMillisecond = 0.99755"),
+    ("T20 Control Center without the Globe key", "return controlCenter && start.x >= size.width * (1 - controlCenterFraction) ? .controlCenter : .menuBar", "return start.x >= size.width * (1 - controlCenterFraction) ? .controlCenter : .menuBar"),
+    ("T21 Control Center across the top", "return controlCenter && start.x >= size.width * (1 - controlCenterFraction) ? .controlCenter : .menuBar", "return controlCenter ? .controlCenter : .menuBar"),
+    ("T22 Control Center from the left quarter", "start.x >= size.width * (1 - controlCenterFraction)", "start.x <= size.width * controlCenterFraction"),
+    ("T23 the quarter a third", "static let controlCenterFraction: CGFloat = 0.25", "static let controlCenterFraction: CGFloat = 0.34"),
+    ("T24 the new screenshot's notice without the Mac's Desktop", "Mac 데스크탑에 저장하고 이 iPad로도", "이 iPad로"),
     ("T10 no snap", "            self.last = (last.point, time)\n            return last.point", "            self.last = (point, time)\n            return point"),
     ("T11 a snap of any distance", "hypot(point.x - last.point.x, point.y - last.point.y) <= Self.snap", "true"),
     ("T12 the snap's window 0.5 s", "static let interval: TimeInterval = 0.35", "static let interval: TimeInterval = 0.5"),
@@ -53,6 +58,10 @@ PINCH = [
     ("P3 a key every change", "let due = Int((total / Self.step).rounded(.towardZero))", "let due = Int(total.sign == .minus ? -1 : 1) * (sent + 1)"),
     ("P4 the guide left out of Settings' footnote", "조절합니다. \" + guide", "조절합니다.\""),
     ("P5 another toggle", "static let toggle = SystemShortcuts.macZoomToggle", "static let toggle = SystemShortcuts.macZoomIn"),
+    ("P7 the button flips after the Mac reports", "mutating func toggle() { if !reported { on.toggle() } }", "mutating func toggle() { on.toggle() }"),
+    ("P8 the Mac's word not kept", "        reported = true\n        on = zoomOn", "        on = zoomOn"),
+    ("P9 a report without zoomOn turns it off", "guard let zoomOn else { return }", "let zoomOn = zoomOn ?? false"),
+    ("P10 the shortcuts line for an unknown Mac", "zoomHotkeys == false ? \"Mac의", "zoomHotkeys != true ? \"Mac의"),
     ("P6 an iPad's pinch the picture's again", "        onIPad || on(stored:", "        on(stored:"),
 ]
 TABLE_MUTANTS = [
