@@ -280,6 +280,72 @@ struct FullScreenSystem: ViewModifier {
     }
 }
 
+// MARK: - The window held at the screen's size
+
+/// SceneSizeLock on the stream screen's window scene (build 114): the screen's size as the scene's minimum and
+/// maximum while it locks, read again at every layout (a turn, a display change), and the system's own limits,
+/// as first read, back when it no longer locks or the stream screen goes (a disconnect).
+struct SceneSizeLockApplier: UIViewRepresentable {
+    let situation: SceneSizeLock.Situation
+
+    func makeUIView(context: Context) -> SceneSizeLockView {
+        let view = SceneSizeLockView()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: SceneSizeLockView, context: Context) { view.situation = situation }
+
+    static func dismantleUIView(_ view: SceneSizeLockView, coordinator: ()) { view.release() }
+}
+
+final class SceneSizeLockView: UIView {
+    var situation = SceneSizeLock.Situation(onIPad: false, mainScene: false, externalScreen: false, connected: false) {
+        didSet { if situation != oldValue { apply() } }
+    }
+    private weak var scene: UIWindowScene?
+    private var released: SceneSizeLock.Limits?
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        if window == nil { release() } else { apply() }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        apply()
+    }
+
+    private func apply() {
+        guard let scene = window?.windowScene, let restrictions = scene.sizeRestrictions else { return }
+        if self.scene !== scene { release(); self.scene = scene }
+        let current = SceneSizeLock.Limits(minimum: restrictions.minimumSize, maximum: restrictions.maximumSize)
+        let system = released ?? current
+        released = system
+        let target = SceneSizeLock.limits(situation, screen: scene.screen.bounds.size, released: system)
+        guard target != current else { return }
+        // The limit that widens goes first, so the other never crosses it on the way.
+        if target != system {
+            restrictions.maximumSize = target.maximum
+            restrictions.minimumSize = target.minimum
+        } else {
+            restrictions.minimumSize = target.minimum
+            restrictions.maximumSize = target.maximum
+        }
+        print("scene size: " + (target == system ? "the system's limits back" : "held at \(Int(target.minimum.width))×\(Int(target.minimum.height))"))
+    }
+
+    func release() {
+        defer { scene = nil; released = nil }
+        guard let scene, let released, let restrictions = scene.sizeRestrictions else { return }
+        let current = SceneSizeLock.Limits(minimum: restrictions.minimumSize, maximum: restrictions.maximumSize)
+        guard current != released else { return }
+        restrictions.minimumSize = released.minimum
+        restrictions.maximumSize = released.maximum
+        print("scene size: the system's limits back")
+    }
+}
+
 // MARK: - The shake
 
 extension Notification.Name {

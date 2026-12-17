@@ -203,3 +203,26 @@ desktop is the first screen" and 110's automatic request for it. The plan's "기
 - **Not proven, for the real iPad.** Whether iPadOS 27 hands ⌘Space and ⌘Tab to either channel at all; whether setting GameController's key handler
   changes what UIKit gets; the two-finger band's feel next to Control Center; that the bottom deferral gives the Mac's Dock the first touch in Stage
   Manager; the Dock's magnification under a finger's moves.
+
+## Build 114: the window held at the screen's size while connected
+
+- **Why.** In Stage Manager a finger from a bottom corner grabbed the window's own resize handle and shrank Sill, so build 113's corner swipes
+  (⌘⇧3, ⌘⇧5) and the Dock scrub lost the touch. The user chose "연결 중 고정": held only while a Mac is on the iPad's main scene, free otherwise.
+- **The API, and why it.** `UIWindowScene.sizeRestrictions` (`UISceneSizeRestrictions.minimumSize`, `maximumSize`), both set to
+  `scene.screen.bounds.size`. Sources: the iPhoneOS 27.0 SDK header `UISceneSizeRestrictions.h` ("Sizing preferences for the scene … returned
+  … if the platform supports scene resizing"; "The system imposes limits on each preference that may result in it not being honored";
+  `allowsFullScreen` "Currently only honored on Mac Catalyst"); TN3192 (rev. 2026-10-09): `UIRequiresFullScreen` no longer opts out of resizing
+  on iPadOS 27, `UISceneSizeRestrictions` is the way to express a preferred size, and after a rotation "the system will re-evaluate the size
+  restrictions against the scene's new bounds". Nothing else on iOS asks for a size: `UIWindowScene.GeometryPreferences.iOS` carries
+  `interfaceOrientations` only (header), `systemFrame` is Mac Catalyst's, `resizingRestrictions` visionOS's. So step 2 ("grow the window if it is
+  smaller") has no public call of its own; the raised minimum is the request, and whether iPadOS grows an already smaller window at once is not
+  documented. Not used: `UIRequiresFullScreen` (deprecated, ignored on 27, and it would hold the window always, not only while connected).
+- **The rule.** `SceneSizeLock` (FullScreenPolicy.swift): locks only on an iPad's main scene, on its own screen (not an external display), while
+  connected; the limits are the screen's size both ways, or the system's own as first read. `SceneSizeLockApplier` (FullScreen.swift), a background
+  of StreamScreen (shown only while connected): applies at every layout (a turn, a display move) and at every change of the situation, and puts the
+  system's limits back when the situation stops locking or the stream screen goes. It writes only on a change and logs "scene size: …".
+- **Words.** The tour's iPad card, the fingers row: `FullScreenPolicy.Copy.stageManagerLine`. Release notes 114.
+- **Checks.** `full-screen` (the sixteen situations, turns, a new screen size, a zero size, the line) and mutants Z1–Z6; `tour-ipad`.
+- **Not proven, for the real iPad.** That iPadOS 27 Stage Manager honours min = max = screen (the header says it may not); whether an already
+  shrunken window grows back at once on connect; that the corner handle no longer shrinks Sill and the corner swipes and Dock scrub then reach the
+  Mac; the turn (TN3192 and the forum report of a stale stretched frame after rotation with a large minimum, thread 819282); release on disconnect.

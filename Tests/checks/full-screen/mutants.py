@@ -130,6 +130,12 @@ MUTANTS = {
     "G1 the iPad defers its left edge": ("return onIPad ? [.bottom] : [.leading]", "return onIPad ? [.leading] : [.leading]"),
     "G2 nothing deferred on the iPad": ("return onIPad ? [.bottom] : [.leading]", "return onIPad ? [] : [.leading]"),
     "G3 deferred with the menu shown": ("        guard hidden else { return [] }\n", ""),
+    "Z1 locked while disconnected": ("s.onIPad && s.mainScene && !s.externalScreen && s.connected }", "s.onIPad && s.mainScene && !s.externalScreen }"),
+    "Z2 a second window locked": ("s.onIPad && s.mainScene && !s.externalScreen && s.connected }", "s.onIPad && !s.externalScreen && s.connected }"),
+    "Z3 locked on an external display": ("s.onIPad && s.mainScene && !s.externalScreen && s.connected }", "s.onIPad && s.mainScene && s.connected }"),
+    "Z4 an iPhone locked": ("s.onIPad && s.mainScene && !s.externalScreen && s.connected }", "s.mainScene && !s.externalScreen && s.connected }"),
+    "Z5 a minimum only": ("return Limits(minimum: screen, maximum: screen)", "return Limits(minimum: screen, maximum: released.maximum)"),
+    "Z6 a zero screen held": ("guard locks(s), screen.width > 0, screen.height > 0 else { return released }", "guard locks(s) else { return released }"),
     "L1 Full Screen leads nowhere": ("var afterHide: ChromeLevel { .hidden }", "var afterHide: ChromeLevel { .shown }"),
 }
 caught = 0

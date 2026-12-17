@@ -696,7 +696,9 @@ enum TourPolicy {
                 rows = [row("rectangle.lefthalf.inset.filled", [strong("Sill 메뉴"), plain("는 평소에 숨겨져 있습니다. " + ask)]),
                         row("hand.tap", [strong("메뉴 닫기"), plain("는 " + close)]),
                         // Fingers by count (FingerMap, build 113): and where iPadOS's own are turned off.
-                        row("hand.raised.fingers.spread", [strong("세 손가락은 편집, 네 손가락은 Mac 화면 전환"), plain("입니다. iPad 설정 › 멀티태스킹 및 제스처에서 멀티태스킹 제스처, 생산성 제스처, ‘모서리에서 손가락으로 쓸어넘기기’를 끄세요.")])]
+                        row("hand.raised.fingers.spread", [strong("세 손가락은 편집, 네 손가락은 Mac 화면 전환"), plain("입니다. iPad 설정 › 멀티태스킹 및 제스처에서 멀티태스킹 제스처, 생산성 제스처, ‘모서리에서 손가락으로 쓸어넘기기’를 끄세요. "
+                                                                         // The window held at the screen's size while connected (SceneSizeLock, build 114).
+                                                                         + FullScreenPolicy.Copy.stageManagerLine)])]
             } else if layout == .phone && !thumbnails {
                 // A phone with Larger Picture has no thumbnails: windows come from Apps, which shows an
                 // open app's next window when it is chosen again (AppDrawer).

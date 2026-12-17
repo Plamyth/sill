@@ -604,5 +604,37 @@ check(FullScreenPolicy.Copy.notOffered == "Sill이 화면 전체를 채울 때 �
 check(FullScreenPolicy.Copy.pictureLabel(mac: "Mac mini") == "Mac mini 화면입니다. Sill의 조작 버튼이 숨겨져 있습니다.", "the picture's label")
 check(FullScreenPolicy.Copy.inputLabels.first == FullScreenPolicy.Copy.action, "Voice Control's first name is the action's")
 
+// MARK: - The window held at the screen's size (SceneSizeLock, build 114)
+
+do {
+    let system = SceneSizeLock.Limits(minimum: CGSize(width: 320, height: 320), maximum: CGSize(width: 4000, height: 4000))
+    let landscape = CGSize(width: 1376, height: 1032), portrait = CGSize(width: 1032, height: 1376)
+    let on = SceneSizeLock.Situation(onIPad: true, mainScene: true, externalScreen: false, connected: true)
+    check(SceneSizeLock.limits(on, screen: landscape, released: system) == .init(minimum: landscape, maximum: landscape),
+          "connected on the iPad's main scene: held at the screen's size both ways")
+    check(SceneSizeLock.limits(on, screen: portrait, released: system) == .init(minimum: portrait, maximum: portrait),
+          "a turn: held again at the new size")
+    let external = CGSize(width: 2560, height: 1440)
+    check(SceneSizeLock.limits(on, screen: external, released: system).minimum == external, "a new screen size: held at it")
+    var off = on; off.connected = false
+    check(SceneSizeLock.limits(off, screen: landscape, released: system) == system, "disconnected (the connection screen): the system's own")
+    off = on; off.mainScene = false
+    check(SceneSizeLock.limits(off, screen: landscape, released: system) == system, "a second window of Sill's: the system's own")
+    off = on; off.externalScreen = true
+    check(SceneSizeLock.limits(off, screen: external, released: system) == system, "on an external display: the system's own")
+    off = on; off.onIPad = false
+    check(SceneSizeLock.limits(off, screen: CGSize(width: 393, height: 852), released: system) == system, "an iPhone: untouched")
+    check(SceneSizeLock.limits(on, screen: .zero, released: system) == system, "no screen size yet: the system's own")
+    var count = 0
+    for bits in 0..<16 {
+        let s = SceneSizeLock.Situation(onIPad: bits & 1 != 0, mainScene: bits & 2 != 0, externalScreen: bits & 4 != 0, connected: bits & 8 != 0)
+        if SceneSizeLock.locks(s) { count += 1 }
+        check(SceneSizeLock.locks(s) == (s == on), "only the iPad's main scene, on its own screen, connected, locks: \(s)")
+    }
+    check(count == 1, "one situation of sixteen locks")
+    check(FullScreenPolicy.Copy.stageManagerLine.contains("Stage Manager") && FullScreenPolicy.Copy.stageManagerLine.contains("연결된 동안")
+          && FullScreenPolicy.Copy.stageManagerLine.contains("화면 전체"), "the tour's line says Sill takes the screen while connected")
+}
+
 print("full-screen: \(checks) checks, \(failures) failed (\(swiped) of 30,000 random strokes swiped in, \(outside) let go at their landing)")
 exit(failures == 0 ? 0 : 1)

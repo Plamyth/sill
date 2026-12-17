@@ -31,6 +31,8 @@ for layout in [TourLayout.landscape, .portrait] {
             check(!c.rows.contains { $0.text.contains("메뉴에서") }, "\(tag): no Menus button row on an iPad (build 112)")
             check(w.contains("세 손가락은 편집, 네 손가락은 Mac 화면 전환") && w.contains("생산성 제스처") && w.contains("모서리에서 손가락으로 쓸어넘기기"),
                   "\(tag): the fingers by count, and iPadOS's gestures off (build 113): \(w)")
+            check(w.contains("Stage Manager에서도 Mac에 연결된 동안에는 Sill이 화면 전체를 씁니다"),
+                  "\(tag): the window held at the screen's size while connected (build 114): \(w)")
         }
     }
     check(TourPolicy.targets(.bar, layout, iPad: true) == [.desktop], "iPad \(layout): Desktop lit, no strip, no Menus button")

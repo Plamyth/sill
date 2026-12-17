@@ -732,6 +732,10 @@ struct StreamScreen: View {
             // while the interface is hidden (nothing while it shows), the shake, and whether the window covers
             // the screen.
             .background(fullScreenEdges)
+            // Stage Manager's corner handle cannot shrink the window while a Mac is on it (SceneSizeLock, build 114).
+            .background(SceneSizeLockApplier(situation: SceneSizeLock.Situation(
+                onIPad: isPadDevice, mainScene: !client.isSecondaryScene, externalScreen: externalScreenID != nil,
+                connected: client.connected)))
             // The layouts and the overlays share this screen's space, and so its fold; the inner
             // display gives the picture the status bar's strip in every pose.
             .duoFold(posture, size: geo.size, screen: "stream screen")

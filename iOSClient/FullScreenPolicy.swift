@@ -636,5 +636,42 @@ enum FullScreenPolicy {
         static func settingsFootnote(onIPad: Bool) -> String { onIPad ? iPadFootnote + " " + closeLine : footnote }
         /// Under the row while Sill's window does not fill the screen.
         static let notOffered = "Sill이 화면 전체를 채울 때 전체 화면을 사용할 수 있습니다."
+        /// The tour's iPad card (build 114): the window held at the screen's size while a Mac is on it (SceneSizeLock).
+        static let stageManagerLine = "Stage Manager에서도 Mac에 연결된 동안에는 Sill이 화면 전체를 씁니다. 연결을 끊으면 다른 앱과 나란히 둘 수 있습니다."
+    }
+}
+
+// MARK: - The window held at the screen's size (build 114)
+
+/// While the iPad's main scene shows a Mac on its own screen, Sill's window is held at that screen's size, so
+/// Stage Manager's corner handle cannot shrink it and the bottom corners and the Dock stay the Mac's (corner
+/// swipes, DockScrub). iOS has one public lever for it: `UIWindowScene.sizeRestrictions` (UISceneSizeRestrictions,
+/// "preferred" limits the system may not honour; nil where the system has no resizable scenes). Its minimum and
+/// maximum both become the screen's size; nothing else is asked (GeometryPreferences.iOS carries orientations
+/// only). Disconnected, the connection screen, another window of Sill's, or the main scene on an external display:
+/// the system's own limits come back, and Sill sits beside other apps again.
+enum SceneSizeLock {
+    struct Limits: Equatable {
+        var minimum: CGSize
+        var maximum: CGSize
+    }
+
+    struct Situation: Equatable {
+        var onIPad: Bool
+        /// The app's main scene (not a second window of Sill's: StreamClient.isSecondaryScene).
+        var mainScene: Bool
+        /// The scene sits on an external display (HEVCDisplayView.externalScreenID).
+        var externalScreen: Bool
+        /// A Mac's session is on screen (ContentView shows StreamScreen only while connected).
+        var connected: Bool
+    }
+
+    static func locks(_ s: Situation) -> Bool { s.onIPad && s.mainScene && !s.externalScreen && s.connected }
+
+    /// The limits the scene should carry now: the screen's size both ways while locked, read again at every
+    /// turn and display change, or `released` (the system's own, as first read).
+    static func limits(_ s: Situation, screen: CGSize, released: Limits) -> Limits {
+        guard locks(s), screen.width > 0, screen.height > 0 else { return released }
+        return Limits(minimum: screen, maximum: screen)
     }
 }
