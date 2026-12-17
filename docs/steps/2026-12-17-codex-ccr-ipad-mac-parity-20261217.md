@@ -174,3 +174,32 @@ desktop is the first screen" and 110's automatic request for it. The plan's "기
   20,000 random moves stay in the frame, the buttons' edges and their release).
 - **Not proven, for the real iPad.** That the system grants the lock in full screen and refuses it in Stage Manager; whether a trackpad's tap to click
   and two-finger click reach `GCMouse` as button presses; the scroll's sign and units from `GCMouse` (taken as points, natural direction).
+
+## Build 112: the menu by two fingers, the bar, the bottom edge, the Dock, the kept shortcuts
+
+- **B, two fingers from the top.** `TwoFingerMenuSwipe` (FullScreenPolicy) judges, `MenuSwipePan` on the window holds: with the menu away two fingers
+  landing in the 48 pt band under the top inset and going down open it; any landing below the band is let go at once (so the Mac's scroll and Dock wait
+  for nothing). With the menu shown two fingers up close it anywhere; down or sideways stay the Mac's scroll. One finger, three fingers, something open:
+  not this rule's. Same judging distance and clock as the left edge's swipe (`EdgeSwipe.judgeAfter`, `decideWithin`). Removed: the menu bar's swipe
+  away (`MenuSwipeAway`, `swipeAwayCloses`, `SillMenuSwipeAway`, its calls and checks); on an iPad the left edge's swipe in, its pointer dwell and its
+  deferral. The iPhone keeps all three. Copy: the hint, Settings' line, the tour's iPad card, AwayCopy's iPad line.
+- **C, the bar.** `IPadToolbarLayout.menusInline` is false on an iPad (the Apps button stays; its room goes to the Canvas button). The keyboard:
+  attach and detach already act at once (`HardwareKeyboardMonitor`, GameController's notifications, `HardwareKeyboardPolicy.keyboard(attached:)`).
+  `softwareKeyboardWanted(attached:macTextFocus:)` fixes when the software keyboard would come up by itself, but StreamProtocol has no message saying
+  a Mac text field has the focus (only cursorShape 14 and cursorKind 50), so it is not wired and the Keyboard button stays. Host contract needed: a
+  host→client message with text-input focus true or false (from the focused AX element's role and its editable attribute), sent on each change.
+- **D, the bottom edge.** `FullScreenPolicy.deferredEdges`: an iPad with the menu away defers its bottom edge only (the top stays the system's:
+  Control Center, the notifications); an iPhone its left edge. `persistentSystemOverlays(.hidden)` was already on. With RevealEdgePan off on an iPad and
+  `MenuSwipePan` letting go of landings below its band, nothing in the window holds a finger at the bottom (pinned in the full-screen check).
+- **E, the Dock.** `DockScrub`: same moments as the pointer lock's; one finger landing in the bottom 9% of the Mac's screen (`normalized`, the same
+  picture rect as the fill and follow) moves the pointer there at once, follows the slide with moves, clicks once at the lift; slid more than 10% above
+  the band it lifts without a click; a second finger gives it up. The overlay's recognizers refuse that touch (`shouldReceive`), so it is never a tap,
+  hold or scroll. Check: `dock-scrub`.
+- **F, the shortcuts iPadOS keeps.** `SystemShortcuts`: ⌘Space, ⌘Tab, ⌘⇧Tab, ⌘H, ⌘⌥D, ⌘⇧3/4/5 as key commands wanting priority over the system, on an
+  iPad too (⌘H once when the Mac's ⌘ shortcuts are claimed); while the pointer is locked GameController's keyboard hears them too. `Gate` sends one
+  press heard by both channels once; each goes as down and up at once through `ForwardedKeys.commanded`, so no key is left held. The log: Console.app or
+  `log stream --predicate 'subsystem == "sill.shortcuts"'` ("마지막으로 받은 단축키: ⌘Space (UIKit) - 맥으로 보냄"); a shortcut that never shows
+  there was not received. Check: `system-shortcuts`.
+- **Not proven, for the real iPad.** Whether iPadOS 27 hands ⌘Space and ⌘Tab to either channel at all; whether setting GameController's key handler
+  changes what UIKit gets; the two-finger band's feel next to Control Center; that the bottom deferral gives the Mac's Dock the first touch in Stage
+  Manager; the Dock's magnification under a finger's moves.

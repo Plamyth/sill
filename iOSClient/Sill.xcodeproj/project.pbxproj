@@ -119,6 +119,7 @@
 		A1000001000000000000A29A /* PictureInPicture.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F29A /* PictureInPicture.swift */; };
 		A1000001000000000000A291 /* PictureInPicturePolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F291 /* PictureInPicturePolicy.swift */; };
 		A1000001000000000000A279 /* FullScreenPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F279 /* FullScreenPolicy.swift */; };
+		A1000001000000000000A27F /* SystemShortcuts.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F27F /* SystemShortcuts.swift */; };
 		A1000001000000000000A27E /* DockScrub.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F27E /* DockScrub.swift */; };
 		A1000001000000000000A27D /* PointerLock.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F27D /* PointerLock.swift */; };
 		A1000001000000000000A27C /* PointerLockPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A1000001000000000000F27C /* PointerLockPolicy.swift */; };
@@ -409,6 +410,7 @@
 		A1000001000000000000F29A /* PictureInPicture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PictureInPicture.swift; sourceTree = "<group>"; };
 		A1000001000000000000F291 /* PictureInPicturePolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PictureInPicturePolicy.swift; sourceTree = "<group>"; };
 		A1000001000000000000F279 /* FullScreenPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FullScreenPolicy.swift; sourceTree = "<group>"; };
+		A1000001000000000000F27F /* SystemShortcuts.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SystemShortcuts.swift; sourceTree = "<group>"; };
 		A1000001000000000000F27E /* DockScrub.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DockScrub.swift; sourceTree = "<group>"; };
 		A1000001000000000000F27D /* PointerLock.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PointerLock.swift; sourceTree = "<group>"; };
 		A1000001000000000000F27C /* PointerLockPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PointerLockPolicy.swift; sourceTree = "<group>"; };
@@ -545,6 +547,7 @@
 				A1000001000000000000F29A /* PictureInPicture.swift */,
 				A1000001000000000000F291 /* PictureInPicturePolicy.swift */,
 				A1000001000000000000F279 /* FullScreenPolicy.swift */,
+				A1000001000000000000F27F /* SystemShortcuts.swift */,
 				A1000001000000000000F27E /* DockScrub.swift */,
 				A1000001000000000000F27D /* PointerLock.swift */,
 				A1000001000000000000F27C /* PointerLockPolicy.swift */,
@@ -945,6 +948,7 @@
 				A1000001000000000000A29A /* PictureInPicture.swift in Sources */,
 				A1000001000000000000A291 /* PictureInPicturePolicy.swift in Sources */,
 				A1000001000000000000A279 /* FullScreenPolicy.swift in Sources */,
+				A1000001000000000000A27F /* SystemShortcuts.swift in Sources */,
 				A1000001000000000000A27E /* DockScrub.swift in Sources */,
 				A1000001000000000000A27D /* PointerLock.swift in Sources */,
 				A1000001000000000000A27C /* PointerLockPolicy.swift in Sources */,

@@ -2,6 +2,7 @@ import SwiftUI
 import UIKit
 import UIKit.UIGestureRecognizerSubclass
 import GameController
+import os
 import StreamProtocol
 
 /// What the stream's surfaces need of the client for an Apple Pencil (`StreamClient.penLink`).
@@ -1805,11 +1806,85 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
 
     override var keyCommands: [UIKeyCommand]? {
         guard takesEscape else { return super.keyCommands }
-        return (super.keyCommands ?? []) + Self.escapeCommands + (Self.claimsShortcuts ? Self.shortcutCommands : [])
+        let claims = Self.claimsShortcuts
+        // ⌘H is one of the Mac's ⌘ shortcuts too: asked for once.
+        let system = claims ? Self.systemCommands.filter { ForwardedKeys.shortcutUsage(forInput: $0.input) == nil } : Self.systemCommands
+        return (super.keyCommands ?? []) + Self.escapeCommands + system + (claims ? Self.shortcutCommands : [])
+    }
+
+    // MARK: The shortcuts iPadOS keeps (SystemShortcuts, build 112)
+
+    /// ⌘Space, ⌘Tab, ⌘⇧Tab, ⌘H, ⌘⌥D, ⌘⇧3/4/5, asked for with priority over the system's behavior, on an iPad too:
+    /// whether iPadOS lets an app have them is the device's to show (`shortcutLog`).
+    private static let systemCommands: [UIKeyCommand] = SystemShortcuts.all.map { s in
+        let command = UIKeyCommand(input: s.input, modifierFlags: UIKeyModifierFlags(rawValue: Int(s.modifiers)),
+                                   action: #selector(InputOverlayView.systemShortcutKeyCommand(_:)))
+        command.wantsPriorityOverSystemBehavior = true
+        command.allowsAutomaticLocalization = false
+        command.allowsAutomaticMirroring = false
+        return command
+    }
+
+    /// One press heard by the key command and by GameController goes once.
+    private var shortcutGate = SystemShortcuts.Gate()
+    /// Console.app or `log stream --predicate 'subsystem == "sill.shortcuts"'` on a Mac with the iPad attached:
+    /// the last shortcut heard, by which channel, and what became of it.
+    private static let shortcutLog = Logger(subsystem: "sill.shortcuts", category: "shortcuts")
+    /// GameController's keyboard handler, while the pointer is locked.
+    private var keyboardConnects: NSObjectProtocol?
+
+    @objc private func systemShortcutKeyCommand(_ command: UIKeyCommand) {
+        guard let s = SystemShortcuts.shortcut(input: command.input, modifiers: UInt64(command.modifierFlags.rawValue)) else { return }
+        systemShortcut(s, via: .uikit)
+    }
+
+    /// A shortcut iPadOS keeps, heard by `channel`: to the Mac down and up at once (`sendKeyCommand`, which also keeps
+    /// a press pressesBegan hands over later from going twice), unless it is the other channel's echo.
+    private func systemShortcut(_ s: SystemShortcuts.Shortcut, via channel: SystemShortcuts.Channel) {
+        guard shortcutGate.fire(s, via: channel, at: ProcessInfo.processInfo.systemUptime) else {
+            Self.shortcutLog.notice("마지막으로 받은 단축키: \(s.name, privacy: .public) (\(channel.rawValue, privacy: .public)) - 같은 누름이라 다시 보내지 않음")
+            return
+        }
+        let sent = takesEscape
+        Self.shortcutLog.notice("마지막으로 받은 단축키: \(s.name, privacy: .public) (\(channel.rawValue, privacy: .public)) - \(sent ? "맥으로 보냄" : "입력 보기가 키보드를 갖고 있지 않아 보내지 않음", privacy: .public)")
+        #if DEBUG
+        print("shortcut: \(s.name) via \(channel.rawValue): " + (sent ? "to the Mac" : "not first responder, dropped"))
+        #endif
+        guard sent else { return }
+        sendKeyCommand(usage: s.usage, modifiers: s.modifiers, via: channel == .uikit ? "keyCommand \(s.name)" : "GameController \(s.name)")
+    }
+
+    /// While the pointer is locked GameController's keyboard hears the shortcuts iPadOS keeps as well: a second
+    /// channel for them, and only for them (every other key stays UIKit's, so nothing goes twice).
+    func listenToGameControllerKeys(_ on: Bool) {
+        if let token = keyboardConnects { NotificationCenter.default.removeObserver(token); keyboardConnects = nil }
+        guard on else { GCKeyboard.coalesced?.keyboardInput?.keyChangedHandler = nil; return }
+        let install = { [weak self] in
+            GCKeyboard.coalesced?.keyboardInput?.keyChangedHandler = { input, _, code, pressed in
+                guard pressed else { return }
+                let usage = UInt16(truncatingIfNeeded: code.rawValue)
+                guard let s = SystemShortcuts.shortcut(usage: usage, modifiers: Self.modifiers(of: input)) else { return }
+                DispatchQueue.main.async { self?.systemShortcut(s, via: .gameController) }
+            }
+        }
+        install()
+        keyboardConnects = NotificationCenter.default.addObserver(forName: .GCKeyboardDidConnect, object: nil, queue: .main) { _ in install() }
+    }
+
+    /// The modifiers GameController's keyboard holds, as UIKeyModifierFlags' bits.
+    private static func modifiers(of input: GCKeyboardInput) -> UInt64 {
+        func held(_ codes: [GCKeyCode]) -> Bool { codes.contains { input.button(forKeyCode: $0)?.isPressed == true } }
+        var m: UInt64 = 0
+        if held([.leftGUI, .rightGUI]) { m |= SystemShortcuts.command }
+        if held([.leftShift, .rightShift]) { m |= SystemShortcuts.shift }
+        if held([.leftAlt, .rightAlt]) { m |= SystemShortcuts.option }
+        if held([.leftControl, .rightControl]) { m |= SystemShortcuts.control }
+        return m
     }
 
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         if action == #selector(InputOverlayView.escapeKeyCommand(_:)) { return takesEscape }
+        if action == #selector(InputOverlayView.systemShortcutKeyCommand(_:)) { return takesEscape }
         // A ⌘ shortcut's command only while the commands are claimed: Send ⌘ Shortcuts turned off acts at once,
         // even on a command UIKit still holds from before.
         if action == #selector(InputOverlayView.shortcutKeyCommand(_:)) { return takesEscape && Self.claimsShortcuts }
@@ -2363,7 +2438,9 @@ final class InputOverlayProxy {
     /// The pointer is locked to the scene (PointerLockPolicy): the trackpad or mouse reaches the Mac through GCMouse
     /// (LockedMouse), and the input view leaves iPadOS's pointer touches, hover and scroll events alone, so nothing
     /// goes twice.
-    var pointerLocked = false
+    var pointerLocked = false {
+        didSet { if pointerLocked != oldValue { view?.listenToGameControllerKeys(pointerLocked) } }
+    }
     /// A finger landing in the band along the bottom of the Mac's screen is the Mac's pointer along its Dock
     /// (DockScrub): an iPad's main screen with Sill's menu away (PointerLockPolicy.wants's moments).
     var dockScrubs: (() -> Bool)?
