@@ -151,3 +151,26 @@ desktop is the first screen" and 110's automatic request for it. The plan's "기
 - **Not measured, for the real iPad.** That the layer's frame changing at touch rate is smooth; the fill's resampling (1.54:1 scaled to 1024 pt tall,
   a non-integer scale, as the fit was); Trackpad mode's pad still maps its own size to the whole frame (a swipe across the pad moves the pointer a
   seventh further than the picture shows); Follow the Pointer's zoom pan in the landscape screen is unchanged and independent.
+
+## Build 112: pointer lock (P2)
+
+- **Where the preference lives: (b), the window's own root, not (a) a new root.** The app is a SwiftUI `WindowGroup`, so UIKit asks SwiftUI's
+  hosting controller for `prefersPointerLocked`. (a) would mean a UIKit scene delegate putting a `UIHostingController` subclass at the root of every
+  scene, which replaces the lifecycle the second scene and the external display's scene ride on. (b) is one getter: `PointerLockRoot` gives the root's
+  class (`class_replaceMethod`, once per class) a `prefersPointerLocked` that answers per instance from a set the stream screen writes through
+  `FullScreenEdges.Anchor` (it already sits on the window), and calls `setNeedsUpdateOfPrefersPointerLocked()` at each change. Everything else about the
+  hosting controller stays SwiftUI's. Not an `object_setClass` subclass: SwiftUI's hosting controller is a Swift generic class, which the runtime's
+  dynamic subclassing does not support safely.
+- **When it asks.** `PointerLockPolicy.wants`: an iPad, the main scene on its own screen, streaming, Sill's menu away (`chrome == .hidden`), nothing of
+  Sill's open (Settings, a drawer, a pull-down, the tour, a pairing, the canvas). The system's answer is read back (`UIPointerLockState.isLocked`, its
+  change notification); only a real lock switches input over, so a refusal in Split View or Stage Manager keeps the touch, hover and scroll paths.
+- **Locked input.** `LockedMouse` reads every `GCMouse` while locked: motion through `PadCursor` (adopt the feed's anchor, catch up on re-seeds, move,
+  clamp: the on-screen trackpad's cursor), at one drawn-picture point per point of travel (`PictureFit.rect` with the fill's pan), y flipped; buttons
+  through `LockedButtons` (one down or up per change, a move while held is a drag, every held button comes up when the lock ends); scroll as plain
+  deltas at the cursor. The sprite shows this device's own pointer (`.trackpad`, and the layout flag on while locked), since iPadOS draws none. The
+  input view ignores `.indirectPointer` touches, the pointer's hover and the trackpad's and wheel's scroll events while locked, so nothing goes twice.
+  The filling picture follows each position sent (`followPictureCursor` from `pointerNote`), as in 111.
+- **Checks.** New `pointer-lock` (the five conditions, steps and scroll as fractions, accumulation, the clamp at the Mac's bottom edge, re-seeds,
+  20,000 random moves stay in the frame, the buttons' edges and their release).
+- **Not proven, for the real iPad.** That the system grants the lock in full screen and refuses it in Stage Manager; whether a trackpad's tap to click
+  and two-finger click reach `GCMouse` as button presses; the scroll's sign and units from `GCMouse` (taken as points, natural direction).

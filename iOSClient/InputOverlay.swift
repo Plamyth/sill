@@ -44,6 +44,9 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     private var recognizerInputs: [ObjectIdentifier: (InputEvent) -> Void] = [:]
     private var pointerInputs: [ObjectIdentifier: (send: (InputEvent) -> Void, secondary: Bool, at: CGPoint)] = [:]
 
+    /// The pointer is locked (InputOverlayProxy.pointerLocked).
+    private var pointerLocked: Bool { keyboardProxy?.pointerLocked == true }
+
     private var allowsRemoteInput: Bool {
         guard let proxy = keyboardProxy else { return true }
         return proxy.view === self && proxy.remoteInputAllowed
@@ -623,11 +626,17 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// the pointer, with its lift's coast. iPadOS hands a pan no momentum of its own (a scroll view
     /// decelerates by itself; in the simulator, scroll events marked as momentum after a scroll's end
     /// never reached a pan), so the coast is Sill's alone, as a finger's.
-    @objc private func handleTrackpadScroll(_ gesture: UIPanGestureRecognizer) { scroll(gesture, .trackpad) }
+    @objc private func handleTrackpadScroll(_ gesture: UIPanGestureRecognizer) {
+        guard !pointerLocked else { return }
+        scroll(gesture, .trackpad)
+    }
 
     /// A mouse's wheel over the picture: plain deltas at the pointer, no gesture around them and no
     /// coast, which the Mac posts as a wheel's.
-    @objc private func handleWheel(_ gesture: UIPanGestureRecognizer) { scroll(gesture, .wheel) }
+    @objc private func handleWheel(_ gesture: UIPanGestureRecognizer) {
+        guard !pointerLocked else { return }
+        scroll(gesture, .wheel)
+    }
 
     /// Where a scroll on the picture comes from: a finger, the iPad's trackpad, or a wheel.
     enum ScrollSource: String {
@@ -1067,7 +1076,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
             case .mouse:
                 break
             }
-            guard pointerInputs.isEmpty else { return }
+            guard pointerInputs.isEmpty, hoverIsPencil || !pointerLocked else { return }
             let at = sendPointer(.move, at: gesture.location(in: self), clamped: true)
             if hoverIsPencil { setOwnPointer(at, .pencil) } else { setOwnPointer(nil, .none) }
         default:
@@ -1271,6 +1280,8 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
 
     private func pointerBegan(_ touch: UITouch, with event: UIEvent?) {
         guard allowsRemoteInput, pointerInputs.isEmpty, pencilOwner == nil else { return }
+        // Locked, the trackpad's or mouse's click is GCMouse's (LockedMouse).
+        if touch.type == .indirectPointer, pointerLocked { return }
         if touch.type == .pencil {
             #if DEBUG
             recordPencilBoundary("pencil-began", touch: touch)
@@ -2281,6 +2292,10 @@ final class InputOverlayProxy {
     /// A finger's tap on the picture (FullScreenPolicy.tap): true when it closed the open Sill menu, so the tap is
     /// not a click on the Mac.
     var tapClosesMenu: (() -> Bool)?
+    /// The pointer is locked to the scene (PointerLockPolicy): the trackpad or mouse reaches the Mac through GCMouse
+    /// (LockedMouse), and the input view leaves iPadOS's pointer touches, hover and scroll events alone, so nothing
+    /// goes twice.
+    var pointerLocked = false
 
     /// The Keyboard button (and the portrait key row's keyboard cap).
     func toggleKeyboard() { change("the Keyboard button") { $0.toggled() } }

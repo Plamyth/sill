@@ -27,6 +27,11 @@ struct FullScreenEdges: UIViewRepresentable {
     /// The window's safe area, as it changes (the swipe in's preview lands where the shown layout will be,
     /// the status bar's room included).
     var onInsets: (UIEdgeInsets) -> Void = { _ in }
+    /// The scene asks for pointer lock (PointerLockPolicy.wants), on its window's root view controller
+    /// (PointerLockRoot).
+    var pointerLock = false
+    /// Whether the system has locked the pointer to this window's scene, said when it changes.
+    var onPointerLocked: (Bool) -> Void = { _ in }
 
     func makeUIView(context: Context) -> Anchor { Anchor() }
 
@@ -39,6 +44,8 @@ struct FullScreenEdges: UIViewRepresentable {
         anchor.onShake = onShake
         anchor.onCoverage = onCoverage
         anchor.onInsets = onInsets
+        anchor.onPointerLocked = onPointerLocked
+        anchor.wantsLock = pointerLock
         anchor.reportCoverage()
     }
 
@@ -60,6 +67,12 @@ struct FullScreenEdges: UIViewRepresentable {
         var onShake: () -> Void = {}
         var onCoverage: (Bool) -> Void = { _ in }
         var onInsets: (UIEdgeInsets) -> Void = { _ in }
+        var onPointerLocked: (Bool) -> Void = { _ in }
+        var wantsLock = false {
+            didSet { if wantsLock != oldValue { applyLock() } }
+        }
+        private var locked: Bool?
+        private var lockChanges: NSObjectProtocol?
         private var insets: UIEdgeInsets?
         private var shakes: NSObjectProtocol?
         private var dwell = EdgeDwell()
@@ -81,9 +94,14 @@ struct FullScreenEdges: UIViewRepresentable {
                 guard let self, let window = self.window, note.object as? UIWindow === window else { return }
                 self.onShake()
             }
+            lockChanges = NotificationCenter.default.addObserver(forName: UIPointerLockState.didChangeNotification, object: nil,
+                                                                 queue: .main) { [weak self] _ in self?.reportLock() }
         }
         required init?(coder: NSCoder) { fatalError("not used") }
-        deinit { if let shakes { NotificationCenter.default.removeObserver(shakes) } }
+        deinit {
+            if let shakes { NotificationCenter.default.removeObserver(shakes) }
+            if let lockChanges { NotificationCenter.default.removeObserver(lockChanges) }
+        }
 
         override func didMoveToWindow() {
             super.didMoveToWindow()
@@ -94,6 +112,7 @@ struct FullScreenEdges: UIViewRepresentable {
             window.addGestureRecognizer(reveal)
             window.addGestureRecognizer(hover)
             host = window
+            applyLock()
         }
 
         override func layoutSubviews() {
@@ -107,6 +126,8 @@ struct FullScreenEdges: UIViewRepresentable {
         }
 
         func detach() {
+            if let host { PointerLockRoot.set(false, on: host) }
+            reportLock()
             for recognizer in [reveal, hover] as [UIGestureRecognizer] { host?.removeGestureRecognizer(recognizer) }
             host = nil
             dwellCheck?.invalidate()
@@ -133,6 +154,25 @@ struct FullScreenEdges: UIViewRepresentable {
                          screen.bounds.width, screen.bounds.height))
             #endif
             let report = onCoverage
+            DispatchQueue.main.async { report(now) }
+        }
+
+        /// The preference on this window's scene, then what the system made of it.
+        private func applyLock() {
+            guard let window else { return }
+            PointerLockRoot.set(wantsLock, on: window)
+            reportLock()
+        }
+
+        /// Whether the pointer is locked to this window's scene now (false off a window), said when it changes.
+        private func reportLock() {
+            let now = PointerLockRoot.isLocked(window) && wantsLock
+            guard now != locked else { return }
+            locked = now
+            #if DEBUG
+            print("pointer lock: \(now ? "locked" : "not locked")" + (wantsLock && !now ? " (asked for; the system has not locked it)" : ""))
+            #endif
+            let report = onPointerLocked
             DispatchQueue.main.async { report(now) }
         }
 

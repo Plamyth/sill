@@ -362,6 +362,10 @@ struct StreamScreen: View {
     @AppStorage(ModifierLock.switchKey) private var holdToLock = ModifierLock.defaultOn
     /// The bar's Keyboard button drives the overlay's first responder through this.
     @State private var overlay = InputOverlayProxy()
+    /// The trackpad or mouse while the pointer is locked (PointerLockPolicy, LockedMouse): held as `overlay` is.
+    @State private var lockedMouse = LockedMouse()
+    /// The system has locked the pointer to this scene (FullScreenEdges' report): GCMouse drives the Mac's pointer.
+    @State private var pointerLocked = false
     /// The viewport text scale remains independent of toolbar controls and survives rotation.
     @State private var textScale: Double? = nil
     /// The thumbnail whose traffic-light submenu is open (held for ThumbnailHold's length, 0.5 s unless
@@ -600,8 +604,9 @@ struct StreamScreen: View {
                 // The pointer sprite follows the layout and touch mode: the trackpad's arrow shows in
                 // the laptop layout (unless full screen hides the trackpad) or when Trackpad mode is chosen
                 // (#178), and a rotation or mode change re-renders it at once; the Mac's arrow stays.
+                // Locked, iPadOS draws no pointer: this device's own sprite shows where the locked mouse put it.
                 .onChange(of: TouchMode.showsPointer(isPortrait: duo.isPortrait && !hidden,
-                                                     mode: TouchMode.stored(touchModeRaw)), initial: true) { _, show in
+                                                     mode: TouchMode.stored(touchModeRaw)) || pointerLocked, initial: true) { _, show in
                     client.setPointerLayout(portrait: show)
                 }
                 // The clipboard's chip on screen or not: its 20 s run only while it is, and VoiceOver
@@ -970,6 +975,8 @@ struct StreamScreen: View {
             // The proxy holds this closure, and the closure this screen (and so the proxy): let it go.
             overlay.onSillMenu = nil
             overlay.tapClosesMenu = nil
+            lockedMouse.setActive(false)
+            overlay.pointerLocked = false
             // Shake to Undo back for the rest of the app, should this screen go while hidden.
             if shakeToUndoTurnedOff {
                 UIApplication.shared.applicationSupportsShakeToEdit = true
@@ -1598,7 +1605,40 @@ struct StreamScreen: View {
                 let now = FullScreenPolicy.Insets(top: e.top, left: e.left, bottom: e.bottom, right: e.right)
                 windowInsets = now
                 if chrome == .shown { shownInsets = now }
-            })
+            },
+            pointerLock: PointerLockPolicy.wants(pointerLockSituation),
+            onPointerLocked: { pointerLockChanged($0) })
+    }
+
+    /// What pointer lock weighs (PointerLockPolicy): the iPad's main scene on its own screen, streaming, Sill's menu
+    /// away and nothing of Sill's open over the picture.
+    private var pointerLockSituation: PointerLockPolicy.Situation {
+        let s = fullScreenSituation
+        return PointerLockPolicy.Situation(onIPad: isPadDevice,
+                                           mainScene: !client.isSecondaryScene && externalScreenID == nil,
+                                           streaming: s.streaming,
+                                           menuHidden: chrome == .hidden,
+                                           somethingOpen: s.somethingOpen || s.tour || s.pairing || canvasPresented || settingsOpen)
+    }
+
+    /// The system locked the pointer to this scene, or let it go: GCMouse drives the Mac's pointer only while it is
+    /// locked; otherwise the input view's touch, hover and scroll paths do, as before (a refusal in Split View or
+    /// Stage Manager included).
+    private func pointerLockChanged(_ locked: Bool) {
+        pointerLocked = locked
+        overlay.pointerLocked = locked
+        if locked {
+            lockedMouse.send = { [client] in client.sendInput($0) }
+            lockedMouse.allowed = { [overlay] in overlay.remoteInputAllowed }
+            lockedMouse.feed = { [client] in let f = client.pointerFeedState; return (f.anchor, f.reseeds) }
+            lockedMouse.pictureSize = { [client] in
+                PictureFit.rect(in: client.displayView.bounds, videoSize: client.videoSize,
+                                screenScale: client.displayView.window?.windowScene?.screen.scale,
+                                pan: client.pictureFillPan).size
+            }
+            lockedMouse.setPointer = { [client] in client.setOwnPointer($0, from: .trackpad) }
+        }
+        lockedMouse.setActive(locked)
     }
 
     /// What FullScreenPolicy weighs: whether a hide may start, and the interface must come back by itself (the
