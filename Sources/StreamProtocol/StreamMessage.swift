@@ -125,7 +125,9 @@ public enum StreamMessageKind: UInt8 {
     //             host → device (`CameraDemand`)
     //   48        the microphone (#191, redone): device → host, type 1 its format and type 2 its packets (kind
     //             43's `AudioFormat` and `AudioPackets`), type 3 its end
-    //   51–59     free
+    //   51–53     the iPad's Mac parity (MacParity.swift, docs/ccr-ipad-mac-parity-plan.md H6, H7): `macState`,
+    //             `screenshotRequest`, `screenshotResult`
+    //   54–59     free
     //   60, 61    pull request #195's relay (`relayInvite`, `relayJoin`)
     //   62–249    free
     //   250–254   never a kind: kept for the checks' mutants to renumber kinds onto (docs/audio-plan.md §3.1)
@@ -160,6 +162,10 @@ public enum StreamMessageKind: UInt8 {
     case configuredCraftActionState = 226
     case activateApplication = 227
     case applicationActivationResult = 228
+    case macState = 51       // host → device: JSON MacState — text focus and Accessibility Zoom, on connect and on change.
+                             // Only to a device of a host whose list names the parts (MacParity); older devices skip it
+    case screenshotRequest = 52 // device → host: JSON ScreenshotRequest — the display it streams, one picture of it
+    case screenshotResult = 53  // host → device: ScreenshotWire — JSON ScreenshotResult, then the PNG's bytes on `ok`
     case unknown = 255       // never sent: what parseHeader yields for a kind this build does not know
 }
 
@@ -220,6 +226,8 @@ public struct StreamMessage {
         case .forwardingControl, .providerCallControl, .configuredCraftActionControl: return 4096
         case .providerCallState, .configuredCraftActionState, .forwardingState, .forwardingUplinkReserved, .forwardingDownlinkReserved: return -1
         case .audioRoutes: return -1
+        case .macState, .screenshotResult: return -1
+        case .screenshotRequest: return 256
         default: return maxClientPayload
         }
     }
@@ -237,6 +245,11 @@ public struct StreamMessage {
         case .audioRoutes: return AudioRoutingPolicy.maxStatePayload
         case .changeAudioRoute, .fetchAudioRoutes: return -1
         default: return kind == .frame || kind == .epochFrame ? maxFramePayload : maxOtherHostPayload
+        case .changeAudioRoute, .fetchAudioRoutes, .fetchCatalog: return -1
+        case .epochFrame: return maxFramePayload
+        case .screenshotResult: return ScreenshotWire.maxPayload
+        case .screenshotRequest: return -1
+        default: return maxHostPayload(for: kind)
         }
     }
 

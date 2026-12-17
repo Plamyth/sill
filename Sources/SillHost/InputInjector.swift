@@ -160,6 +160,8 @@ final class InputInjector {
             guard !rect.isNull, !rect.isInfinite, !rect.isEmpty,
                   [rect.minX, rect.minY, rect.width, rect.height].allSatisfy({ $0.isFinite }) else { return }
             pinch(.rotate, phase, at: point(x, y, in: rect), value: degrees, from: device, scope: protectedScope)
+        case .globe(let hidUsage):
+            globe(hidUsage: hidUsage)
         }
     }
 
@@ -1198,6 +1200,26 @@ final class InputInjector {
         guard posted else { return }
         Stats.shared.bump("in.gesture")
         checkModifiersLeft(chord: flags, before: before)
+    }
+
+    /// A Globe shortcut (`InputEvent.globe`): `KeyStrokes.globe`'s events in order, each made before any is
+    /// posted so the Globe never goes down without its up. A usage with no Mac key (and not 0, the Globe alone)
+    /// posts nothing and is counted.
+    func globe(hidUsage: UInt16) {
+        let companion = hidUsage == 0 ? nil : KeyStrokes.virtualKeys[hidUsage]
+        guard hidUsage == 0 || companion != nil else { Stats.shared.bump("in.unknownKey"); return }
+        let before = CGEventSource.flagsState(.hidSystemState).rawValue
+        let strokes = KeyStrokes.globe(virtualKey: companion, before: before)
+        let events = strokes.compactMap { CGEvent(keyboardEventSource: source, virtualKey: $0.virtualKey, keyDown: $0.down) }
+        guard events.count == strokes.count else { return }
+        for (event, stroke) in zip(events, strokes) {
+            event.flags = CGEventFlags(rawValue: stroke.flags)
+            if stroke.virtualKey == KeyStrokes.globeKey { event.type = .flagsChanged }   // the Function key is a modifier's own event
+        }
+        var posted = false
+        for event in events { posted = post(event) || posted }
+        stopRepeating()
+        if posted { Stats.shared.bump("in.globe") }
     }
 
     /// Said once a run: a chord left modifiers set that were not set before it.

@@ -112,7 +112,7 @@ final class VisionInputDebt {
             }
         case .text:
             keys.removeAll { KeyModifiers.flag(forKey: $0.usage) != nil }
-        case .scroll: break
+        case .scroll, .globe: break
         }
     }
 

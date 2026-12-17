@@ -119,9 +119,7 @@ struct PointerControl {
     static func movesPointer(_ event: InputEvent) -> Bool {
         switch event {
         case .pointer, .scroll, .scrollGesture, .magnify, .rotate: return true
-        case .text, .key: return false
-        // Not injected by this host (see InputInjector): as an older host, which cannot decode them.
-        case .magnify, .rotate: return false
+        case .text, .key, .globe: return false
         }
     }
 

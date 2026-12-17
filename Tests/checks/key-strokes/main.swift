@@ -187,7 +187,7 @@ struct Mac {
             for s in keys.text(from: d) { post(s) }
             for _ in string { log.append(.text); table = 0; real = 0 }   // a character's down, with no flags
             judge("after text")
-        case .pointer, .scroll, .scrollGesture, .magnify, .rotate:
+        case .pointer, .scroll, .scrollGesture, .magnify, .rotate, .globe:
             log.append(.pointer(table))
             let stray = table & (modifierBits | fn) & ~accounted
             if stray != 0 { broken.append("a pointer event carries \(names(stray)), which no key down accounts for") }
@@ -595,6 +595,23 @@ do {
     clean(mac, "a gesture inside a shortcut")
 }
 
+// MARK: A Globe shortcut (InputEvent.globe, InputInjector.globe)
+
+// 🌐C: the Globe down with fn, C down and up with fn, the Globe up with what the table held. Nothing of fn is left.
+do {
+    let c: UInt16 = 8     // kVK_ANSI_C
+    check(KeyStrokes.globe(virtualKey: c, before: 0) == [KeyStroke(virtualKey: 63, down: true, flags: fn), KeyStroke(virtualKey: c, down: true, flags: fn),
+                                                         KeyStroke(virtualKey: c, down: false, flags: fn), KeyStroke(virtualKey: 63, down: false, flags: 0)],
+          "🌐C: the Globe, C with fn, the Globe up with nothing")
+    check(KeyStrokes.globe(virtualKey: nil, before: 0) == [KeyStroke(virtualKey: 63, down: true, flags: fn), KeyStroke(virtualKey: 63, down: false, flags: 0)],
+          "the Globe alone: down with fn, up with nothing")
+    check(KeyStrokes.globe(virtualKey: c, before: command) == [KeyStroke(virtualKey: 63, down: true, flags: command | fn), KeyStroke(virtualKey: c, down: true, flags: command | fn),
+                                                               KeyStroke(virtualKey: c, down: false, flags: command | fn), KeyStroke(virtualKey: 63, down: false, flags: command)],
+          "🌐C while a device holds ⌘: its flags are kept all through and the Globe's up puts back exactly them")
+    check(KeyStrokes.globe(virtualKey: c, before: fn | shift).last?.flags == shift, "an fn the table already held is not left set by the up")
+    check(KeyStrokes.globeKey == 63 && KeyStrokes.fn == fn && KeyStrokes.virtualKeys[0x06] == 8, "the Function key, its flag, and C's usage")
+}
+
 // MARK: What is down
 
 do {
@@ -783,6 +800,7 @@ struct Glue {
             }
         case .text: log.append("text")
         case .scroll, .scrollGesture, .magnify, .rotate: log.append("scroll")
+        case .globe: break
         }
     }
     mutating func send(_ events: [InputEvent], placed: Bool, from c: Conn) { for e in events { input(e, placed: placed, from: c) } }
@@ -925,6 +943,7 @@ struct Board {
             for s in keys.text(from: d) { post(s, for: d) }
             posted.append(Posted(what: "text", device: d, up: false, thing: "text"))
         case .scroll, .scrollGesture, .magnify, .rotate: posted.append(Posted(what: "scroll", device: d, up: false, thing: "scroll"))
+        case .globe: break
         }
     }
     /// A gesture's shortcut (InputInjector.chord): none of a device's keys, down and up at once.
@@ -1718,7 +1737,7 @@ struct OldMac {
             log.append(.key(k, isDown, f)); table = f
             if isDown { down[k] = f } else { down[k] = nil }
         case .text: log.append(.text); table = 0
-        case .pointer, .scroll, .scrollGesture, .magnify, .rotate: log.append(.pointer(table))
+        case .pointer, .scroll, .scrollGesture, .magnify, .rotate, .globe: log.append(.pointer(table))
         }
     }
     mutating func send(_ events: [InputEvent]) { for e in events { input(e) } }
