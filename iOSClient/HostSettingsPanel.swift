@@ -109,6 +109,8 @@ struct HostSettingsPanel: View {
     @AppStorage(PhoneKeyRow.arrowKeysKey) private var arrowKeys = PhoneKeyRow.arrowKeysDefault
     /// Shake to Show Controls (full screen, docs/full-screen-plan.md): on unless turned off, never sent.
     @AppStorage(FullScreenPolicy.shakeKey) private var shakeShowsControls = true
+    /// The locked trackpad's or mouse's speed (PointerLockPolicy.Acceleration, build 114): one for both.
+    @AppStorage(PointerLockPolicy.Acceleration.key) private var pointerSpeed = PointerLockPolicy.Acceleration.defaultSpeed
     /// Record Sound (#284, #303's key): the Mac's sound in the next recording, while it sends it; on unless turned
     /// off, never sent.
     @AppStorage(StreamClient.recordSoundKey) private var recordSound = true
@@ -1465,6 +1467,21 @@ struct HostSettingsPanel: View {
                 .id(Self.pinchRowID)
             }
             Footnote(text: MacMagnifier.footnote)
+            // Pointer Speed (build 114): the connected trackpad's and mouse's, while the pointer is locked.
+            Rows {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(PointerLockPolicy.Acceleration.title).foregroundStyle(Palette.text)
+                    HStack(spacing: 10) {
+                        Image(systemName: "tortoise").foregroundStyle(Palette.muted).accessibilityHidden(true)
+                        Slider(value: $pointerSpeed, in: 0...1)
+                            .accessibilityLabel(PointerLockPolicy.Acceleration.title)
+                        Image(systemName: "hare").foregroundStyle(Palette.muted).accessibilityHidden(true)
+                    }
+                }
+                .padding(.vertical, 6)
+                .rowFrame()
+            }
+            Footnote(text: PointerLockPolicy.Acceleration.footnote)
         } else {
             Rows {
                 AdaptiveRow(title: "두 손가락 확대", since: nil) {

@@ -60,6 +60,8 @@ final class LockedMouse {
     private(set) var active = false
     private var pad = PadCursor()
     private var buttons = LockedButtons()
+    /// When the last move came, for its speed (PointerLockPolicy.Acceleration).
+    private var lastMove: TimeInterval?
     private var connected: NSObjectProtocol?
 
     func setActive(_ on: Bool) {
@@ -100,7 +102,11 @@ final class LockedMouse {
     }
 
     private func moved(dx: Double, dy: Double) {
-        guard active, allowed(), let step = PointerLockPolicy.step(dx: dx, dy: dy, picture: pictureSize()) else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let dt = lastMove.map { now - $0 }
+        lastMove = now
+        let speed = UserDefaults.standard.object(forKey: PointerLockPolicy.Acceleration.key) as? Double ?? PointerLockPolicy.Acceleration.defaultSpeed
+        guard active, allowed(), let step = PointerLockPolicy.step(dx: dx, dy: dy, dt: dt, speed: speed, picture: pictureSize()) else { return }
         let f = feed()
         pad.catchUp(anchor: f.anchor, reseeds: f.reseeds)
         pad.move(dx: Double(step.dx), dy: Double(step.dy))

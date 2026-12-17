@@ -248,3 +248,22 @@ desktop is the first screen" and 110's automatic request for it. The plan's "기
   open, not close: unchanged. Release notes 114.
 - **Checks.** `full-screen` (the switch, mutants T1–T2 replacing build 111's T1–T5), `tour-ipad`, `ipad-test-destinations` (the bars' close
   button, the keyboard in More, the upright bar's widths with four buttons).
+
+## Build 114: the locked pointer's acceleration and Pointer Speed
+
+- **Why.** The user: the cursor moved by a Bluetooth trackpad or mouse is too slow. While locked (build 112) `PointerLockPolicy.step` took
+  GCMouse's raw deltas 1:1 (a point of travel a point of the drawn picture): no iPadOS acceleration, and the Mac's tracking speed never applies
+  (the Mac takes absolute positions; this Mac has `com.apple.trackpad.scaling` 2, `com.apple.mouse.scaling` 2.5).
+- **The curve.** `PointerLockPolicy.Acceleration.gain(velocity:speed:)`: 0.8× up to 100 pt/s, rising linearly to 4× at 1500 pt/s, flat beyond,
+  times the slider's factor (2^((speed − 0.5)·2): 0.5×…2×). The speed of a move is its length over the gap since the last (`velocity`; a first
+  move or one after a 0.1 s pause counts slow; a gap under 1 ms is floored). The shape follows libinput's linear profile and macOS's (slow
+  moves below 1×, fast ones many times further; IOHIDFamily's segmented curves, open source, are not a published formula). The numbers are a
+  tuned guess against the reference "a MacBook trackpad at tracking speed 2": not measured; the slider is there for that.
+- **The edge.** The accelerated steps still go through `PadCursor.move`, which clamps to 0…1: a flick past an edge lands on it (the filling
+  picture's follow pans there, `setPointer`), and the first move back comes off it at once.
+- **Settings.** This iPad › 포인터 속도, one slider for the trackpad and the mouse (GCMouse does not tell them apart reliably, and one control is
+  simpler), stored under `Sill.pointerSpeed`, read at each move.
+- **Checks.** `pointer-lock` (the curve's points, monotone gain and travel, the slider, a move's speed, the clamp under acceleration, 20,000
+  random accelerated moves in the frame) and its new mutants A1–A13, W1.
+- **Not proven, for the real iPad.** The feel against a MacBook's trackpad at tracking speed 2; GCMouse's delta units on a Magic Trackpad vs a
+  mouse (if a mouse feels much faster, a second slider is the next step).
