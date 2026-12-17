@@ -23,6 +23,8 @@ final class AppModel {
     let synthetic = CommandLine.arguments.contains("--synthetic")
     private(set) var coordinator: StreamCoordinator?
     private let audioPrivacy: HostAudioPrivacy?
+    /// H1: only the branded production app keeps the Dock shown (as `audioPrivacy`: the CLI and a test host stay inert).
+    private let dockKeeper: DockKeeper?
     private let nativeAudioStartup: NativeAudioStartup
     private let microphoneOwner: SillVirtualMicrophoneOwner
     private(set) var localAudioReturnNotice = "Touch ID 또는 Mac 로그인 암호로 인증합니다."
@@ -89,6 +91,7 @@ final class AppModel {
             && !CommandLine.arguments.contains("--synthetic")
         let privacy = production ? HostAudioPrivacy(defaults: .standard, nativeStartup: nativeAudioStartup) : nil
         audioPrivacy = privacy
+        dockKeeper = production ? DockKeeper.live(defaults: .standard) : nil
         microphoneOwner = SillVirtualMicrophoneOwner(privacy: privacy)
         let settings = HostSettings()
         self.settings = settings
@@ -180,7 +183,8 @@ final class AppModel {
                     try StreamCoordinator(config: settings.config, synthetic: synthetic, appKitLoop: true, remote: remote,
                                               homePairing: true, testHooks: !Self.bundled,
                                               hostVersion: SillVersion(Self.version) != nil ? Self.version : nil,
-                                              microphoneOwner: microphoneOwner, audioPrivacy: audioPrivacy)
+                                              microphoneOwner: microphoneOwner, audioPrivacy: audioPrivacy,
+                                              dockKeeper: dockKeeper)
                 }
                 c.keepRunningOnListenerFailure()
                 coordinator = c

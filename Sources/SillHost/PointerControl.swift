@@ -120,7 +120,7 @@ struct PointerControl {
     static func movesPointer(_ event: InputEvent) -> Bool {
         switch event {
         case .pointer, .scroll, .scrollGesture, .magnify, .rotate: return true
-        case .text, .key: return false
+        case .text, .key, .globe: return false
         }
     }
 
