@@ -68,11 +68,83 @@ check(near(A.velocity(dx: 3, dy: 4, dt: 0.000_01), 5000), "two reports in one fr
 let slowStep = plain(10, 0, dt: 0.1)!, fastStep = plain(10, 0, dt: 0.004)!
 check(fastStep.dx > 2 * slowStep.dx, "10 pt in 4 ms goes more than twice as far as in 100 ms: \(fastStep.dx) vs \(slowStep.dx)")
 check(plain(10, 0, dt: 0.004, speed: 1)!.dx > plain(10, 0, dt: 0.004, speed: 0)!.dx * 3.9, "the slider scales the step")
-if let d = PointerLockPolicy.scroll(x: 0, y: 102.4, picture: picture) {
-    check(near(Double(d.dx), 0) && near(Double(d.dy), 0.1), "a scroll's points over the picture: \(d)")
-} else { check(false, "a scroll over a picture") }
-check(PointerLockPolicy.scroll(x: 0, y: 0, picture: picture) == nil, "nothing moved: no scroll")
-check(PointerLockPolicy.scroll(x: 1, y: 1, picture: .zero) == nil, "no picture: no scroll")
+
+// MARK: - The locked scroll (build 116)
+
+typealias SS = PointerLockPolicy.ScrollSpeed
+// Scroll Speed's curve: faster than the pointer's floor, a flick 6×, the slider its own.
+check(near(SS.gain(velocity: 0, speed: 0.5), 1.5) && near(SS.gain(velocity: A.slow, speed: 0.5), 1.5), "a slow scroll: 1.5×")
+check(abs(SS.gain(velocity: 600, speed: 0.5) - 3.107) < 0.01, "a 600 pt/s scroll: about 3.1×: \(SS.gain(velocity: 600, speed: 0.5))")
+check(near(SS.gain(velocity: A.fast, speed: 0.5), 6) && near(SS.gain(velocity: 1e9, speed: 0.5), 6), "a flick: 6×, no more")
+check(near(SS.gain(velocity: 0, speed: 0), 0.75) && near(SS.gain(velocity: 0, speed: 1), 3), "the slider: 0.5× to 2×")
+check(near(SS.factor(speed: 0.5), 1) && near(SS.factor(speed: 0), 0.5) && near(SS.factor(speed: 1), 2), "UIKit's scroll: the slider alone, 1× at the default")
+check(SS.key != A.key, "Scroll Speed is stored apart from Pointer Speed")
+for v in stride(from: 0.0, through: 3000, by: 10) {
+    check(SS.gain(velocity: v + 10, speed: 0.5) >= SS.gain(velocity: v, speed: 0.5), "a faster scroll is never slower at \(v)")
+}
+
+do {
+    typealias L = LockedScroll
+    var l = L()
+    // The first report begins a gesture, with its delta (slow: 1.5×).
+    check(l.report(x: 0, y: 10, now: 1, speed: 0.5) == [.began(CGPoint(x: 0, y: 15))], "the first report begins, 1.5× slow")
+    check(l.open, "a gesture is open")
+    // Each next report changes it, its translation added up and accelerated by its speed.
+    let s2 = l.report(x: 0, y: 10, now: 1.01, speed: 0.5)
+    if case .changed(let t)? = s2.first, s2.count == 1 {
+        let g2 = SS.gain(velocity: A.velocity(dx: 0, dy: 10, dt: 1.01 - 1), speed: 0.5)
+        check(g2 > 1.5 && near(Double(t.y), 15 + 10 * g2, 1e-6), "a fast report goes further, added to the first: \(t.y)")
+        check(t.x == 0, "no sideways scroll from a vertical one")
+    } else { check(false, "the second report changes: \(s2)") }
+    check(l.velocity.y > 0, "the gesture's speed follows its direction: \(l.velocity)")
+    // Nothing reported: nothing.
+    check(l.report(x: 0, y: 0, now: 1.02, speed: 0.5).isEmpty, "a zero report sends nothing")
+    check(l.report(x: .nan, y: 1, now: 1.02, speed: 0.5).isEmpty, "a broken report sends nothing")
+    // The quiet ends it, with its speed for the coast; not before.
+    check(l.idle(now: 1.01 + L.quiet / 2) == nil, "before the quiet: still open")
+    let v = l.velocity
+    check(l.idle(now: 1.01 + L.quiet) == .ended(velocity: v) && v != .zero, "after the quiet: the end, with its speed")
+    check(!l.open && l.idle(now: 9) == nil, "one end only")
+    // A report after the quiet with no idle in between: the old gesture ends first, then a new one begins.
+    _ = l.report(x: 5, y: 0, now: 10, speed: 0.5)
+    _ = l.report(x: 5, y: 0, now: 10.01, speed: 0.5)
+    let late = l.report(x: 5, y: 0, now: 10.5, speed: 0.5)
+    check(late.count == 2 && { if case .ended = late[0] { return true }; return false }() && late[1] == .began(CGPoint(x: 7.5, y: 0)),
+          "a late report: the end, then a new began: \(late)")
+    // The lock ends mid-gesture: an end with no coast.
+    _ = l.report(x: 0, y: 30, now: 10.51, speed: 0.5)
+    check(l.cancel() == .ended(velocity: .zero) && l.cancel() == nil, "cancelled: an end with no speed, once")
+    // Any sequence: began first, every changed and ended inside an open gesture, never two begans in a row.
+    var r = L(), open = false, t = 0.0
+    var rng = SystemRandomNumberGenerator()
+    for _ in 0..<20_000 {
+        t += Double.random(in: 0...0.2, using: &rng)
+        let steps = Bool.random(using: &rng)
+            ? r.report(x: Double.random(in: -20...20, using: &rng), y: Double.random(in: -20...20, using: &rng), now: t, speed: 0.5)
+            : (r.idle(now: t).map { [$0] } ?? [])
+        for step in steps {
+            switch step {
+            case .began: check(!open, "a began only when none is open"); open = true
+            case .changed: check(open, "a change only inside a gesture")
+            case .ended: check(open, "an end only of an open gesture"); open = false
+            }
+        }
+        check(open == r.open, "the steps say what is open")
+    }
+}
+
+do {
+    var p = LockedScrollPath()
+    check(p.takesGCMouse, "until UIKit hands a scroll over, GCMouse's scroll goes")
+    check(p.used(.gcmouse) && !p.used(.gcmouse), "logged once a lock")
+    p.uikitScrolled()
+    check(!p.takesGCMouse, "once UIKit hands one over, GCMouse's never begins again")
+    check(p.used(.uikit) && !p.used(.uikit), "the change of path is logged, once")
+    p.lockChanged()
+    check(!p.takesGCMouse && p.used(.uikit), "a new lock logs again, and UIKit stays the path")
+    check(LockedScrollPath.line(.gcmouse, speed: 0.5).hasPrefix("locked scroll: GCMouse") && LockedScrollPath.line(.uikit, speed: 0.5).hasPrefix("locked scroll: UIKit"),
+          "the log line names the path")
+}
 
 // MARK: - The cursor carries the travel and stops at the edges (PadCursor, the on-screen trackpad's)
 

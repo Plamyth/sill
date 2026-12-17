@@ -158,6 +158,11 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     private var scrollFactor = 1.0
     /// The coast after a flick.
     private let momentum = ScrollMomentum()
+    /// A locked GCMouse scroll gesture this view opened (`lockedMouseScrolled`), and its translation so far.
+    private var lockedOpen = false
+    private var lockedTotal = CGPoint.zero
+    /// Which locked scroll path a gesture took, once a lock, for a device to show (LockedScrollPath).
+    private static let scrollLog = Logger(subsystem: "sill.scroll", category: "scroll")
     /// True once the hover in progress has shown itself to be a Pencil. Sticky for the session so a
     /// Pencil reading zero for a moment at the bottom of its range does not flicker the pointer.
     private var hoverIsPencil = false
@@ -852,20 +857,67 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// decelerates by itself; in the simulator, scroll events marked as momentum after a scroll's end
     /// never reached a pan), so the coast is Sill's alone, as a finger's.
     @objc private func handleTrackpadScroll(_ gesture: UIPanGestureRecognizer) {
-        guard !pointerLocked else { return }
+        if pointerLocked, gesture.state == .began { uikitScrollsLocked() }
         scroll(gesture, .trackpad)
     }
 
     /// A mouse's wheel over the picture: plain deltas at the pointer, no gesture around them and no
     /// coast, which the Mac posts as a wheel's.
     @objc private func handleWheel(_ gesture: UIPanGestureRecognizer) {
-        guard !pointerLocked else { return }
+        if pointerLocked, gesture.state == .began { uikitScrollsLocked() }
         scroll(gesture, .wheel)
+    }
+
+    /// UIKit hands this scene its trackpad's or wheel's scroll events while the pointer is locked: they are the
+    /// locked scroll from now on (LockedScrollPath), and a GCMouse gesture still open ends here, with no coast.
+    private func uikitScrollsLocked() {
+        guard let proxy = keyboardProxy else { return }
+        proxy.lockedScrollPath.uikitScrolled()
+        if lockedOpen {
+            lockedOpen = false
+            scroll(.cancelled, at: .zero, translation: lockedTotal, velocity: .zero, from: .lockedMouse)
+        }
+        if proxy.lockedScrollPath.used(.uikit) {
+            Self.scrollLog.notice("\(LockedScrollPath.line(.uikit, speed: PointerLockPolicy.ScrollSpeed.stored), privacy: .public)")
+        }
+    }
+
+    /// GCMouse's scroll while the pointer is locked (LockedMouse, LockedScroll), when UIKit hands none
+    /// (LockedScrollPath): the same path as the trackpad's, at the Mac's pointer, with the coast after its end. A
+    /// gesture begins only while no other scroll is open, and its change and end go only for one that began.
+    func lockedMouseScrolled(_ step: LockedScroll.Step) {
+        switch step {
+        case .began(let total):
+            guard let proxy = keyboardProxy, proxy.lockedScrollPath.takesGCMouse, allowsRemoteInput, !scrollGestureOpen else { return }
+            if proxy.lockedScrollPath.used(.gcmouse) {
+                Self.scrollLog.notice("\(LockedScrollPath.line(.gcmouse, speed: PointerLockPolicy.ScrollSpeed.stored), privacy: .public)")
+            }
+            lockedOpen = true
+            lockedTotal = total
+            scroll(.began, at: .zero, translation: total, velocity: .zero, from: .lockedMouse)
+        case .changed(let total):
+            guard lockedOpen else { return }
+            lockedTotal = total
+            scroll(.changed, at: .zero, translation: total, velocity: .zero, from: .lockedMouse)
+        case .ended(let velocity):
+            guard lockedOpen else { return }
+            lockedOpen = false
+            scroll(.ended, at: .zero, translation: lockedTotal, velocity: velocity, from: .lockedMouse)
+        }
+    }
+
+    /// Where a scroll goes, as a frame fraction: the Mac's pointer while the pointer is locked (iPadOS draws none, and
+    /// a locked scroll's location means nothing), else `location` on the picture.
+    private func scrollPlace(_ location: CGPoint) -> (x: Double, y: Double)? {
+        if pointerLocked, let p = keyboardProxy?.lockedPlace?() { return (Double(p.x), Double(p.y)) }
+        return normalized(location, clamped: true)
     }
 
     /// Where a scroll on the picture comes from: a finger, the iPad's trackpad, or a wheel.
     enum ScrollSource: String {
-        case finger, trackpad, wheel
+        /// `lockedMouse`: GCMouse's scroll while the pointer is locked and UIKit hands none (LockedScroll), already
+        /// accelerated and scaled by Scroll Speed.
+        case finger, trackpad, wheel, lockedMouse
         /// A gesture with phases around its deltas (the Mac rubber-bands and springs back), and a
         /// lift that coasts: a finger and a trackpad. A wheel's deltas are plain.
         var phased: Bool { self != .wheel }
@@ -875,7 +927,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         var direction: ScrollDirection.Source {
             switch self {
             case .finger: return .finger
-            case .trackpad: return .trackpad
+            case .trackpad, .lockedMouse: return .trackpad
             case .wheel: return .wheel
             }
         }
@@ -933,8 +985,10 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
             // sees momentumEnded before this gesture's began. (touchesBegan has usually done it.)
             momentum.stop()
             scrollSender = send
-            scrollFactor = ScrollDirection.factor(source.direction, reversed: StreamClient.reverseScrollOn)
-            guard let p = normalized(location, clamped: true) else { return }
+            // A trackpad's and a wheel's UIKit scroll take Scroll Speed's factor (build 116); GCMouse's has it already.
+            let speed = source == .trackpad || source == .wheel ? PointerLockPolicy.ScrollSpeed.factor(speed: PointerLockPolicy.ScrollSpeed.stored) : 1
+            scrollFactor = ScrollDirection.factor(source.direction, reversed: StreamClient.reverseScrollOn) * speed
+            guard let p = scrollPlace(location) else { return }
             if source.phased {
                 send(.scrollGesture(.began, x: p.x, y: p.y))
                 scrollGestureOpen = true
@@ -958,7 +1012,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
             // A wheel never opened a gesture: nothing to close, and no coast.
             guard scrollGestureOpen else { return }
             scrollGestureOpen = false
-            let p = normalized(location, clamped: true) ?? (x: 0.5, y: 0.5)
+            let p = scrollPlace(location) ?? (x: 0.5, y: 0.5)
             send(.scrollGesture(.ended, x: p.x, y: p.y))
             // Only a real lift coasts. A cancel means the system took the touch (an alert, a
             // system gesture), and flinging the Mac's content then would be a surprise.
@@ -979,7 +1033,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         let dx = scaled.x / rect.width
         let dy = scaled.y / rect.height
         lastPanTranslation = translation
-        guard dx != 0 || dy != 0, let p = normalized(location, clamped: true) else { return }
+        guard dx != 0 || dy != 0, let p = scrollPlace(location) else { return }
         send(.scroll(x: p.x, y: p.y, dx: Double(dx) * scrollFactor, dy: Double(dy) * scrollFactor))
     }
 
@@ -1031,6 +1085,8 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// changes for the finger pan: no other scroll was ever open before these.
     override func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
         if gestureRecognizer === scrollPan || gestureRecognizer === trackpadScroll || gestureRecognizer === wheelScroll {
+            // UIKit's scroll while locked: it wins over GCMouse's from now on, even when a GCMouse gesture is open.
+            if pointerLocked, gestureRecognizer !== scrollPan { uikitScrollsLocked() }
             return allowsRemoteInput && !scrollGestureOpen
         }
         // A connected trackpad's pinch and turn: the Mac's under Zoom on ‹Mac› (Rotate on ‹Mac› for the turn), for a
@@ -2691,8 +2747,16 @@ final class InputOverlayProxy {
     /// (LockedMouse), and the input view leaves iPadOS's pointer touches, hover and scroll events alone, so nothing
     /// goes twice.
     var pointerLocked = false {
-        didSet { if pointerLocked != oldValue { view?.listenToGameControllerKeys(pointerLocked) } }
+        didSet {
+            guard pointerLocked != oldValue else { return }
+            view?.listenToGameControllerKeys(pointerLocked)
+            lockedScrollPath.lockChanged()
+        }
     }
+    /// Which locked scroll reaches the Mac (build 116): UIKit's once it hands one over, GCMouse's until then.
+    var lockedScrollPath = LockedScrollPath()
+    /// The Mac's pointer while the pointer is locked, a frame fraction (LockedMouse.cursor): where a locked scroll goes.
+    var lockedPlace: (() -> CGPoint?)?
     /// A finger landing in the band along the bottom of the Mac's screen is the Mac's pointer along its Dock
     /// (DockScrub): an iPad's main screen with Sill's menu away (PointerLockPolicy.wants's moments).
     var dockScrubs: (() -> Bool)?

@@ -76,12 +76,135 @@ enum PointerLockPolicy {
         }
     }
 
-    /// One `GCMouse` scroll (`x`, `y`, in points) as the wire's scroll deltas in frame fractions. A connected
-    /// trackpad's or mouse's scroll comes already turned the way iPadOS's Natural Scrolling says, so Sill's Reverse
-    /// Scrolling leaves it alone (ScrollDirection: `.trackpad`, `.wheel`). Nil with no picture or nothing moved.
-    static func scroll(x: Double, y: Double, picture: CGSize) -> CGVector? {
-        guard picture.width > 0, picture.height > 0, x != 0 || y != 0 else { return nil }
-        return CGVector(dx: x / Double(picture.width), dy: y / Double(picture.height))
+    /// Settings › This iPad › Scroll Speed (build 116), 0…1, stored under `key`: a connected trackpad's and mouse's
+    /// scroll, locked or not, apart from Pointer Speed. UIKit's scroll events come with iPadOS's own acceleration and
+    /// only take the slider's factor; GCMouse's raw scroll (the lock's fallback, `LockedScroll`) takes `gain` as well.
+    /// The curve is Acceleration's shape with a higher floor: a MacBook's trackpad scrolls a slow two-finger drag
+    /// about 1:1 and throws a fast one far, then coasts. A tuned guess, like Acceleration's: at the default a slow
+    /// scroll is 1.5×, a 600 pt/s one about 3.1×, a flick past 1500 pt/s 6×.
+    enum ScrollSpeed {
+        static let key = "Sill.scrollSpeed"
+        static let title = "스크롤 속도"
+        static let footnote = "연결한 트랙패드와 마우스로 Mac 화면을 스크롤하는 빠르기입니다. 포인터 속도와 따로 정합니다."
+        static let defaultSpeed = 0.5
+        static let low = 1.5
+        static let top = 6.0
+        /// The slider's value as stored.
+        static var stored: Double { UserDefaults.standard.object(forKey: key) as? Double ?? defaultSpeed }
+
+        /// The slider's factor: 0.5× at 0, 1× at the default, 2× at 1.
+        static func factor(speed: Double) -> Double { Acceleration.factor(speed: speed) }
+
+        /// GCMouse's raw scroll at `velocity` points per second: the curve times the slider's factor.
+        static func gain(velocity: Double, speed: Double) -> Double {
+            let ramp = min(max((velocity - Acceleration.slow) / (Acceleration.fast - Acceleration.slow), 0), 1)
+            return factor(speed: speed) * (low + (top - low) * ramp)
+        }
+    }
+}
+
+/// GCMouse's scroll while the pointer is locked, as one gesture (build 116): GCMouse hands bare deltas, with no phases
+/// and no momentum, so the first report begins a gesture, each later one changes it, and `quiet` seconds without one
+/// end it with the speed it had, for the input view's coast (ScrollMomentum), as a UIKit scroll's lift does. Each
+/// report is accelerated (ScrollSpeed.gain). Translations are in the drawn picture's points, added up since the began,
+/// as a pan's are; GCMouse's scroll comes already turned the way iPadOS's Natural Scrolling says.
+struct LockedScroll: Equatable {
+    enum Step: Equatable {
+        case began(CGPoint)
+        case changed(CGPoint)
+        case ended(velocity: CGPoint)
+    }
+
+    /// The silence that ends a gesture: a trackpad reports every few milliseconds while fingers move.
+    static let quiet = 0.1
+
+    private(set) var open = false
+    private(set) var total = CGPoint.zero
+    /// Points per second, smoothed over the last reports.
+    private(set) var velocity = CGPoint.zero
+    private var last: TimeInterval = 0
+
+    /// One report at `now` (seconds). A report after the quiet ends the old gesture first.
+    mutating func report(x: Double, y: Double, now: TimeInterval, speed: Double) -> [Step] {
+        guard x != 0 || y != 0, x.isFinite, y.isFinite else { return [] }
+        var steps: [Step] = []
+        if let end = idle(now: now) { steps.append(end) }
+        let dt: Double? = open ? now - last : nil
+        let g = PointerLockPolicy.ScrollSpeed.gain(velocity: PointerLockPolicy.Acceleration.velocity(dx: x, dy: y, dt: dt), speed: speed)
+        let d = CGPoint(x: g * x, y: g * y)
+        last = now
+        if !open {
+            open = true
+            total = d
+            velocity = .zero
+            steps.append(.began(total))
+            return steps
+        }
+        let gap = max(dt ?? 0, PointerLockPolicy.Acceleration.shortestGap)
+        let v = CGPoint(x: d.x / gap, y: d.y / gap)
+        velocity = velocity == .zero ? v : CGPoint(x: (velocity.x + v.x) / 2, y: (velocity.y + v.y) / 2)
+        total = CGPoint(x: total.x + d.x, y: total.y + d.y)
+        steps.append(.changed(total))
+        return steps
+    }
+
+    /// The end, once `quiet` has passed since the last report.
+    mutating func idle(now: TimeInterval) -> Step? {
+        guard open, now - last >= Self.quiet else { return nil }
+        return close(velocity: velocity)
+    }
+
+    /// The lock ended mid-gesture: an end with no coast.
+    mutating func cancel() -> Step? {
+        guard open else { return nil }
+        return close(velocity: .zero)
+    }
+
+    private mutating func close(velocity v: CGPoint) -> Step {
+        open = false
+        total = .zero
+        velocity = .zero
+        return .ended(velocity: v)
+    }
+}
+
+/// Which of the locked pointer's two scrolls reaches the Mac (build 116). Apple documents nothing on whether UIKit
+/// still hands a scene its trackpad's scroll events while the pointer is locked, so both are wired and the device
+/// answers: once a UIKit scroll recognizer is asked to begin, UIKit's scroll (iPadOS's acceleration, phases, the
+/// lift) is the one, for good, and GCMouse's scroll goes nowhere; until then GCMouse's does (LockedScroll). Never
+/// both: the input view's one-scroll-at-a-time rule keeps them from overlapping, and a GCMouse gesture still open
+/// when UIKit's first comes ends there.
+struct LockedScrollPath: Equatable {
+    enum Path: String { case uikit = "UIKit", gcmouse = "GCMouse" }
+
+    private(set) var uikitDelivers = false
+    /// The path last logged this lock, so the log says it once a lock.
+    private var logged: Path?
+
+    /// GCMouse's scroll may begin a gesture.
+    var takesGCMouse: Bool { !uikitDelivers }
+
+    /// UIKit handed a scroll event over while locked.
+    mutating func uikitScrolled() { uikitDelivers = true }
+
+    /// A gesture goes by `path`: true the first time this lock, for the log's one line.
+    mutating func used(_ path: Path) -> Bool {
+        guard logged != path else { return false }
+        logged = path
+        return true
+    }
+
+    /// A lock began or ended: the next gesture's path is logged again.
+    mutating func lockChanged() { logged = nil }
+
+    static func line(_ path: Path, speed: Double) -> String {
+        switch path {
+        case .uikit:
+            return String(format: "locked scroll: UIKit continuous scroll events (iPadOS acceleration, phases, coast) ×%.2f", PointerLockPolicy.ScrollSpeed.factor(speed: speed))
+        case .gcmouse:
+            return String(format: "locked scroll: GCMouse scroll (gain %.2f…%.2f, end after %.0f ms quiet, coast)",
+                          PointerLockPolicy.ScrollSpeed.gain(velocity: 0, speed: speed), PointerLockPolicy.ScrollSpeed.gain(velocity: .infinity, speed: speed), LockedScroll.quiet * 1000)
+        }
     }
 }
 

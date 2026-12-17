@@ -1655,6 +1655,8 @@ struct StreamScreen: View {
                                 pan: client.pictureFillPan).size
             }
             lockedMouse.setPointer = { [client] in client.setOwnPointer($0, from: .trackpad) }
+            lockedMouse.scroll = { [overlay] in overlay.view?.lockedMouseScrolled($0) }
+            overlay.lockedPlace = { [lockedMouse] in lockedMouse.cursor }
         }
         lockedMouse.setActive(locked)
     }

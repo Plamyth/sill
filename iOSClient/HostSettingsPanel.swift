@@ -111,6 +111,8 @@ struct HostSettingsPanel: View {
     @AppStorage(FullScreenPolicy.shakeKey) private var shakeShowsControls = true
     /// The locked trackpad's or mouse's speed (PointerLockPolicy.Acceleration, build 114): one for both.
     @AppStorage(PointerLockPolicy.Acceleration.key) private var pointerSpeed = PointerLockPolicy.Acceleration.defaultSpeed
+    /// The connected trackpad's or mouse's scroll (PointerLockPolicy.ScrollSpeed, build 116), apart from the pointer's.
+    @AppStorage(PointerLockPolicy.ScrollSpeed.key) private var scrollSpeed = PointerLockPolicy.ScrollSpeed.defaultSpeed
     /// Record Sound (#284, #303's key): the Mac's sound in the next recording, while it sends it; on unless turned
     /// off, never sent.
     @AppStorage(StreamClient.recordSoundKey) private var recordSound = true
@@ -1482,6 +1484,21 @@ struct HostSettingsPanel: View {
                 .rowFrame()
             }
             Footnote(text: PointerLockPolicy.Acceleration.footnote)
+            // Scroll Speed (build 116): the same trackpad's and mouse's scroll, locked or not.
+            Rows {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(PointerLockPolicy.ScrollSpeed.title).foregroundStyle(Palette.text)
+                    HStack(spacing: 10) {
+                        Image(systemName: "tortoise").foregroundStyle(Palette.muted).accessibilityHidden(true)
+                        Slider(value: $scrollSpeed, in: 0...1)
+                            .accessibilityLabel(PointerLockPolicy.ScrollSpeed.title)
+                        Image(systemName: "hare").foregroundStyle(Palette.muted).accessibilityHidden(true)
+                    }
+                }
+                .padding(.vertical, 6)
+                .rowFrame()
+            }
+            Footnote(text: PointerLockPolicy.ScrollSpeed.footnote)
         } else {
             Rows {
                 AdaptiveRow(title: "두 손가락 확대", since: nil) {

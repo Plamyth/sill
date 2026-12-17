@@ -56,12 +56,21 @@ final class LockedMouse {
     var pictureSize: () -> CGSize = { .zero }
     /// This device's own pointer for the sprite.
     var setPointer: (CGPoint) -> Void = { _ in }
+    /// GCMouse's scroll as one gesture (LockedScroll), for the input view's scroll path (`lockedMouseScrolled`),
+    /// which weighs it against UIKit's own scroll (LockedScrollPath) and adds the coast.
+    var scroll: (LockedScroll.Step) -> Void = { _ in }
+
+    /// Where the Mac's pointer is, as a frame fraction: where a locked scroll goes.
+    var cursor: CGPoint { pad.cursor }
 
     private(set) var active = false
     private var pad = PadCursor()
     private var buttons = LockedButtons()
     /// When the last move came, for its speed (PointerLockPolicy.Acceleration).
     private var lastMove: TimeInterval?
+    private var scrolling = LockedScroll()
+    /// Ends GCMouse's scroll gesture after its quiet (LockedScroll.quiet).
+    private var scrollQuiet: Timer?
     private var connected: NSObjectProtocol?
 
     func setActive(_ on: Bool) {
@@ -79,6 +88,9 @@ final class LockedMouse {
             connected = nil
             GCMouse.mice().forEach(detach)
             for edge in buttons.releaseAll() { press(edge) }
+            scrollQuiet?.invalidate()
+            scrollQuiet = nil
+            if let end = scrolling.cancel() { scroll(end) }
         }
         #if DEBUG
         print("pointer lock: GCMouse \(on ? "read" : "let go") (\(GCMouse.mice().count) connected)")
@@ -135,7 +147,17 @@ final class LockedMouse {
     }
 
     private func scrolled(x: Double, y: Double) {
-        guard active, allowed(), let d = PointerLockPolicy.scroll(x: x, y: y, picture: pictureSize()) else { return }
-        send(.scroll(x: Double(pad.cursor.x), y: Double(pad.cursor.y), dx: Double(d.dx), dy: Double(d.dy)))
+        guard active else { return }
+        let steps = scrolling.report(x: x, y: y, now: ProcessInfo.processInfo.systemUptime, speed: PointerLockPolicy.ScrollSpeed.stored)
+        if case .began? = steps.last {
+            let f = feed()
+            pad.catchUp(anchor: f.anchor, reseeds: f.reseeds)
+        }
+        steps.forEach(scroll)
+        scrollQuiet?.invalidate()
+        scrollQuiet = Timer.scheduledTimer(withTimeInterval: LockedScroll.quiet + 0.005, repeats: false) { [weak self] _ in
+            guard let self else { return }
+            if let end = self.scrolling.idle(now: ProcessInfo.processInfo.systemUptime) { self.scroll(end) }
+        }
     }
 }
