@@ -227,7 +227,7 @@ struct FingerMap {
 
     /// Settings' and the tour's one line, and where iPadOS's own gestures are turned off.
     static let line = "세 손가락은 편집(오므리기 복사·두 번 오려두기·벌리기 붙여넣기·좌우 쓸기 실행 취소와 다시 실행), 네 손가락은 Mac 화면 전환입니다."
-    static let iPadSettings = "iPad 설정 › 멀티태스킹 및 제스처에서 멀티태스킹 제스처, 생산성 제스처, ‘모서리에서 손가락으로 쓸어넘기기’를 끄면 iPadOS가 가져가지 않습니다. 아래 왼쪽 모서리에서 대각선 위로 쓸면 Mac 스크린샷, 아래 오른쪽은 Mac 스크린샷 도구입니다."
+    static let iPadSettings = "iPad 설정 › 멀티태스킹 및 제스처에서 멀티태스킹 제스처, 생산성 제스처, ‘모서리에서 손가락으로 쓸어넘기기’를 끄면 iPadOS가 가져가지 않습니다. 아래 왼쪽 모서리에서 조금 안쪽(가장자리에서 손가락 하나 반쯤)에서 대각선 위로 쓸면 Mac 스크린샷, 아래 오른쪽은 Mac 스크린샷 도구입니다. Stage Manager에서는 창 모서리의 크기 조절 손잡이가 가져가지 않도록 모서리 끝 대신 조금 안쪽에서 쓰세요."
 }
 
 /// One finger from a bottom corner of the picture, up and inward on the diagonal (build 113; iPadOS's "Corner swipe",
@@ -243,17 +243,23 @@ enum CornerSwipe: Equatable {
     /// The corner's square, and how far the finger goes before it is judged.
     static let band: CGFloat = 60
     static let travel: CGFloat = 24
+    /// How far in from each side the square starts (build 115): Stage Manager's resize handle sits at each bottom corner
+    /// of the window and takes a finger that lands on it, and 114's size lock did not stop it. 44 pt is the handle's
+    /// touch target, Apple's minimum for one (Human Interface Guidelines, Buttons: 44×44 pt), so the square, 44 to
+    /// 104 pt in, is clear of it. Settings says so (FingerMap.iPadSettings).
+    static let handle: CGFloat = 44
 
-    /// Whether a finger landing at `point` is in a bottom corner's square.
+    /// Whether a finger landing at `point` is in a bottom corner's square, `handle` in from the side.
     static func inCorner(_ point: CGPoint, in size: CGSize) -> Bool {
-        size.width > 2 * band && size.height > band && point.y >= size.height - band && (point.x <= band || point.x >= size.width - band)
+        guard size.width > 2 * (handle + band), size.height > band, point.y >= size.height - band else { return false }
+        return (point.x >= handle && point.x <= handle + band) || (point.x <= size.width - handle && point.x >= size.width - handle - band)
     }
 
     /// The finger that landed at `start` has moved by `moved`: the shot once it went `travel` up and inward between
     /// about 27° and 63° (neither axis under half the other); nil while it has not, or when it went another way.
     static func judge(start: CGPoint, moved: CGVector, in size: CGSize) -> CornerSwipe? {
         guard inCorner(start, in: size), hypot(moved.dx, moved.dy) >= travel, moved.dy < 0 else { return nil }
-        let left = start.x <= band
+        let left = start.x < size.width / 2
         guard left ? moved.dx > 0 : moved.dx < 0 else { return nil }
         let x = abs(moved.dx), y = abs(moved.dy)
         guard x >= 0.5 * y, y >= 0.5 * x else { return nil }
