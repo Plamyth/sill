@@ -245,6 +245,16 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     private var pinchKeysOpen = false
     /// Sill's magnifier is on (`StreamClient.macMagnifier`): an iPad's pinch is the Mac's Accessibility Zoom (PadPinch).
     var magnifierOn: () -> Bool = { false }
+    /// Something is pressed on the picture or not: a finger, the Pencil, a click (EdgeFit waits while it is).
+    var onHeld: ((Bool) -> Void)?
+    private var heldFingers: Set<Int> = []
+    private var reportedHeld = false
+    private func reportHeld() {
+        let held = !heldFingers.isEmpty || !pointerInputs.isEmpty || pencilOwner != nil
+        guard held != reportedHeld else { return }
+        reportedHeld = held
+        onHeld?(held)
+    }
     /// Two fingers tapped twice: the trackpad's smart zoom (SmartZoom, row 21).
     private var smartZoom = SmartZoom()
     /// The one-finger pan in progress is an edge swipe in, not a scroll (MacEdgeSwipe, rows 28 and 29): it has done
@@ -724,6 +734,12 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// takes it (PinchRouting, read as the stroke's first finger lands), a pinch is the Mac's instead, by
     /// the same rule: its steps go out as the Mac's pinch and turn (`sendMacSteps`), and nothing zooms.
     private func zoomTouch(_ touch: StrokeObserver.Touch) {
+        switch touch {
+        case .down(let id, _): heldFingers.insert(id)
+        case .up(let id), .cancelled(let id): heldFingers.remove(id)
+        case .moved: break
+        }
+        reportHeld()
         var z = zoom
         var changed = false
         switch touch {
@@ -1577,6 +1593,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
             recordPencilBoundary("pencil-began", touch: touch)
             #endif
             pencilOwner = ObjectIdentifier(touch)
+            reportHeld()
             if pencilDown(reading(of: touch, clamped: false), at: touch.timestamp) { return }
         }
         let point = touch.location(in: self)
@@ -1587,6 +1604,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         // A trackpad's secondary click (two fingers, or right button) is a right click on the Mac.
         let secondary = touch.type == .indirectPointer && (event?.buttonMask.contains(.secondary) ?? false)
         pointerInputs[ObjectIdentifier(touch)] = (send, secondary, at)
+        reportHeld()
         sendPointer(secondary ? .rightDown : .leftDown, at: point, clamped: false, using: send)
     }
 
@@ -1604,6 +1622,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     }
 
     private func pointerEnded(_ touch: UITouch) {
+        defer { reportHeld() }
         if touch.type == .pencil {
             guard pencilOwner == ObjectIdentifier(touch) else { return }
             pencilOwner = nil
@@ -1623,6 +1642,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     }
 
     private func pointerCancelled(_ touch: UITouch) {
+        defer { reportHeld() }
         if touch.type == .pencil {
             guard pencilOwner == ObjectIdentifier(touch) else { return }
             pencilOwner = nil
@@ -1821,6 +1841,8 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
             input.send(.pointer(input.secondary ? .rightUp : .leftUp, x: Double(input.at.x), y: Double(input.at.y)))
         }
         pointerInputs.removeAll()
+        heldFingers.removeAll()
+        reportHeld()
         if hold.isDragging, let input = fingerDragInput {
             input.send(.pointer(.leftUp, x: Double(input.at.x), y: Double(input.at.y)))
         }
@@ -1835,6 +1857,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         if penStrokes.stroke == .pen { pen.send(PenInput(phase: PenInput.cancel)) }
         if penStrokes.gone() { pen.send(PenInput(phase: PenInput.leave)) }
         pencilOwner = nil
+        reportHeld()
         penSmoothing = nil
         inputGeneration &+= 1
         releaseForwardedKeys()
@@ -3309,6 +3332,8 @@ struct InputOverlay: UIViewRepresentable {
     var captureInputSender: (() -> (InputEvent) -> Void)? = nil
     /// `InputOverlayView.magnifierOn`: the iPad's magnifier (`StreamClient.macMagnifier`).
     var magnifierOn: () -> Bool = { false }
+    /// `InputOverlayView.onHeld`: `StreamClient.pictureHeld`, where the picture fills the pane.
+    var onHeld: ((Bool) -> Void)? = nil
 
     func makeUIView(context: Context) -> InputOverlayView {
         let view = InputOverlayView(frame: .zero)
@@ -3333,6 +3358,7 @@ struct InputOverlay: UIViewRepresentable {
         uiView.fillPan = fillPan
         uiView.macTakesPinch = macTakesPinch
         uiView.magnifierOn = magnifierOn
+        uiView.onHeld = onHeld
         // Called straight from a UIKit text-input callback, never from inside a SwiftUI update,
         // so writing the binding here needs no hop.
         uiView.onModifiersConsumed = onModifiersConsumed

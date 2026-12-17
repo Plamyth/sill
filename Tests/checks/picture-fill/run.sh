@@ -4,7 +4,9 @@
 # reachable. The rect for several shapes, a touch's round trip through it, both ends of the Mac's screen reaching the
 # pane's edges, the pan resting inside the band and when the shapes match, and 20,000 random pointer walks.
 #   Tests/checks/picture-fill/run.sh
+#   Tests/checks/picture-fill/run.sh --mutants   EdgeFit's mutants (build 115); each must fail it
 here="$(cd "$(dirname "$0")" && pwd)"
 source "$here/../common.sh"
-swiftc -O iOSClient/PictureFit.swift "$here/main.swift" -o "$out/check"
+if [ "${1:-}" = --mutants ]; then run_mutants python3 "$here/mutants.py"; exit; fi
+swiftc -O iOSClient/PictureFit.swift iOSClient/DockScrub.swift "$here/main.swift" -o "$out/check"
 "$out/check"

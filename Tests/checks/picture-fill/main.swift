@@ -167,5 +167,67 @@ check(PictureFit.padSpan(pane: CGSize(width: 1180, height: 820), picture: CGRect
 check(PictureFit.padSpan(pane: CGSize(width: 1180, height: 820), picture: CGRect(x: 0, y: 40, width: 1180, height: 740)) == CGSize(width: 1180, height: 740), "a letterboxed picture's own height")
 check(PictureFit.padSpan(pane: CGSize(width: 1180, height: 820), picture: .zero) == CGSize(width: 1180, height: 820), "no picture yet: the pane")
 
+// Fit at the edges only (EdgeFit, build 115; the owner: "가장자리만 맞춤").
+do {
+    // The bands: the menu bar's 3% and the Dock's band, which is DockScrub's.
+    check(near(CGFloat(EdgeFit.bottomEnter), CGFloat(1 - DockScrub.bandFraction), 0.000001), "the bottom band is the Dock's stroke's band")
+    check(EdgeFit.topEnter < EdgeFit.topLeave && EdgeFit.bottomLeave < EdgeFit.bottomEnter, "each band is left farther in than it is entered")
+    var e = EdgeFit()
+    let walk: [(Double, Bool, String)] = [
+        (0.5, false, "the middle: filling"), (0.04, false, "near the top, outside the band: filling"),
+        (0.03, true, "the menu bar's band: fitted"), (0.045, true, "just out of it, inside the way back: still fitted"),
+        (0.06, false, "past the way back: filling"), (0.9, false, "just above the Dock's band: filling"),
+        (0.91, true, "the Dock's band: fitted"), (0.89, true, "just above, inside the way back: still fitted"),
+        (0.87, false, "past the way back: filling"), (1.0, true, "the bottom edge: fitted"), (0.0, true, "straight to the top: fitted"),
+        (0.5, false, "the middle again: filling"), (.nan, false, "no reading: as it was"),
+    ]
+    for (y, wants, what) in walk { e.pointer(y: y); check(e.wantsFit == wants, "pointer at \(y): \(what)") }
+    // The change: 0.2 s, held while pressed, and back.
+    e = EdgeFit()
+    e.pointer(y: 0.95)
+    check(e.moving && e.amount == 0, "wanted, not moved yet")
+    check(e.step(0.1, held: false) && near(e.amount, 0.5), "half way in 0.1 s")
+    check(!e.step(0.5, held: true) && near(e.amount, 0.5), "held: nothing moves under a press")
+    check(e.step(0.15, held: false) && e.amount == 1 && !e.moving, "fitted by 0.2 s, and it stops")
+    check(!e.step(0.1, held: false), "fitted: no more frames")
+    e.pointer(y: 0.5)
+    check(e.step(0.05, held: false) && near(e.amount, 0.75), "back toward filling")
+    e.reset()
+    check(e.amount == 0 && !e.wantsFit && !e.moving, "a reset fills again at once")
+    check(EdgeFit.eased(0) == 0 && EdgeFit.eased(1) == 1 && near(EdgeFit.eased(0.5), 0.5), "eased ends and middle")
+    var last: CGFloat = -1
+    for i in 0...100 { let v = EdgeFit.eased(CGFloat(i) / 100); check(v >= last, "eased only grows"); last = v }
+
+    // The rect: filling at 0, the whole picture fitted at 1 (the letterboxed rect), and every frame between one rect
+    // that a touch maps through and back to the same place.
+    for pane in panes {
+        for video in videos {
+            for pan in pans {
+                var p0 = pan; p0.fit = 0
+                var p1 = pan; p1.fit = 1
+                check(PictureFit.rect(in: pane, videoSize: video, screenScale: nil, pan: p0) == PictureFit.fillRect(in: pane, videoSize: video, pan: PicturePan(x: pan.x, y: pan.y)), "fit 0 is the fill")
+                let fitted = PictureFit.rect(in: pane, videoSize: video, screenScale: nil, pan: p1)
+                let letterbox = PictureFit.rect(in: pane, videoSize: video, screenScale: nil)
+                check(near(fitted.minX, letterbox.minX, 0.01) && near(fitted.minY, letterbox.minY, 0.01)
+                      && near(fitted.width, letterbox.width, 0.01) && near(fitted.height, letterbox.height, 0.01),
+                      "fit 1 is the whole picture in the pane's middle \(pane) \(video): \(fitted) vs \(letterbox)")
+                check(pane.insetBy(dx: -0.01, dy: -0.01).contains(fitted), "fitted: the whole picture inside the pane")
+                var previous = PictureFit.rect(in: pane, videoSize: video, screenScale: nil, pan: p0)
+                for step in 1...10 {
+                    var p = pan; p.fit = CGFloat(step) / 10
+                    let r = PictureFit.rect(in: pane, videoSize: video, screenScale: nil, pan: p)
+                    check(near(r.width / r.height, video.width / video.height, 0.0001), "every frame keeps the picture's shape")
+                    check(r.width <= previous.width + 0.001, "the picture only shrinks toward fitted")
+                    previous = r
+                    let point = CGPoint(x: pane.midX + 0.3 * pane.width, y: pane.maxY - 2)
+                    let n = CGPoint(x: (point.x - r.minX) / r.width, y: (point.y - r.minY) / r.height)
+                    let back = CGPoint(x: r.minX + n.x * r.width, y: r.minY + n.y * r.height)
+                    check(near(back.x, point.x) && near(back.y, point.y), "a touch's round trip at every frame")
+                }
+            }
+        }
+    }
+}
+
 if failures == 0 { print("PASS picture fill: \(checks) checks (rects, round trip, both ends reach the edges, band, same shape, letterbox without a pan, random walks)") }
 else { print("\(failures) of \(checks) FAILED"); exit(1) }

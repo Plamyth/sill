@@ -7628,7 +7628,10 @@ final class StreamClient: ObservableObject {
         guard UIDevice.current.userInterfaceIdiom == .pad, !isSecondaryScene, active == .desktop,
               displayView.externalScreenID == nil else { return nil }
         let role = activeDisplayID.flatMap { id in displays.first { $0.id == id } }?.role
-        return role == nil ? picturePan : nil
+        guard role == nil else { return nil }
+        var pan = picturePan
+        pan.fit = edgeFit.amount
+        return pan
         #else
         return nil
         #endif
@@ -7639,10 +7642,48 @@ final class StreamClient: ObservableObject {
     /// at the Mac's far sides can be reached. Called after every pointer report and every position sent. Main thread.
     func followPictureCursor() {
         guard pictureFillPan != nil, let cursor = pointerFeed.current.anchor else { return }
+        // At the menu bar's or the Dock's band, the whole picture (EdgeFit): the frames run the change.
+        edgeFit.pointer(y: Double(cursor.y))
+        if edgeFit.moving { runEdgeFit() }
         let next = PictureFit.follow(picturePan, cursor: cursor, in: displayView.bounds, videoSize: videoSize)
         guard next != picturePan else { return }
         picturePan = next
         displayView.pictureFillChanged()
+    }
+
+    /// Fit at the edges only (EdgeFit, build 115): where the filling picture is in its change to fitted and back.
+    private(set) var edgeFit = EdgeFit()
+    /// Something is pressed on the picture (a finger, the Pencil, a click: InputOverlayView): the change waits until
+    /// it lifts, so nothing moves under a press. Main thread.
+    var pictureHeld = false {
+        didSet { if !pictureHeld, oldValue, edgeFit.moving { runEdgeFit() } }
+    }
+    private var edgeFitLink: CADisplayLink?
+    private var edgeFitLast: CFTimeInterval?
+
+    private func runEdgeFit() {
+        guard edgeFitLink == nil else { return }
+        edgeFitLast = nil
+        let link = CADisplayLink(target: EdgeFitTick(self), selector: #selector(EdgeFitTick.tick(_:)))
+        link.add(to: .main, forMode: .common)
+        edgeFitLink = link
+    }
+
+    fileprivate func edgeFitTick(_ link: CADisplayLink) {
+        let dt = edgeFitLast.map { link.timestamp - $0 } ?? 0
+        edgeFitLast = link.timestamp
+        if edgeFit.step(dt, held: pictureHeld) { displayView.pictureFillChanged() }
+        // Done, or held: the frames stop; a lift or the pointer's next move starts them again.
+        if !edgeFit.moving || pictureHeld {
+            link.invalidate()
+            edgeFitLink = nil
+        }
+    }
+
+    private func resetEdgeFit() {
+        edgeFitLink?.invalidate()
+        edgeFitLink = nil
+        edgeFit.reset()
     }
 
     /// The source or the monitor changed: whether the picture fills the pane may have too. Any thread.
@@ -7697,6 +7738,7 @@ final class StreamClient: ObservableObject {
     /// (PointerPresence.recentresOnNewFrame). The display view calls it. Main thread.
     func pointerFrameChanged() {
         picturePan = PicturePan()
+        resetEdgeFit()
         presence.follow(pointerFeed.current)
         guard presence.recentresOnNewFrame(now: ProcessInfo.processInfo.systemUptime) else { return }
         setOwnPointer(CGPoint(x: 0.5, y: 0.5), from: presence.origin)
@@ -7712,6 +7754,7 @@ final class StreamClient: ObservableObject {
     /// late report of it outlives the reset. Main thread.
     private func resetPointerFeed() {
         picturePan = PicturePan()
+        resetEdgeFit()
         pointerFeed.reset()
         queue.async {
             self.pointerFeed.reset()
@@ -9057,5 +9100,15 @@ private extension Data {
         var v: UInt64 = 0
         _ = Swift.withUnsafeMutableBytes(of: &v) { copyBytes(to: $0, from: startIndex..<(startIndex + 8)) }
         return UInt64(bigEndian: v)
+    }
+}
+
+/// CADisplayLink keeps its target: this one keeps the client weakly, so a session's end lets it go.
+private final class EdgeFitTick: NSObject {
+    private weak var client: StreamClient?
+    init(_ client: StreamClient) { self.client = client }
+    @objc func tick(_ link: CADisplayLink) {
+        guard let client else { link.invalidate(); return }
+        client.edgeFitTick(link)
     }
 }

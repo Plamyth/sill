@@ -2430,7 +2430,8 @@ struct StreamScreen: View {
                              writeZoom: { [zoom] in zoom.set($0) },
                              fillPan: isPadDevice ? { [client] in client.pictureFillPan } : nil,
                              captureInputSender: { client.captureSurfaceSender() },
-                             magnifierOn: { [client] in client.macMagnifier.on })
+                             magnifierOn: { [client] in client.macMagnifier.on },
+                             onHeld: isPadDevice ? { [client] in client.pictureHeld = $0 } : nil)
                 // Trackpad mode (TouchMode, #178): the whole picture is the Mac's trackpad, over the input view,
                 // which still takes the Pencil, iPadOS's pointer and the keyboard (`pointerTouch`). Its clicks carry
                 // the key row's latch and lock as the input view's touches do: none here, on the device's side (#268).
