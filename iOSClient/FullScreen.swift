@@ -32,13 +32,25 @@ struct FullScreenEdges: UIViewRepresentable {
     var pointerLock = false
     /// Whether the system has locked the pointer to this window's scene, said when it changes.
     var onPointerLocked: (Bool) -> Void = { _ in }
+    /// An iPad: Sill's menu comes and goes by two fingers from the top (MenuSwipePan, TwoFingerMenuSwipe), and the
+    /// left edge's swipe in and pointer dwell are off (that edge is Stage Manager's). False keeps the iPhone's.
+    var onIPad = false
+    /// While the iPad's two-finger stroke may run (the menu away, or shown with nothing open over it), and what its
+    /// rule weighs as a stroke lands.
+    var menuSwipeArmed = false
+    var menuContext: () -> (level: ChromeLevel, hideAllowed: Bool, panelOpen: Bool, topInset: Double) = { (.shown, false, true, 0) }
+    /// The two-finger stroke finished: `.open` or `.close`.
+    var onMenuSwipe: (TwoFingerMenuSwipe.Verdict) -> Void = { _ in }
 
     func makeUIView(context: Context) -> Anchor { Anchor() }
 
     func updateUIView(_ anchor: Anchor, context: Context) {
-        anchor.reveal.isEnabled = hidden
-        anchor.hover.isEnabled = hidden
-        anchor.dwellArmed = hidden
+        anchor.reveal.isEnabled = hidden && !onIPad
+        anchor.hover.isEnabled = hidden && !onIPad
+        anchor.dwellArmed = hidden && !onIPad
+        anchor.menuSwipe.isEnabled = onIPad && menuSwipeArmed
+        anchor.menuSwipe.context = menuContext
+        anchor.onMenuSwipe = onMenuSwipe
         anchor.onReveal = onReveal
         anchor.onDwell = onDwell
         anchor.onShake = onShake
@@ -54,6 +66,8 @@ struct FullScreenEdges: UIViewRepresentable {
     final class Anchor: UIView, UIGestureRecognizerDelegate {
         let reveal = RevealEdgePan(target: nil, action: nil)
         let hover = UIHoverGestureRecognizer(target: nil, action: nil)
+        let menuSwipe = MenuSwipePan(target: nil, action: nil)
+        var onMenuSwipe: (TwoFingerMenuSwipe.Verdict) -> Void = { _ in }
         var dwellArmed = false {
             didSet {
                 guard dwellArmed != oldValue, !dwellArmed else { return }
@@ -89,6 +103,8 @@ struct FullScreenEdges: UIViewRepresentable {
             hover.addTarget(self, action: #selector(hovered))
             hover.isEnabled = false
             hover.delegate = self
+            menuSwipe.addTarget(self, action: #selector(menuSwiped))
+            menuSwipe.isEnabled = false
             // A shake reaches the window it was given to (UIWindow.motionEnded, below): this one's only.
             shakes = NotificationCenter.default.addObserver(forName: .sillDeviceShaken, object: nil, queue: .main) { [weak self] note in
                 guard let self, let window = self.window, note.object as? UIWindow === window else { return }
@@ -111,6 +127,7 @@ struct FullScreenEdges: UIViewRepresentable {
             detach()
             window.addGestureRecognizer(reveal)
             window.addGestureRecognizer(hover)
+            window.addGestureRecognizer(menuSwipe)
             host = window
             applyLock()
         }
@@ -128,7 +145,7 @@ struct FullScreenEdges: UIViewRepresentable {
         func detach() {
             if let host { PointerLockRoot.set(false, on: host) }
             reportLock()
-            for recognizer in [reveal, hover] as [UIGestureRecognizer] { host?.removeGestureRecognizer(recognizer) }
+            for recognizer in [reveal, hover, menuSwipe] as [UIGestureRecognizer] { host?.removeGestureRecognizer(recognizer) }
             host = nil
             dwellCheck?.invalidate()
             dwellCheck = nil
@@ -174,6 +191,18 @@ struct FullScreenEdges: UIViewRepresentable {
             #endif
             let report = onPointerLocked
             DispatchQueue.main.async { report(now) }
+        }
+
+        /// The two-finger stroke's lift: the menu comes or goes past its distance or at a flick (TwoFingerMenuSwipe).
+        @objc private func menuSwiped() {
+            guard menuSwipe.state == .ended else { return }
+            let travel = Double(menuSwipe.translation(in: window).y), speed = Double(menuSwipe.velocity(in: window).y)
+            let verdict = menuSwipe.verdict
+            #if DEBUG
+            print(String(format: "menu swipe: lifted after %.0f pt at %.0f pt/s: %@", travel, speed,
+                         TwoFingerMenuSwipe.completes(verdict, travel: travel, velocity: speed) ? "done" : "springs back"))
+            #endif
+            if TwoFingerMenuSwipe.completes(verdict, travel: travel, velocity: speed) { onMenuSwipe(verdict) }
         }
 
         @objc private func revealChanged() {
@@ -225,27 +254,6 @@ extension EnvironmentValues {
     }
 }
 
-// MARK: - The swipe away
-
-/// A drag over the menu's own bar, judged at the lift (`MenuSwipeAway`): `close` is told its travel and where the coast
-/// would end. Beside the bar's buttons, never in their way; the picture is not under it, so nothing of the Mac's
-/// scroll is taken.
-private struct SillMenuSwipeAway: ViewModifier {
-    let close: (_ travel: CGSize, _ predictedDx: CGFloat) -> Void
-
-    func body(content: Content) -> some View {
-        content.simultaneousGesture(
-            DragGesture(minimumDistance: 16).onEnded { close($0.translation, $0.predictedEndTranslation.width) })
-    }
-}
-
-extension View {
-    /// The swipe to the left that closes Sill's menu, on the menu's bar.
-    func sillMenuSwipeAway(_ close: @escaping (_ travel: CGSize, _ predictedDx: CGFloat) -> Void) -> some View {
-        modifier(SillMenuSwipeAway(close: close))
-    }
-}
-
 // MARK: - The system's own overlays
 
 /// While hidden: no status bar, the home indicator fades (`persistentSystemOverlays`, UIKit's
@@ -255,12 +263,14 @@ extension View {
 /// its own, so that hiding and showing it never rebuilds the screen's views.
 struct FullScreenSystem: ViewModifier {
     let hidden: Bool
+    /// An iPad has no swipe in from the left edge (that edge is Stage Manager's): nothing there is deferred.
+    var onIPad = false
 
     func body(content: Content) -> some View {
         content
             .background { if hidden { Color.clear.statusBarHidden(true) } }
             .persistentSystemOverlays(hidden ? .hidden : .automatic)
-            .defersSystemGestures(on: hidden ? .leading : [])
+            .defersSystemGestures(on: hidden && !onIPad ? .leading : [])
     }
 }
 
@@ -289,11 +299,14 @@ extension UIWindow {
 /// edge where the swipe starts, for `hintSeconds`, then it fades. It takes no touch; VoiceOver hears it as an
 /// announcement every time instead (StreamScreen), so it is hidden from it here.
 struct FullScreenHint: View {
+    /// An iPad: two fingers from the top (TwoFingerMenuSwipe), not the left edge.
+    var onIPad = false
+
     var body: some View {
         HStack(spacing: 10) {
             HStack(spacing: 2) {
                 Capsule().fill(Palette.accent).frame(width: 3, height: 22)
-                Image(systemName: "chevron.right")
+                Image(systemName: onIPad ? "chevron.down" : "chevron.right")
                     .font(.system(size: 15, weight: .semibold))
                     .foregroundStyle(Palette.accent)
             }
@@ -301,7 +314,7 @@ struct FullScreenHint: View {
                 Text(FullScreenPolicy.Copy.hintTitle)
                     .font(.subheadline.weight(.semibold))
                     .foregroundStyle(Palette.text)
-                Text(FullScreenPolicy.Copy.hintLine)
+                Text(FullScreenPolicy.Copy.hint(onIPad: onIPad))
                     .font(.footnote)
                     .foregroundStyle(Palette.muted)
                     .fixedSize(horizontal: false, vertical: true)

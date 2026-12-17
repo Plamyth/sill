@@ -320,22 +320,76 @@ enum SillMenuChord {
     }
 }
 
-// MARK: - The swipe away
+// MARK: - Two fingers from the top (the iPad)
 
-/// The swipe that closes Sill's menu, the way back of the swipe in from the left edge: a drag to the left over the
-/// menu, no steeper than 45°, either `distance` long or a short quick flick (`flickDistance` and a coast that
-/// would carry it `flickReach`). It is judged at the lift, over the menu's own bar only: a finger on the picture
-/// scrolls the Mac, sideways too.
-enum MenuSwipeAway {
-    static let distance: Double = 40
-    static let flickDistance: Double = 16
-    static let flickReach: Double = 120
+/// The iPad's way in and out for Sill's menu by hand (Noah, 2026-12-17): two fingers drawn down from the top edge of
+/// the screen bring it in, two fingers pushed up put it away. Not the left edge any more: on an iPad that edge is
+/// Stage Manager's. Two fingers on the picture are the Mac's scroll, so the way in starts only in a band along the
+/// top (`band`, below the window's top inset): a two-finger drag that lands further down scrolls the Mac as before,
+/// and one that lands in the band never reaches it. While the menu shows, a two-finger push up closes it wherever it
+/// starts (the Mac's scroll gives way then); down or sideways it still scrolls. One finger is never this rule's, and
+/// nothing happens while something is open over the stream (Settings, a drawer, a pull-down).
+///
+/// The recognizer (MenuSwipePan) holds a stroke only while it may still be this one: a landing below the band with the
+/// menu away is let go at once (`holdsAtLanding`), so a tap on the Mac's Dock at the bottom of the screen waits for
+/// nothing. A stroke it holds is judged once its two fingers' middle has moved `judgeAfter` (`judge`), and the menu
+/// comes or goes at the lift past `distance`, or a quick flick past `flickTravel` (`completes`).
+enum TwoFingerMenuSwipe {
+    static let band: Double = 48
+    /// Judged as soon as the swipe in from the left edge is, and let go as soon.
+    static let judgeAfter = EdgeSwipe.judgeAfter
+    static let decideWithin = EdgeSwipe.decideWithin
+    /// How long after the first finger the second may land and still make it two.
+    static let pairWithin: Double = 0.15
+    static let distance: Double = 60
+    static let flickTravel: Double = 20
+    static let flickSpeed: Double = 400
 
-    /// `dx`, `dy`: the finger's travel at the lift (leftward is negative); `predictedDx`: where SwiftUI's
-    /// prediction says the coast would end.
-    static func closes(dx: Double, dy: Double, predictedDx: Double) -> Bool {
-        guard dx < 0, abs(dy) <= abs(dx) else { return false }
-        return -dx >= distance || (-dx >= flickDistance && -predictedDx >= flickReach)
+    enum Verdict: Equatable {
+        /// Bring the menu in.
+        case open
+        /// Put it away.
+        case close
+        /// Not the menu's: the Mac's scroll, as before.
+        case macScroll
+        /// Not two fingers, or something open: this rule says nothing.
+        case notApplicable
+    }
+
+    /// The band under a window whose top inset is `topInset`.
+    static func reach(topInset: Double) -> Double { band + max(topInset, 0) }
+
+    /// Whether a finger landing `y` from the window's top is held while the stroke is judged: with the menu away only
+    /// inside the band, so every touch below it (the Mac's Dock included) goes on at once.
+    static func holdsAtLanding(_ level: ChromeLevel, y: Double, band: Double) -> Bool {
+        level == .shown || y <= band
+    }
+
+    /// The stroke's verdict once its fingers' middle has moved `dx`, `dy` (down positive) from where they landed;
+    /// `landingY` is the lower of the two landings, so both must be in the band to open. `hideAllowed`: a hide may
+    /// start (FullScreenPolicy.hideAllowed); `panelOpen`: something is open over the stream.
+    static func judge(_ level: ChromeLevel, hideAllowed: Bool, panelOpen: Bool, onIPad: Bool, fingers: Int,
+                      landingY: Double, band: Double, dx: Double, dy: Double) -> Verdict {
+        guard onIPad, fingers == 2, !panelOpen else { return .notApplicable }
+        switch level {
+        case .hidden:
+            guard landingY <= band else { return .macScroll }
+            return dy > 0 && abs(dx) <= dy ? .open : .macScroll
+        case .shown:
+            guard hideAllowed else { return .notApplicable }
+            return dy < 0 && abs(dx) <= -dy ? .close : .macScroll
+        }
+    }
+
+    /// At the lift: whether the stroke `verdict` judged finishes, by its travel and speed (down positive).
+    static func completes(_ verdict: Verdict, travel: Double, velocity: Double) -> Bool {
+        let t: Double, v: Double
+        switch verdict {
+        case .open: (t, v) = (travel, velocity)
+        case .close: (t, v) = (-travel, -velocity)
+        case .macScroll, .notApplicable: return false
+        }
+        return t >= distance || (t >= flickTravel && v >= flickSpeed)
     }
 }
 
@@ -433,13 +487,6 @@ enum FullScreenPolicy {
     /// closes, and with the menu hidden a tap is a click as before.
     static func tap(_ level: ChromeLevel, hideAllowed: Bool, by touch: CloseTouch, onIPad: Bool) -> TapOutcome {
         onIPad && touch == .finger && level == .shown && hideAllowed ? .closeMenu : .sendToMac
-    }
-
-    /// A swipe to the left over the menu closes it (the pair of the swipe in from the left edge), with the same
-    /// conditions as the tap.
-    static func swipeAwayCloses(_ level: ChromeLevel, hideAllowed: Bool, onIPad: Bool, dx: Double, dy: Double,
-                                predictedDx: Double) -> Bool {
-        onIPad && level == .shown && hideAllowed && MenuSwipeAway.closes(dx: dx, dy: dy, predictedDx: predictedDx)
     }
 
     // MARK: Put away again
@@ -553,6 +600,9 @@ enum FullScreenPolicy {
         /// The hint's two lines.
         static let hintTitle = "조작 버튼 숨김"
         static let hintLine = "왼쪽 가장자리에서 안쪽으로 쓸어넘기거나 ⌃⌥⌘S를 누르면 다시 표시됩니다."
+        /// The iPad's: two fingers from the top (TwoFingerMenuSwipe).
+        static let iPadHintLine = "두 손가락으로 화면 위쪽 가장자리에서 아래로 쓸어내리거나 ⌃⌥⌘S를 누르면 다시 표시됩니다."
+        static func hint(onIPad: Bool) -> String { onIPad ? iPadHintLine : hintLine }
         /// VoiceOver, every time it hides.
         static let announcement = "Sill의 조작 버튼이 숨겨졌습니다. ‘조작 버튼 표시’ 동작이나 이스케이프 제스처로 다시 표시할 수 있습니다."
         /// VoiceOver, when they come back.
@@ -566,13 +616,14 @@ enum FullScreenPolicy {
         static let rowTitle = "전체 화면"
         static let rowHint = "Sill의 조작 버튼을 숨깁니다."
         static let footnote = "Sill의 조작 버튼을 숨기고 화면만 표시합니다. 왼쪽 가장자리에서 안쪽으로 쓸어넘기거나 ⌃⌥⌘S를 누르면 다시 표시됩니다."
+        static let iPadFootnote = "Sill의 조작 버튼을 숨기고 화면만 표시합니다. " + iPadHintLine
         /// Settings › This iPad › Shake to Show Controls, and the line under it.
         static let shakeTitle = "흔들어서 조작 버튼 표시"
         static func shakeFootnote(device: String) -> String { "\(device)를 흔들어도 조작 버튼이 다시 표시됩니다." }
         /// The iPad's way to close the open menu: by hand, or ⌃⌥⌘S for a pointer's user.
-        static let closeLine = "열린 메뉴는 왼쪽으로 쓸어넘기거나 화면을 한 번 눌러 닫습니다. 트랙패드나 마우스로 누를 때는 Mac에 클릭으로 전달되므로 ⌃⌥⌘S로 닫으세요."
-        /// Settings' line under Full Screen: the iPad's adds how to close the menu.
-        static func settingsFootnote(onIPad: Bool) -> String { onIPad ? footnote + " " + closeLine : footnote }
+        static let closeLine = "열린 메뉴는 두 손가락으로 위로 쓸어올리거나 화면을 한 번 눌러 닫습니다. 트랙패드나 마우스로 누를 때는 Mac에 클릭으로 전달되므로 ⌃⌥⌘S로 닫으세요."
+        /// Settings' line under Full Screen: the iPad's says how to open and close the menu.
+        static func settingsFootnote(onIPad: Bool) -> String { onIPad ? iPadFootnote + " " + closeLine : footnote }
         /// Under the row while Sill's window does not fill the screen.
         static let notOffered = "Sill이 화면 전체를 채울 때 전체 화면을 사용할 수 있습니다."
     }

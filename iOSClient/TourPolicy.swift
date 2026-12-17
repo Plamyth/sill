@@ -691,8 +691,8 @@ enum TourPolicy {
             var rows: [TourRow]
             // The iPad has no strip of windows and no Sill bar of its own until asked for: the card says how to ask.
             if iPad {
-                let ask = voiceOver ? "‘\(FullScreenPolicy.Copy.action)’ 동작이나 ⌃⌥⌘S를 누르면 표시됩니다." : "외장 키보드의 ⌃⌥⌘S를 누르거나 왼쪽 가장자리에서 안쪽으로 쓸어넘기면 표시됩니다."
-                let close = voiceOver ? "⌃⌥⌘S를 다시 누르면 됩니다." : "왼쪽으로 쓸어넘기거나 화면을 한 번 누르면 됩니다. 트랙패드나 마우스 클릭은 Mac으로 전달되므로 ⌃⌥⌘S로 닫으세요."
+                let ask = voiceOver ? "‘\(FullScreenPolicy.Copy.action)’ 동작이나 ⌃⌥⌘S를 누르면 표시됩니다." : "외장 키보드의 ⌃⌥⌘S를 누르거나 두 손가락으로 화면 위쪽 가장자리에서 아래로 쓸어내리면 표시됩니다."
+                let close = voiceOver ? "⌃⌥⌘S를 다시 누르면 됩니다." : "두 손가락으로 위로 쓸어올리거나 화면을 한 번 누르면 됩니다. 트랙패드나 마우스 클릭은 Mac으로 전달되므로 ⌃⌥⌘S로 닫으세요."
                 rows = [row("rectangle.lefthalf.inset.filled", [strong("Sill 메뉴"), plain("는 평소에 숨겨져 있습니다. " + ask)]),
                         row("hand.tap", [strong("메뉴 닫기"), plain("는 " + close)])]
             } else if layout == .phone && !thumbnails {
@@ -739,7 +739,7 @@ enum TourPolicy {
             var rows: [TourRow] = []
             // Its row's and its hint's own words (FullScreenPolicy.Copy), VoiceOver's way back for VoiceOver.
             if features.fullScreen {
-                let back = voiceOver ? "‘\(FullScreenPolicy.Copy.action)’ 동작이나 이스케이프 제스처로 다시 표시합니다." : FullScreenPolicy.Copy.hintLine
+                let back = voiceOver ? "‘\(FullScreenPolicy.Copy.action)’ 동작이나 이스케이프 제스처로 다시 표시합니다." : FullScreenPolicy.Copy.hint(onIPad: iPad)
                 rows.append(row("arrow.up.left.and.arrow.down.right", [strong(FullScreenPolicy.Copy.rowTitle), plain("으로 전환하면 Sill 조작 버튼이 숨겨집니다. " + back)]))
             }
             rows.append(row("xmark.circle", [strong("연결 해제"), plain("는 설정 맨 아래에 있습니다.")]))

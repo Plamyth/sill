@@ -199,9 +199,6 @@ struct PortraitStreamScreen: View {
     var chromeTransition: AnyTransition = .identity
     /// The hidden picture's Show Controls (HiddenPictureElement).
     var showChrome: () -> Void = {}
-    /// A swipe to the left over the window bar (StreamScreen's `closeMenuBySwipe`): the travel and where its coast
-    /// would end. The iPad's menu closes by it; elsewhere it does nothing.
-    var swipeAwayMenu: (CGSize, CGFloat) -> Void = { _, _ in }
 
     private var streamShape: RoundedRectangle { RoundedRectangle(cornerRadius: hidden ? 0 : 12, style: .continuous) }
     /// The Duo's fold across this screen (StreamScreen, iOS 27.1): where the halves split.
@@ -417,7 +414,6 @@ struct PortraitStreamScreen: View {
     private func controls(width: CGFloat, hidden: Bool = false) -> some View {
         VStack(spacing: metrics.rowGap) {
             windowBar(width: width - 2 * metrics.padSide)
-                .sillMenuSwipeAway { swipeAwayMenu($0, $1) }
             keyRow(.full, hidden: hidden)
             trackpad(verticalSpan: nil)
         }

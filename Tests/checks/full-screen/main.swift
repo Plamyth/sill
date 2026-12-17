@@ -464,25 +464,43 @@ do {
     }
     // The iPhone is as it was.
     check(FullScreenPolicy.tap(.shown, hideAllowed: true, by: .finger, onIPad: false) == .sendToMac, "an iPhone's tap is the Mac's")
+}
 
-    // The swipe to the left: distance, direction, the flick.
-    func away(_ dx: Double, _ dy: Double = 0, _ predicted: Double? = nil, level: ChromeLevel = .shown, allowed: Bool = true, pad: Bool = true) -> Bool {
-        FullScreenPolicy.swipeAwayCloses(level, hideAllowed: allowed, onIPad: pad, dx: dx, dy: dy, predictedDx: predicted ?? dx)
+// MARK: - Two fingers from the top (build 112, the iPad)
+
+do {
+    typealias M = TwoFingerMenuSwipe
+    let band = M.reach(topInset: 0)
+    func judge(_ level: ChromeLevel = .hidden, allowed: Bool = true, panel: Bool = false, pad: Bool = true, fingers: Int = 2,
+               y: Double = 20, dx: Double = 0, dy: Double = 30) -> M.Verdict {
+        M.judge(level, hideAllowed: allowed, panelOpen: panel, onIPad: pad, fingers: fingers, landingY: y, band: band, dx: dx, dy: dy)
     }
-    check(away(-40), "40 pt to the left closes it")
-    check(!away(-39), "39 pt with no coast does not")
-    check(away(-200, 10), "a long swipe, slightly off level, closes it")
-    check(away(-40, 40), "45 degrees is the limit: it closes")
-    check(!away(-40, 41), "steeper than 45 degrees does not")
-    check(!away(40), "a swipe to the right does not")
-    check(!away(0, -80), "straight up does not")
-    check(!away(0), "no travel does not")
-    check(away(-16, 0, -120), "a short quick flick closes it")
-    check(!away(-16, 0, -119), "a flick that would not coast far enough does not")
-    check(!away(-15, 0, -300), "a flick under 16 pt does not")
-    check(!away(-60, 0, level: .hidden), "a hidden menu has nothing to close")
-    check(!away(-60, 0, allowed: false), "a panel open: nothing closes")
-    check(!away(-60, 0, pad: false), "an iPhone's menu is as it was")
+    check(band == 48 && M.reach(topInset: 24) == 72, "the band: 48 pt under the window's top inset")
+    // The five cases the decision fixes.
+    check(judge(y: 20, dy: 30) == .open, "two fingers landing in the band and going down: open")
+    check(judge(y: 300, dy: 30) == .macScroll, "landing below the band: the Mac's scroll")
+    check(judge(.shown, dy: -30) == .close, "the menu open, two fingers up: close")
+    check(judge(fingers: 1) == .notApplicable && judge(.shown, fingers: 1, dy: -30) == .notApplicable, "one finger: not this rule's")
+    check(judge(panel: true) == .notApplicable && judge(.shown, panel: true, dy: -30) == .notApplicable, "a panel open: nothing")
+    // The edges of it.
+    check(judge(y: band) == .open && judge(y: band + 0.5) == .macScroll, "the band's edge is in it")
+    check(judge(dx: 30, dy: 30) == .open && judge(dx: 31, dy: 30) == .macScroll, "45 degrees opens, steeper sideways scrolls")
+    check(judge(dy: -30) == .macScroll, "up from the band with the menu away: the Mac's scroll")
+    check(judge(.shown, dy: 30) == .macScroll && judge(.shown, dx: 30, dy: 0) == .macScroll, "the menu open, down or sideways: still the Mac's scroll")
+    check(judge(.shown, allowed: false, dy: -30) == .notApplicable, "the menu open with something that needs it: nothing closes")
+    check(judge(pad: false) == .notApplicable, "an iPhone keeps its left edge")
+    check(judge(fingers: 3) == .notApplicable, "three fingers are the Mac's gesture")
+    // Who is held at landing: with the menu away only the band, so the Mac's Dock at the bottom waits for nothing.
+    check(M.holdsAtLanding(.hidden, y: 10, band: band), "a finger in the band is held while judged")
+    check(!M.holdsAtLanding(.hidden, y: 1000, band: band), "a tap on the Mac's Dock at the bottom is let go at its landing")
+    check(!M.holdsAtLanding(.hidden, y: band + 1, band: band), "just below the band: let go")
+    check(M.holdsAtLanding(.shown, y: 1000, band: band), "with the menu open a stroke anywhere may be the push up")
+    // At the lift.
+    check(M.completes(.open, travel: 60, velocity: 0) && !M.completes(.open, travel: 59, velocity: 0), "60 pt down opens it")
+    check(M.completes(.open, travel: 20, velocity: 400) && !M.completes(.open, travel: 19, velocity: 1000)
+          && !M.completes(.open, travel: 20, velocity: 399), "a quick flick of 20 pt opens it")
+    check(M.completes(.close, travel: -60, velocity: 0) && !M.completes(.close, travel: 60, velocity: 0), "60 pt up closes it, down does not")
+    check(!M.completes(.macScroll, travel: 500, velocity: 2000) && !M.completes(.notApplicable, travel: -500, velocity: -2000), "a scroll never opens or closes")
 }
 
 // MARK: - Put away again (an iPad's interface that came back by itself)
@@ -561,9 +579,12 @@ check(ChromeLevel.hidden.rawValue - ChromeLevel.shown.rawValue == 2, "room for a
 check(FullScreenPolicy.Copy.footnote == "Sill의 조작 버튼을 숨기고 화면만 표시합니다. 왼쪽 가장자리에서 안쪽으로 쓸어넘기거나 ⌃⌥⌘S를 누르면 다시 표시됩니다.",
       "Full Screen's words")
 check(FullScreenPolicy.Copy.settingsFootnote(onIPad: false) == FullScreenPolicy.Copy.footnote, "the iPhone's Settings line as it was")
-check(FullScreenPolicy.Copy.settingsFootnote(onIPad: true).hasPrefix(FullScreenPolicy.Copy.footnote + " ")
-      && FullScreenPolicy.Copy.closeLine.contains("쓸어넘기거나 화면을 한 번 눌러") && FullScreenPolicy.Copy.closeLine.contains("⌃⌥⌘S"),
-      "the iPad's Settings line adds how to close: swipe, tap, and ⌃⌥⌘S for a pointer")
+check(FullScreenPolicy.Copy.settingsFootnote(onIPad: true).hasPrefix(FullScreenPolicy.Copy.iPadFootnote + " ")
+      && FullScreenPolicy.Copy.iPadFootnote.contains("두 손가락으로 화면 위쪽 가장자리에서 아래로") && !FullScreenPolicy.Copy.iPadFootnote.contains("왼쪽")
+      && FullScreenPolicy.Copy.closeLine.contains("두 손가락으로 위로 쓸어올리거나 화면을 한 번 눌러") && FullScreenPolicy.Copy.closeLine.contains("⌃⌥⌘S"),
+      "the iPad's Settings line: two fingers down to open, two up or a tap to close, ⌃⌥⌘S for a pointer")
+check(FullScreenPolicy.Copy.hint(onIPad: false) == FullScreenPolicy.Copy.hintLine && FullScreenPolicy.Copy.hint(onIPad: true) == FullScreenPolicy.Copy.iPadHintLine
+      && !FullScreenPolicy.Copy.iPadHintLine.contains("왼쪽"), "the hint: the iPhone's left edge, the iPad's two fingers")
 check(FullScreenPolicy.Copy.shakeTitle == "흔들어서 조작 버튼 표시", "the switch's title")
 check(FullScreenPolicy.Copy.shakeFootnote(device: "iPad") == "iPad를 흔들어도 조작 버튼이 다시 표시됩니다.", "the switch's words name the device")
 check(FullScreenPolicy.Copy.notOffered == "Sill이 화면 전체를 채울 때 전체 화면을 사용할 수 있습니다.", "while Sill does not fill the screen")

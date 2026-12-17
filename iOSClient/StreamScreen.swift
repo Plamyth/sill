@@ -466,7 +466,7 @@ struct StreamScreen: View {
     @State private var externalScreenID: ObjectIdentifier?
     @State private var fittingExternalWindow = false
     /// An iPad's connection starts with Sill's interface away (docs/ccr-ipad-mac-parity-plan.md, P1): the Mac's
-    /// screen fills the iPad, and the swipe in from the left edge or ⌃⌥⌘S brings the interface (`SillMenuChord`).
+    /// screen fills the iPad, and two fingers down from the top (TwoFingerMenuSwipe) or ⌃⌥⌘S bring the interface (`SillMenuChord`).
     /// It hides once, as soon as nothing keeps it shown (the tour, a pairing, the Mac's cover, nothing
     /// streaming), and never again by itself: a person who brought it in keeps it until they put it away. Anything
     /// of theirs opened first (Settings, the drawer) ends the wait.
@@ -621,7 +621,7 @@ struct StreamScreen: View {
                 }
                 // The hint, the first few times the interface hides: how to bring it back, by the left edge.
                 if hidden, hintShown {
-                    FullScreenHint()
+                    FullScreenHint(onIPad: isPadDevice)
                         .padding(.leading, room.minX + 18)
                         .padding(.trailing, 18)
                         .frame(width: geo.size.width, alignment: .leading)
@@ -736,7 +736,7 @@ struct StreamScreen: View {
             // display gives the picture the status bar's strip in every pose.
             .duoFold(posture, size: geo.size, screen: "stream screen")
             .duoStatusBar(posture, size: geo.size)
-            .modifier(FullScreenSystem(hidden: chromeHidden))
+            .modifier(FullScreenSystem(hidden: chromeHidden, onIPad: isPadDevice))
             .environment(\.externalFit, externalFitAction)
             .environment(\.largerPictureOffered, offersLarger)
             // Whether the Mac takes a pinch, for every trackpad on this screen (TrackpadView: Pinch's Zoom on ‹Mac›).
@@ -1607,7 +1607,21 @@ struct StreamScreen: View {
                 if chrome == .shown { shownInsets = now }
             },
             pointerLock: PointerLockPolicy.wants(pointerLockSituation),
-            onPointerLocked: { pointerLockChanged($0) })
+            onPointerLocked: { pointerLockChanged($0) },
+            onIPad: isPadDevice,
+            menuSwipeArmed: chrome != .shown || FullScreenPolicy.hideAllowed(fullScreenSituation),
+            menuContext: {
+                let s = fullScreenSituation
+                return (chrome, FullScreenPolicy.hideAllowed(s) && closesMenuByHand, s.somethingOpen,
+                        Double(windowInsets?.top ?? 0))
+            },
+            onMenuSwipe: { verdict in
+                switch verdict {
+                case .open: showChrome(by: "two fingers down from the top")
+                case .close: if closesMenuByHand { hideChrome(by: "two fingers up") }
+                case .macScroll, .notApplicable: break
+                }
+            })
     }
 
     /// What pointer lock weighs (PointerLockPolicy): the iPad's main scene on its own screen, streaming, Sill's menu
@@ -1792,15 +1806,6 @@ struct StreamScreen: View {
                                    onIPad: closesMenuByHand) == .closeMenu else { return false }
         hideChrome(by: "a tap on the picture")
         return true
-    }
-
-    /// A swipe to the left over the menu's bar (`sillMenuSwipeAway`): closes it, as the swipe in from the left edge
-    /// opened it.
-    private func closeMenuBySwipe(_ travel: CGSize, predictedDx: CGFloat) {
-        guard FullScreenPolicy.swipeAwayCloses(chrome, hideAllowed: FullScreenPolicy.hideAllowed(fullScreenSituation),
-                                               onIPad: closesMenuByHand, dx: Double(travel.width), dy: Double(travel.height),
-                                               predictedDx: Double(predictedDx)) else { return }
-        hideChrome(by: "a swipe to the left")
     }
 
     /// iOS's Shake to Undo for the app: off only while the interface is hidden and a shake is Sill's
@@ -2337,7 +2342,6 @@ struct StreamScreen: View {
                        menusOpened: menusOpened, menusClosed: menusClosed,
                        displayMenuChanged: { displayMenuOpen = $0 },
                        workspaceMenuChanged: { workspaceMenuOpen = $0 })
-                    .sillMenuSwipeAway { closeMenuBySwipe($0, predictedDx: $1) }
                     .transition(chromeTransition)
             }
             contentArea(screen: screen, hidden: hidden, room: room, preview: preview)
@@ -2365,8 +2369,7 @@ struct StreamScreen: View {
                              zoom: zoom,
                              hidden: hidden, room: room, preview: preview,
                              chromeTransition: chromeTransition,
-                             showChrome: { showChrome(by: "an assistive technology") },
-                             swipeAwayMenu: { closeMenuBySwipe($0, predictedDx: $1) })
+                             showChrome: { showChrome(by: "an assistive technology") })
     }
 
     /// The stream panel's shape: rounded inside its margin, square while full screen.
