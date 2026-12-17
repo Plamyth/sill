@@ -5,8 +5,10 @@ import os, subprocess, sys, tempfile
 ROOT = sys.argv[1]; HERE = os.path.dirname(os.path.abspath(__file__))
 H = "Sources/SillHost/"
 MUTANTS = [
-    ("AQ1 standard away at Balanced", H + "HostConfig.swift", "awayBitrate: 4_000_000, awayCaptureScale: 1,", "awayBitrate: 15_000_000, awayCaptureScale: 1,"),
-    ("AQ2 standard away at Retina", H + "HostConfig.swift", "awayBitrate: 4_000_000, awayCaptureScale: 1,", "awayBitrate: 4_000_000, awayCaptureScale: 2,"),
+    ("AQ1 standard away at Balanced", H + "HostConfig.swift", "awayBitrate: 150_000_000, awayCaptureScale: 2,", "awayBitrate: 15_000_000, awayCaptureScale: 2,"),
+    ("AQ2 standard away at Standard", H + "HostConfig.swift", "awayBitrate: 150_000_000, awayCaptureScale: 2,", "awayBitrate: 150_000_000, awayCaptureScale: 1,"),
+    ("AQ40 standard home at Balanced", H + "HostConfig.swift", "captureScale: 2, bitrate: 150_000_000,", "captureScale: 2, bitrate: 15_000_000,"),
+    ("AQ41 standard home at Standard", H + "HostConfig.swift", "captureScale: 2, bitrate: 150_000_000,", "captureScale: 1, bitrate: 150_000_000,"),
     ("AQ3 the away bitrate unbounded", H + "HostConfig.swift", "        c.awayBitrate = min(max(awayBitrate, 1_000_000), 200_000_000)\n", ""),
     ("AQ4 the away scale from the home one", H + "HostConfig.swift", "c.awayCaptureScale = awayCaptureScale >= 1.5 ? 2 : 1", "c.awayCaptureScale = captureScale >= 1.5 ? 2 : 1"),
     ("AQ5 effective swapped", H + "HostConfig.swift", "away ? (awayBitrate, awayCaptureScale) : (bitrate, captureScale)", "away ? (bitrate, captureScale) : (awayBitrate, awayCaptureScale)"),

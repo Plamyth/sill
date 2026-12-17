@@ -1184,6 +1184,13 @@ package final class StreamCoordinator {
         server.onPeerKeyframeNeeded = { [weak self] connection in
             Task { @MainActor in self?.peerStreams[ObjectIdentifier(connection)]?.requestKeyframe() }
         }
+        // The encoder's running frame rate and bitrate under the user's quality (RateGovernor, H8):
+        // the running session takes them at once (network queue → encoder lock, as the keyframe
+        // request below).
+        server.onEncoderPlan = { [weak self] plan, line in
+            self?.encoderBox.current?.setTarget(plan)
+            print(line)
+        }
         server.onKeyframeNeeded = { [weak self] in
             // Network queue → encoder lock: the next repaint carries the keyframe, or the last frame is
             // re-encoded once the window has been still for 50 ms (HEVCEncoder.requestKeyframe).
@@ -4113,8 +4120,12 @@ package final class StreamCoordinator {
         guard epoch.isValid else { throw PipelineEpochError.missingGeometry }
         server.sentryAdmission.capture(nil)
         server.prepareVideo(epoch)
-        let enc = try HEVCEncoder(width: width, height: height, fps: fps, bitrate: streamBitrate, prioritizeSpeed: prioritizeSpeed,
-                                  software: useSoftwareEncoder)
+        // The user's quality is the cap; the encoder starts at what the devices' links carried
+        // (RateGovernor, H8) and follows them while it runs (`onEncoderPlan`).
+        server.setStreamRate(cap: streamBitrate, fps: fps, prioritizeSpeed: prioritizeSpeed)
+        let enc = try HEVCEncoder(width: width, height: height, fps: fps, bitrate: streamBitrate,
+                                  startingAt: server.encoderPlan(cap: streamBitrate, fps: fps, prioritizeSpeed: prioritizeSpeed),
+                                  prioritizeSpeed: prioritizeSpeed, software: useSoftwareEncoder)
         enc.onHung = { [weak self, weak enc] in
             Task { @MainActor in
                 guard let enc else { return }

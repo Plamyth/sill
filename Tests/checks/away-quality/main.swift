@@ -23,15 +23,31 @@ func check(_ ok: Bool, _ what: String) {
 }
 func eq<T: Equatable>(_ a: T, _ b: T, _ what: String) { check(a == b, "\(what): \(a)" + (a == b ? "" : " (want \(b))")) }
 
-let standard = HostConfig.standard
+// The defaults since 2026-12-17 (H8): Extreme · Retina home and away, the bitrate a cap the encoder
+// runs under (RateGovernor). `standard` below is the starting config of the cases that follow, with the
+// pairs they were written for (Balanced · Retina home, Low · Standard away), so each still says what
+// it did: only these lines are about the defaults.
+let defaults = HostConfig.standard
 
 // MARK: HostConfig
 
-eq(standard.awayBitrate, 4_000_000, "standard: away at Low")
-eq(standard.awayCaptureScale, 1, "standard: away at Standard")
-eq(standard.bitrate, 15_000_000, "standard: home at Balanced, as before")
-eq(standard.captureScale, 2, "standard: home at Retina, as before")
-check(standard.validated() == standard, "standard is valid as it is")
+eq(defaults.awayBitrate, 150_000_000, "standard: away at Extreme")
+eq(defaults.awayCaptureScale, 2, "standard: away at Retina")
+eq(defaults.bitrate, 150_000_000, "standard: home at Extreme")
+eq(defaults.captureScale, 2, "standard: home at Retina, as before")
+eq(defaults.bitrate, QualityPreset.extreme.rawValue, "standard: home at the top preset")
+check(defaults.validated() == defaults, "standard is valid as it is")
+eq(HostConfig.app.awayBitrate, 150_000_000, "app: away at Extreme")
+eq(HostConfig.app.awayCaptureScale, 2, "app: away at Retina")
+eq(HostConfig.app.bitrate, 150_000_000, "app: home at Extreme")
+eq(HostConfig.app.captureScale, 2, "app: home at Retina")
+
+let standard: HostConfig = {
+    var c = HostConfig.standard
+    c.bitrate = 15_000_000; c.captureScale = 2; c.awayBitrate = 4_000_000; c.awayCaptureScale = 1
+    return c
+}()
+check(standard.validated() == standard, "the cases' starting config is valid as it is")
 
 do {
     var c = standard
@@ -671,16 +687,16 @@ do {
 // --audio.
 do {
     let app = HostConfig.app
-    check(!standard.virtualDisplay, "standard (the CLI): the virtual display off")
-    check(!standard.sendAudio, "standard (the CLI): Send Audio off")
+    check(!defaults.virtualDisplay, "standard (the CLI): the virtual display off")
+    check(!defaults.sendAudio, "standard (the CLI): Send Audio off")
     check(app.virtualDisplay, "app (Sill.app): the virtual display on")
     check(app.sendAudio, "app (Sill.app): Send Audio on")
     var sameButTheTwo = app
-    sameButTheTwo.virtualDisplay = standard.virtualDisplay
-    sameButTheTwo.sendAudio = standard.sendAudio
-    check(sameButTheTwo == standard, "app is standard but for the virtual display and Send Audio")
+    sameButTheTwo.virtualDisplay = defaults.virtualDisplay
+    sameButTheTwo.sendAudio = defaults.sendAudio
+    check(sameButTheTwo == defaults, "app is standard but for the virtual display and Send Audio")
     check(app.validated() == app, "app is valid as it is")
-    eq(standard.changes(to: app), "virtual display off → on, send audio off → on", "changes: the two knobs that differ")
+    eq(defaults.changes(to: app), "virtual display off → on, send audio off → on", "changes: the two knobs that differ")
 }
 
 // Send Audio after an update (issue #419): an update keeps what its user had. Coming from 0.5.x (the

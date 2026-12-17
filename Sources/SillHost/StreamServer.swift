@@ -177,6 +177,10 @@ final class StreamServer {
         var withheldThisSecond = 0
         var takenThisSecond = 0
         var judge = LinkJudge()
+        /// The bitrate its link carries under the cap (RateGovernor, H8), closed with the judge's
+        /// second; nil before it is registered. Its median frame age from this second's report.
+        var rate: RateGovernor?
+        var frameAgeThisSecond: Int?
         /// The plain home door's device gate is reading its first message (floor above "0"): not
         /// registered yet. (A TLS door's gate runs in its Door, before the session reaches `serve`.)
         var judging = false
@@ -446,6 +450,9 @@ final class StreamServer {
     /// carried rate is first measured. Called on the network queue, from the once-a-second sweep and
     /// `resetLinks`.
     var onClientLinkChanged: ((NWConnection, LinkJudge.Verdict) -> Void)?
+    /// The encoder's running frame rate and bitrate changed (RateGovernor.plan, H8), with the line for
+    /// the log. Called on the network queue, from the sweep and `setStreamRate`.
+    var onEncoderPlan: ((RateGovernor.Plan, String) -> Void)?
     /// The Mac's pointer (PointerWatch): who moves it, sampled at each tick and, while it moves over
     /// the source and a device is sent it, at the stream's frame rate; every device that is not
     /// moving it is sent where it is (kind 26). Set before `start()`.
@@ -1402,6 +1409,10 @@ final class StreamServer {
         let peer = ObjectIdentifier(client.connection)
         sentryAdmission.register(peer, externalRoute: client.role.isViewer && client.route.encrypted && client.route.pairedName != nil &&
             (client.route.origin == .vpn || client.route.origin == .internet))
+        // Its link starts at the running bitrate when another device streams or one left within
+        // `rateMemory` (a reconnect on a bad link must not start at the cap again), else at the cap.
+        let recent = viewerCount > 0 || client.connectedAt - rateLeftAt <= Self.rateMemory
+        client.rate = RateGovernor(start: recent ? (governedBitrate ?? Int.max) : Int.max)
         clients[peer] = client
         publishScreenDemand()
         if client.role.isViewer { onClientCountChanged?(viewerCount) }
@@ -1754,6 +1765,13 @@ final class StreamServer {
             client.withheldThisSecond = 0
             client.takenThisSecond = 0
             if let verdict = client.judge.close(second) { onClientLinkChanged?(client.connection, verdict) }
+            if rateCap > 0 {
+                let dead = second.taken == 0 && second.waiting > 0 && !second.heard
+                client.rate?.close(RateGovernor.Second(short: LinkJudge.isShort(second), withheld: second.withheld, dead: dead,
+                                                       carriedKbps: client.judge.carriedKbps, frameAgeMs: client.frameAgeThisSecond),
+                                   cap: rateCap)
+            }
+            client.frameAgeThisSecond = nil
             guard !client.evicted else { continue }
             // A part of the Mac's file that waits: the frames' quiet (FileFlow.keyframeWait) is only seen here.
             if client.fileSlot != nil { pumpFileSlot(client) }
@@ -1830,6 +1848,57 @@ final class StreamServer {
             for client in legacy { client.keyframeWanted = false }
             onKeyframeNeeded?()
         }
+        governRate()
+    }
+
+    // MARK: The encoder's bitrate under the cap (RateGovernor, H8)
+    //
+    // The user's quality is the cap; each device's governor follows its own link, and the one encoder
+    // every device shares runs at the highest any of them carries (RateGovernor.encoderTarget), so
+    // one device's bad link never lowers another's picture: that device keeps its own drops and
+    // keyframe waits, as before. With no device watching, the last target is kept for the next.
+
+    /// On `queue`: the stream's bitrate the user picked, at its frame rate; 0 before any stream.
+    private var rateCap = 0
+    /// On `queue`: the stream's frame rate and the Mac's Prioritize speed (RateGovernor.plan).
+    private var rateFps = 60
+    private var rateSpeedFirst = false
+    /// On `queue`: when the last client left.
+    private var rateLeftAt: TimeInterval = 0
+    /// A device that connects within this of the last one leaving starts where it left off.
+    static let rateMemory: TimeInterval = 60
+    private let rateLock = NSLock()
+    /// The encoder's running bitrate; nil before any device governed it. Guarded by `rateLock`.
+    private var rateTarget: Int?
+    private var governedBitrate: Int? { rateLock.lock(); defer { rateLock.unlock() }; return rateTarget }
+
+    /// Thread-safe: what a new encoder at `cap` and `fps` starts at (the running target's plan).
+    func encoderPlan(cap: Int, fps: Int, prioritizeSpeed: Bool) -> RateGovernor.Plan {
+        RateGovernor.plan(target: governedBitrate ?? cap, cap: cap, fps: fps, prioritizeSpeed: prioritizeSpeed)
+    }
+
+    /// The stream's cap, frame rate and Prioritize speed, as the coordinator makes its encoder:
+    /// devices' targets are clamped by a lower cap, and follow a higher one when they were at the old.
+    func setStreamRate(cap: Int, fps: Int, prioritizeSpeed: Bool) {
+        queue.async { [self] in
+            rateCap = cap
+            rateFps = fps
+            rateSpeedFirst = prioritizeSpeed
+            governRate()
+        }
+    }
+
+    /// On `queue`: the encoder's target across watching devices; a change is reported once.
+    private func governRate() {
+        guard rateCap > 0 else { return }
+        let watching = clients.values.filter { $0.catalogSent && $0.connection.state == .ready }.compactMap { $0.rate?.target }
+        guard !watching.isEmpty else { return }
+        let next = RateGovernor.encoderTarget(watching, cap: rateCap)
+        rateLock.lock(); let was = rateTarget ?? rateCap; rateTarget = next; rateLock.unlock()
+        let old = RateGovernor.plan(target: was, cap: rateCap, fps: rateFps, prioritizeSpeed: rateSpeedFirst)
+        let new = RateGovernor.plan(target: next, cap: rateCap, fps: rateFps, prioritizeSpeed: rateSpeedFirst)
+        guard new != old else { return }
+        onEncoderPlan?(new, RateGovernor.line(from: old, to: new, cap: rateCap))
     }
 
     /// When each registered client was last heard from (the header of any message, a ping included),
@@ -1878,6 +1947,7 @@ final class StreamServer {
         client.configuredCraftExchange?.invalidate()
         if client.role.isViewer { pointerWatch?.clientLeft(id) }
         print("Client left: \(client.connection.endpoint)")
+        if viewerCount == 0 { rateLeftAt = Date().timeIntervalSince1970 }
         if client.role.isViewer {
             onClientDisconnected?(client.connection, DarkenPolicy.Departure(byMac: client.endedByMac, heardAgo: Date().timeIntervalSince1970 - client.lastHeardAt, stuckFor: client.pendingBytes > 0 || client.sendFailed ? Date().timeIntervalSince1970 - client.lastProgressAt : 0))
             onClientCountChanged?(viewerCount)
@@ -2511,6 +2581,7 @@ final class StreamServer {
                         let name = SafeText.label(stats.device)
                         client.device = name.isEmpty ? nil : name
                         client.worstFrameAgeSincePrint = max(client.worstFrameAgeSincePrint, stats.frameAgeMaxMs ?? -1)
+                        client.frameAgeThisSecond = stats.frameAgeMs >= 0 ? stats.frameAgeMs : nil
                         client.worstRttSincePrint = max(client.worstRttSincePrint, stats.rttMaxMs ?? -1)
                         // The device's own count, added without overflow (ClientStats.lateSince): two
                         // reports of Int.max within a line's 1.5 s trapped here and ended Sill.
