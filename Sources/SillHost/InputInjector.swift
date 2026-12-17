@@ -114,6 +114,10 @@ final class InputInjector {
             scrollGesture(phase, at: point(x, y, in: rect))
         case .key(let hidUsage, let down, let modifiers):
             key(hidUsage: hidUsage, down: down, modifiers: modifiers, from: device)
+        case .magnify, .rotate:
+            // Pinch and rotate came with the iPad's protocol (Input.swift); this host does not post
+            // them yet and drops them, as the protocol says an older host does.
+            Stats.shared.bump("in.unsupported")
         }
     }
 

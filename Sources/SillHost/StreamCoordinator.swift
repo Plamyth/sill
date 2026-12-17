@@ -732,6 +732,13 @@ package final class StreamCoordinator {
             let id = ObjectIdentifier(connection)
             Task { @MainActor in self?.linkChanged(id, verdict) }
         }
+        // The encoder's running frame rate and bitrate under the user's quality (RateGovernor, H8):
+        // the running session takes them at once (network queue → encoder lock, as the keyframe
+        // request below).
+        server.onEncoderPlan = { [weak self] plan, line in
+            self?.encoderBox.current?.setTarget(plan)
+            print(line)
+        }
         server.onKeyframeNeeded = { [weak self] in
             // Network queue → encoder lock: the next repaint carries the keyframe, or the last frame is
             // re-encoded once the window has been still for 50 ms (HEVCEncoder.requestKeyframe).
@@ -2901,8 +2908,12 @@ package final class StreamCoordinator {
                                width: width, height: height, windowGeometry: windowGeometry)
         guard epoch.isValid else { throw PipelineEpochError.missingGeometry }
         server.prepareVideo(epoch)
-        let enc = try HEVCEncoder(width: width, height: height, fps: fps, bitrate: streamBitrate, prioritizeSpeed: prioritizeSpeed,
-                                  software: useSoftwareEncoder)
+        // The user's quality is the cap; the encoder starts at what the devices' links carried
+        // (RateGovernor, H8) and follows them while it runs (`onEncoderPlan`).
+        server.setStreamRate(cap: streamBitrate, fps: fps, prioritizeSpeed: prioritizeSpeed)
+        let enc = try HEVCEncoder(width: width, height: height, fps: fps, bitrate: streamBitrate,
+                                  startingAt: server.encoderPlan(cap: streamBitrate, fps: fps, prioritizeSpeed: prioritizeSpeed),
+                                  prioritizeSpeed: prioritizeSpeed, software: useSoftwareEncoder)
         enc.onHung = { [weak self, weak enc] in
             Task { @MainActor in
                 guard let enc else { return }
@@ -3155,6 +3166,7 @@ package final class StreamCoordinator {
         case .scrollGesture(let phase, _, _): guard phase == .began else { return }; needsFocus = false
         case .key(_, let down, _): guard down else { return }; needsFocus = true
         case .text: needsFocus = true
+        case .magnify, .rotate: return      // dropped by this host's injector
         }
         let now = CFAbsoluteTimeGetCurrent()
         guard now - lastRaiseCheck > 0.5 else { return }     // a burst of keys or scroll ticks is one check
@@ -4133,6 +4145,7 @@ package final class StreamCoordinator {
         case .scroll, .scrollGesture: return .scroll
         case .key(_, let down, _): return down ? .keyDown : .keyUp
         case .text: return .text
+        case .magnify, .rotate: return .scroll   // a two-finger gesture, as scroll weighs; never injected here
         }
     }
 

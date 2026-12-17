@@ -15,7 +15,9 @@ extension HostConfig {
         let pair = effective(away: away)
         return StreamSettings(maxFPS: maxFPS, bitrate: pair.bitrate, captureScale: Double(pair.captureScale),
                               prioritizeSpeed: prioritizeSpeed, virtualDisplay: virtualDisplay,
-                              directWireless: directWireless, sendAudio: sendAudio)
+                              directWireless: directWireless, sendAudio: sendAudio,
+                              // No Virtual Desktop on this host: nil is "a host without it" (StreamProtocol).
+                              virtualDesktop: nil, virtualDesktopApps: nil)
     }
 
     /// This config with a device's change laid over it; nil fields keep their value. `package`:

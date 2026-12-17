@@ -120,6 +120,8 @@ struct PointerControl {
         switch event {
         case .pointer, .scroll, .scrollGesture: return true
         case .text, .key: return false
+        // Not injected by this host (see InputInjector): as an older host, which cannot decode them.
+        case .magnify, .rotate: return false
         }
     }
 

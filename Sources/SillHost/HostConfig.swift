@@ -102,14 +102,17 @@ package struct HostConfig: Equatable, Sendable {
     /// with --virtual-display, which runs the AppKit loop the display needs. Direct Wireless off in
     /// both (Noah, 2026-09-24): AWDL costs every Wi-Fi stream its steadiness, and a shared network needs
     /// none of it. Remote access and internet access off in both: only the Mac's own user widens
-    /// exposure. 7455 is unassigned at IANA and below the ephemeral range. Away from home, Low ·
-    /// Standard (Noah, 2026-09-25): a slow connection never starts at the home quality. Require
+    /// exposure. 7455 is unassigned at IANA and below the ephemeral range. Home and away both at
+    /// Extreme · Retina (2026-12-17, the user: "최고화질에 레티나로 무조건 될 수 있도록해줘. 기본 값으로
+    /// 잡자"), replacing Balanced at home and Low · Standard away (Noah, 2026-09-25): the bitrate is now
+    /// a cap the encoder runs under, lowered at once while a link cannot carry it and raised back as it
+    /// recovers (RateGovernor, H8), so a slow connection no longer needs a low quality saved. Require
     /// pairing on: a home door that speaks TLS admits only paired devices until the Mac's user says
     /// otherwise. Share clipboard with devices on (2026-10-14): each device has its own switch too.
     /// Send Audio off here; Sill.app's is on since 2026-10-27
     /// (`app`).
-    package static let standard = HostConfig(maxFPS: 120, captureScale: 2, bitrate: 15_000_000,
-                                             awayBitrate: 4_000_000, awayCaptureScale: 1,
+    package static let standard = HostConfig(maxFPS: 120, captureScale: 2, bitrate: 150_000_000,
+                                             awayBitrate: 150_000_000, awayCaptureScale: 2,
                                              prioritizeSpeed: false, virtualDisplay: false, directWireless: false,
                                              remoteAccess: false, remotePort: 7455, internetAccess: false,
                                              requirePairing: true, shareClipboard: true, sendAudio: false,
