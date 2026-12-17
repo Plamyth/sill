@@ -2411,11 +2411,11 @@ struct StreamScreen: View {
                                  },
                                  overPicture: true,
                                  pointerTouch: { [overlay] in overlay.view?.takePointerTouch($0, $1, with: $2) },
-                                 tapClosesMenu: { closeMenuByTap() },
                                  // A palm resting here while the Pencil draws on the picture under it (PenStrokes.Palm, #175) says nothing.
                                  fingersSilent: { client.fingersSilent(strokeBeganAt: $0) },
                                  currentPermit: { client.trackpadPermit },
-                                 captureInputSender: { client.captureSurfaceSender() })
+                                 captureInputSender: { client.captureSurfaceSender() },
+                                 tapClosesMenu: { closeMenuByTap() })
                         .environment(\.trackpadFollow, externalScreenID == nil ? TrackpadFollow() : TrackpadFollow(
                             zoom: { [zoom] in zoom.zoom },
                             follow: { [zoom, client] point in

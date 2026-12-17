@@ -705,11 +705,11 @@ struct PortraitStreamScreen: View {
                              },
                              overPicture: true,
                              pointerTouch: { [overlay] in overlay.view?.takePointerTouch($0, $1, with: $2) },
-                             tapClosesMenu: { [overlay] in overlay.tapClosesMenu?() == true },
                              // A palm resting here while the Pencil draws on the picture under it (PenStrokes.Palm, #175) says nothing.
                              fingersSilent: { client.fingersSilent(strokeBeganAt: $0) },
                              currentPermit: { client.trackpadPermit },
-                             captureInputSender: { client.captureSurfaceSender() })
+                             captureInputSender: { client.captureSurfaceSender() },
+                             tapClosesMenu: { [overlay] in overlay.tapClosesMenu?() == true })
             }
         }
         // Full screen's letterbox is black, as a film's; the panel's own grey otherwise.
