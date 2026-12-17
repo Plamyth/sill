@@ -232,6 +232,8 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// A finger held on the picture: with Hold, Then Drag on (the default), a right click at its lift or a
     /// left drag once it moves; off, a right click at once (TouchHold).
     private var hold = TouchHold()
+    /// A finger along the Mac's Dock (DockScrub): its touch, its stroke, and where its events go.
+    private var dockScrub: (touch: UITouch, stroke: DockScrub, send: (InputEvent) -> Void)?
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -827,6 +829,8 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         guard !(gestureRecognizer === trackpadScroll || gestureRecognizer === wheelScroll
                 || gestureRecognizer === pointerPinch || gestureRecognizer === pointerRotation) else { return false }
         guard allowsRemoteInput else { return false }
+        // A finger along the Mac's Dock is this view's own touch (`touchesBegan`), never a tap, a hold or a scroll.
+        if touch.type == .direct, dockScrub?.touch === touch || landsOnDock(touch) { return false }
         if gestureRecognizer.numberOfTouches == 0 {
             recognizerInputs[ObjectIdentifier(gestureRecognizer)] = capturedSender()
         }
@@ -1226,13 +1230,75 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         // Any new touch stops a coasting flick, the way touching a moving list does on iOS (and
         // before the Pencil clicks on content that is still sliding).
         momentum.stop()
+        dockBegan(touches, with: event)
         guard let touch = Self.pointerTouch(in: touches) else {
             super.touchesBegan(touches, with: event); return
         }
         pointerBegan(touch, with: event)
     }
 
+    // MARK: - A finger along the Mac's Dock (DockScrub)
+
+    /// Whether a finger landing now is the Dock's: the moments it applies, on the Mac's screen in its bottom band.
+    private func landsOnDock(_ touch: UITouch) -> Bool {
+        guard keyboardProxy?.dockScrubs?() == true, allowsRemoteInput, !strokes.silent, !palm,
+              let p = normalized(touch.location(in: self), clamped: false) else { return false }
+        return DockScrub.lands(applies: true, y: p.y)
+    }
+
+    private func dockSend(_ events: [DockScrub.Event], _ send: (InputEvent) -> Void) {
+        for e in events {
+            switch e {
+            case .move(let x, let y): send(.pointer(.move, x: x, y: y))
+            case .leftDown(let x, let y): forgetTyped(); send(.pointer(.leftDown, x: x, y: y))
+            case .leftUp(let x, let y): send(.pointer(.leftUp, x: x, y: y))
+            }
+        }
+    }
+
+    /// One finger alone landing in the band starts a stroke along the Dock: the pointer goes there at once. A second
+    /// finger gives it up (no click): the touch goes on as two fingers would.
+    private func dockBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
+        let fingers = touches.filter { $0.type == .direct }
+        guard !fingers.isEmpty else { return }
+        if dockScrub != nil {
+            dockScrub = nil
+            #if DEBUG
+            print("dock: another finger, given up")
+            #endif
+            return
+        }
+        let down = event?.allTouches?.filter { $0.type == .direct && $0.phase != .ended && $0.phase != .cancelled }.count ?? fingers.count
+        guard fingers.count == 1, down == 1, let touch = fingers.first, landsOnDock(touch),
+              let p = normalized(touch.location(in: self), clamped: false),
+              let (stroke, events) = DockScrub.begin(applies: true, x: p.x, y: p.y) else { return }
+        let send = capturedSender()
+        setOwnPointer(nil, .none)
+        dockScrub = (touch, stroke, send)
+        #if DEBUG
+        print(String(format: "dock: a finger at %.3f, %.3f: the pointer there", p.x, p.y))
+        #endif
+        dockSend(events, send)
+    }
+
+    private func dockMoved(_ touches: Set<UITouch>) {
+        guard var d = dockScrub, touches.contains(d.touch), let p = normalized(d.touch.location(in: self), clamped: true) else { return }
+        let events = d.stroke.moved(x: p.x, y: p.y)
+        dockScrub = d
+        dockSend(events, d.send)
+    }
+
+    private func dockEnded(_ touches: Set<UITouch>, cancelled: Bool) {
+        guard let d = dockScrub, touches.contains(d.touch) else { return }
+        dockScrub = nil
+        #if DEBUG
+        print("dock: lifted " + (cancelled ? "(cancelled): no click" : d.stroke.givenUp ? "far above the Dock: no click" : "on the Dock: a click"))
+        #endif
+        if !cancelled { dockSend(d.stroke.ended(), d.send) }
+    }
+
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
+        dockMoved(touches)
         guard let touch = ownedPointerTouch(in: touches) else {
             super.touchesMoved(touches, with: event); return
         }
@@ -1244,6 +1310,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         let fingers = touches.filter { $0.type == .direct }.count
         if fingers > 0 { recordPencilBoundary("finger-ended-\(fingers)") }
         #endif
+        dockEnded(touches, cancelled: false)
         guard let touch = ownedPointerTouch(in: touches) else {
             super.touchesEnded(touches, with: event); return
         }
@@ -1255,6 +1322,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         let fingers = touches.filter { $0.type == .direct }.count
         if fingers > 0 { recordPencilBoundary("finger-cancelled-\(fingers)") }
         #endif
+        dockEnded(touches, cancelled: true)
         guard let touch = ownedPointerTouch(in: touches) else {
             super.touchesCancelled(touches, with: event); return
         }
@@ -2296,6 +2364,9 @@ final class InputOverlayProxy {
     /// (LockedMouse), and the input view leaves iPadOS's pointer touches, hover and scroll events alone, so nothing
     /// goes twice.
     var pointerLocked = false
+    /// A finger landing in the band along the bottom of the Mac's screen is the Mac's pointer along its Dock
+    /// (DockScrub): an iPad's main screen with Sill's menu away (PointerLockPolicy.wants's moments).
+    var dockScrubs: (() -> Bool)?
 
     /// The Keyboard button (and the portrait key row's keyboard cap).
     func toggleKeyboard() { change("the Keyboard button") { $0.toggled() } }

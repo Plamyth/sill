@@ -938,6 +938,7 @@ struct StreamScreen: View {
         .onAppear {
             overlay.onSillMenu = { summonSillMenu() }
             overlay.tapClosesMenu = { closeMenuByTap() }
+            overlay.dockScrubs = { PointerLockPolicy.wants(pointerLockSituation) }
         }
         // The stream rate follows the panel (`StreamClient.wantedFPS`): re-send when Low Power Mode
         // toggles or the screen's mode changes. Both notifications can arrive off the main thread.
@@ -975,6 +976,7 @@ struct StreamScreen: View {
             // The proxy holds this closure, and the closure this screen (and so the proxy): let it go.
             overlay.onSillMenu = nil
             overlay.tapClosesMenu = nil
+            overlay.dockScrubs = nil
             lockedMouse.setActive(false)
             overlay.pointerLocked = false
             // Shake to Undo back for the rest of the app, should this screen go while hidden.
