@@ -5,8 +5,10 @@ import os, subprocess, sys, tempfile
 ROOT = sys.argv[1]; HERE = os.path.dirname(os.path.abspath(__file__))
 H = "Sources/SillHost/"
 MUTANTS = [
-    ("AQ1 standard away at Balanced", H + "HostConfig.swift", "awayBitrate: 4_000_000, awayCaptureScale: 1,", "awayBitrate: 15_000_000, awayCaptureScale: 1,"),
-    ("AQ2 standard away at Retina", H + "HostConfig.swift", "awayBitrate: 4_000_000, awayCaptureScale: 1,", "awayBitrate: 4_000_000, awayCaptureScale: 2,"),
+    ("AQ1 standard away at Balanced", H + "HostConfig.swift", "awayBitrate: 150_000_000, awayCaptureScale: 2,", "awayBitrate: 15_000_000, awayCaptureScale: 2,"),
+    ("AQ2 standard away at Standard", H + "HostConfig.swift", "awayBitrate: 150_000_000, awayCaptureScale: 2,", "awayBitrate: 150_000_000, awayCaptureScale: 1,"),
+    ("AQ40 standard home at Balanced", H + "HostConfig.swift", "captureScale: 2, bitrate: 150_000_000,", "captureScale: 2, bitrate: 15_000_000,"),
+    ("AQ41 standard home at Standard", H + "HostConfig.swift", "captureScale: 2, bitrate: 150_000_000,", "captureScale: 1, bitrate: 150_000_000,"),
     ("AQ3 the away bitrate unbounded", H + "HostConfig.swift", "        c.awayBitrate = min(max(awayBitrate, 1_000_000), 200_000_000)\n", ""),
     ("AQ4 the away scale from the home one", H + "HostConfig.swift", "c.awayCaptureScale = awayCaptureScale >= 1.5 ? 2 : 1", "c.awayCaptureScale = captureScale >= 1.5 ? 2 : 1"),
     ("AQ5 effective swapped", H + "HostConfig.swift", "away ? (awayBitrate, awayCaptureScale) : (bitrate, captureScale)", "away ? (bitrate, captureScale) : (awayBitrate, awayCaptureScale)"),
@@ -39,8 +41,8 @@ MUTANTS = [
     ("AQ21 a device's Send Audio named as refused", H + "DeviceSettings.swift", "        var refused: [String] = []\n",
      '        var refused: [String] = c.sendAudio != nil ? ["send audio (set on this Mac only)"] : []\n'),
     ("AQ22 only a device's Send Audio on taken", H + "DeviceSettings.swift", "sendAudio: c.sendAudio)", "sendAudio: c.sendAudio == true ? true : nil)"),
-    ("AQ23 a device never sees Send Audio on", H + "DeviceSettings.swift", "directWireless: directWireless, sendAudio: sendAudio)",
-     "directWireless: directWireless, sendAudio: false)"),
+    ("AQ23 a device never sees Send Audio on", H + "DeviceSettings.swift", "directWireless: directWireless, sendAudio: sendAudio,",
+     "directWireless: directWireless, sendAudio: false,"),
     ("AQ24 Send Audio's change unnamed", H + "HostConfig.swift", 'if sendAudio != new.sendAudio { parts.append(', 'if false { parts.append('),
     ("AQ25 a device's Send Audio laid over nothing", H + "DeviceSettings.swift", "        if let v = change.sendAudio { c.sendAudio = v }\n", ""),
     ("AQ26 a device's Send Audio dropped away from home", H + "DeviceSettings.swift", "        rest.captureScale = nil\n",

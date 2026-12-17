@@ -114,6 +114,12 @@ final class InputInjector {
             scrollGesture(phase, at: point(x, y, in: rect))
         case .key(let hidUsage, let down, let modifiers):
             key(hidUsage: hidUsage, down: down, modifiers: modifiers, from: device)
+        case .magnify(let phase, let x, let y, let amount):
+            pinch(.magnify, phase, at: point(x, y, in: rect), value: amount, from: device)
+        case .rotate(let phase, let x, let y, let degrees):
+            pinch(.rotate, phase, at: point(x, y, in: rect), value: degrees, from: device)
+        case .globe(let hidUsage):
+            globe(hidUsage: hidUsage)
         }
     }
 
@@ -165,6 +171,14 @@ final class InputInjector {
         case .rightMouseUp: what = "right mouse up"
         case .rightMouseDragged: what = "right mouse drag"
         case .scrollWheel: what = Self.scrollTestText(event)
+        case Self.gestureEventType:
+            // A pinch or a turn (`postGesture`): its value, its phase (1 began, 2 changed, 4 ended) and where.
+            let rotate = event.getIntegerValueField(Self.gestureSubtypeField) == Self.subtype(.rotate)
+            what = rotate ? "rotate \(event.getDoubleValueField(Self.rotationField))"
+                : "magnify \(event.getDoubleValueField(Self.magnificationField))"
+            print("Test input: \(what) (phase \(event.getIntegerValueField(Self.gesturePhaseField))) "
+                  + "at \(Int(event.location.x.rounded())),\(Int(event.location.y.rounded()))")
+            return
         default: what = "event \(event.type.rawValue)"
         }
         // A button's event says where it goes: a button's up with no source goes where the pointer is.
@@ -205,6 +219,94 @@ final class InputInjector {
         guard synthetic else { return (false, "SILL_TEST_INPUT_LOG ignored: only a --synthetic host takes it.") }
         guard value == "1" else { return (false, "SILL_TEST_INPUT_LOG=\(value) ignored: 1 turns it on.") }
         return (true, "Test input log: each event this host would post is printed; a --synthetic host posts none.")
+    }
+
+    // MARK: A pinch and a turn (PinchGestures)
+
+    /// The trackpad's magnify and rotate gestures have no public CGEvent constructor. Each is the window
+    /// server's gesture event (NSEventTypeGesture, 29) with its subtype (8 magnify, 5 rotate), its value
+    /// (field 113, the magnification; field 114, the turn in degrees) and a phase around it (field 132:
+    /// 1 began, 2 changed, 4 ended), the fields AppKit reads for `NSEvent.magnification` and
+    /// `NSEvent.rotation`. Private numbers, ported from upstream Sill (PR #261 by mrandika, aa81e434);
+    /// the magnify's were tried there on macOS 27.2 (Maps, Safari, Figma), the rotate's are the same
+    /// table's. Open-source code agrees on the type and the zoom subtype: AXElements' CGEventAdditions.h
+    /// (kCGEventGesture 29) and WebKit's event synthesis (bug 225788: kCGEventGestureHIDType set to 8,
+    /// kIOHIDEventTypeZoom). Field 110, 113, 114 and 132 rest on the upstream author's runs; 5 is
+    /// kIOHIDEventTypeRotation in IOHIDEventTypes.h.
+    private static let gestureEventType = CGEventType(rawValue: 29)!
+    private static let gestureSubtypeField = CGEventField(rawValue: 110)!
+    private static let magnificationField = CGEventField(rawValue: 113)!
+    private static let rotationField = CGEventField(rawValue: 114)!
+    private static let gesturePhaseField = CGEventField(rawValue: 132)!
+    private static func subtype(_ kind: PinchGestures.Kind) -> Int64 { kind == .magnify ? 8 : 5 }
+    private static func phaseValue(_ phase: PinchPhase) -> Int64 {
+        switch phase { case .began: return 1; case .changed: return 2; case .ended: return 4 }
+    }
+    /// What a device's pinch and turn have open on the Mac, and where (PinchGestures, pure).
+    private var pinches = PinchGestures()
+    private var pinchWatchdog: Task<Void, Never>?
+    /// When the window server will not make a gesture event, the pinch zooms by ⌘= and ⌘- instead
+    /// (PinchGestures.KeyZoom). The device does not zoom its own picture as well: it gives its pinch to
+    /// the Mac whenever this host says `pinch`, so the zoom happens once, here.
+    private var keyZoom = PinchGestures.KeyZoom()
+    private var pinchDevice: KeyStrokes.Device?
+
+    /// One event of a device's pinch or turn: the pointer under it first when it begins, then its gesture
+    /// event, every event of one gesture where it began (PinchGestures).
+    private func pinch(_ kind: PinchGestures.Kind, _ phase: PinchPhase, at location: CGPoint, value: Double,
+                       from device: KeyStrokes.Device) {
+        Stats.shared.bump("in.pinchPhase")
+        pinchDevice = device
+        let step = pinches.apply(kind, phase, value: value, at: location, pointer: pointerNow())
+        if let to = step.movePointerTo { pointer(.move, at: to, from: device) }
+        for p in step.posts { postGesture(p) }
+        rearmPinchWatchdog()
+    }
+
+    /// The gesture event for `p`, or nil where the window server does not keep its private type.
+    private func gestureEvent(_ p: PinchGestures.Post) -> CGEvent? {
+        guard let event = CGEvent(source: source) else { return nil }
+        event.type = Self.gestureEventType
+        guard event.type == Self.gestureEventType else { return nil }
+        event.location = p.at
+        event.setIntegerValueField(Self.gestureSubtypeField, value: Self.subtype(p.kind))
+        event.setIntegerValueField(Self.gesturePhaseField, value: Self.phaseValue(p.phase))
+        event.setDoubleValueField(p.kind == .magnify ? Self.magnificationField : Self.rotationField, value: p.value)
+        return event
+    }
+
+    private func postGesture(_ p: PinchGestures.Post) {
+        guard let event = gestureEvent(p) else { zoomByKeys(p); return }
+        watch?.sillMoved(to: p.at)   // before the post, as every pointer and scroll event (`watch`)
+        lastPointerLocation = p.at
+        if post(event) { Stats.shared.bump(p.kind == .magnify ? "in.magnify" : "in.rotate") }
+    }
+
+    /// The fallback: a pinch's magnification as ⌘= (larger) and ⌘- (smaller), one stroke per
+    /// `KeyZoom.step` of it. A turn has no key, and is dropped.
+    private func zoomByKeys(_ p: PinchGestures.Post) {
+        guard p.kind == .magnify else { Stats.shared.bump("in.rotateNoGesture"); return }
+        let strokes = keyZoom.apply(p.phase, p.value)
+        guard strokes != 0, let device = pinchDevice else { return }
+        let usage: UInt16 = strokes > 0 ? 0x2E : 0x2D   // HID: Keyboard = and +, Keyboard - and _
+        for _ in 0..<abs(strokes) {
+            key(hidUsage: usage, down: true, modifiers: KeyStrokes.command, from: device)
+            key(hidUsage: usage, down: false, modifiers: KeyStrokes.command, from: device)
+        }
+        Stats.shared.bump("in.magnifyByKeys")
+    }
+
+    /// `PinchGestures.idleTimeout` with no event while a gesture is open: it ends there (a device that
+    /// dropped off mid-pinch). Main actor, inherited from this method, as the scroll watchdog's.
+    private func rearmPinchWatchdog() {
+        pinchWatchdog?.cancel()
+        guard pinches.isOpen else { pinchWatchdog = nil; return }
+        pinchWatchdog = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: UInt64(PinchGestures.idleTimeout * 1_000_000_000))
+            guard !Task.isCancelled, let self, self.pinches.isOpen else { return }
+            for p in self.pinches.idle() { self.postGesture(p) }
+            Stats.shared.bump("in.pinchTimeout")
+        }
     }
 
     // MARK: Pointer
@@ -341,6 +443,11 @@ final class InputInjector {
     ///
     /// A boundary with no delta inside it (a gesture that never moved) posts nothing, so the Mac
     /// never sees an Ended without its Began.
+    ///
+    /// A two-finger swipe sideways is this same gesture with its delta on axis 2 (`wheel2`, dx): a
+    /// continuous, phased, horizontal scroll, which is what AppKit's `trackSwipeEvent` takes for
+    /// Safari's back and forward when the Mac's "Swipe between pages" is "Scroll left or right with
+    /// two fingers" (its default), past a page's left or right edge (H9; measured on the Mac later).
     private enum ScrollState {
         case idle                     // bare wheel deltas: an older client, or a lone tick
         case gesture(begun: Bool)     // fingers down; begun once the Began event is out
@@ -552,9 +659,12 @@ final class InputInjector {
         if right.owner == device { pointer(.rightUp, at: pointerNow(), from: device) }
     }
 
-    /// The host is going: every key any device holds down goes up (KeyStrokes.releaseAll), then a
-    /// button still down, where the pointer is, so nothing a device pressed outlives Sill on the Mac.
+    /// The host is going: a pinch or a turn a device left open ends (PinchGestures.releaseAll), every key
+    /// any device holds down goes up (KeyStrokes.releaseAll), then a button still down, where the pointer
+    /// is, so nothing a device pressed outlives Sill on the Mac.
     func releaseAll() {
+        for p in pinches.releaseAll() { postGesture(p) }
+        pinchWatchdog?.cancel()
         post(keys.releaseAll(), letGo: true)
         stopRepeating()
         if let device = left.owner { pointer(.leftUp, at: pointerNow(), from: device) }
@@ -725,6 +835,26 @@ final class InputInjector {
         guard posted else { return }
         Stats.shared.bump("in.gesture")
         checkModifiersLeft(chord: flags, before: before)
+    }
+
+    /// A Globe shortcut (`InputEvent.globe`): `KeyStrokes.globe`'s events in order, each made before any is
+    /// posted so the Globe never goes down without its up. A usage with no Mac key (and not 0, the Globe alone)
+    /// posts nothing and is counted.
+    func globe(hidUsage: UInt16) {
+        let companion = hidUsage == 0 ? nil : KeyStrokes.virtualKeys[hidUsage]
+        guard hidUsage == 0 || companion != nil else { Stats.shared.bump("in.unknownKey"); return }
+        let before = CGEventSource.flagsState(.hidSystemState).rawValue
+        let strokes = KeyStrokes.globe(virtualKey: companion, before: before)
+        let events = strokes.compactMap { CGEvent(keyboardEventSource: source, virtualKey: $0.virtualKey, keyDown: $0.down) }
+        guard events.count == strokes.count else { return }
+        for (event, stroke) in zip(events, strokes) {
+            event.flags = CGEventFlags(rawValue: stroke.flags)
+            if stroke.virtualKey == KeyStrokes.globeKey { event.type = .flagsChanged }   // the Function key is a modifier's own event
+        }
+        var posted = false
+        for event in events { posted = post(event) || posted }
+        stopRepeating()
+        if posted { Stats.shared.bump("in.globe") }
     }
 
     /// Said once a run: a chord left modifiers set that were not set before it.

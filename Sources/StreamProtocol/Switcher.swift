@@ -109,11 +109,16 @@ public struct WindowInfo: Codable, Hashable, Identifiable {
     public var bundleID: String
     public var width: Int      // points
     public var height: Int
+    /// Where the window is on its display (MacParity.windowFrames); nil from a host that does not say.
+    public var frame: WindowFrame?
 
-    public init(id: UInt32, title: String, appName: String, bundleID: String, width: Int, height: Int) {
+    public init(id: UInt32, title: String, appName: String, bundleID: String, width: Int, height: Int, frame: WindowFrame? = nil) {
         self.id = id; self.title = title; self.appName = appName; self.bundleID = bundleID
-        self.width = width; self.height = height
+        self.width = width; self.height = height; self.frame = frame
     }
+
+    /// The same window with no place: what a thumbnail's refresh compares, so moving a window costs none.
+    public var withoutFrame: WindowInfo { var copy = self; copy.frame = nil; return copy }
 }
 
 /// An installed app, for the drawer's "All apps" section.
@@ -163,6 +168,10 @@ public struct WindowList: Codable {
     /// covers. A later generation says 2 and goes only to a host that says so. Set after the initializer,
     /// as `keyRepeat`.
     public var pinch: Int?
+    /// What this host gives for the iPad to feel like the Mac itself (`MacParity`: window frames, the Globe
+    /// key, text focus, zoom state, one display's screenshot), each part by its name. Nil from every host
+    /// before it: a device then does without each, as it did. Set after the initializer, as `keyRepeat`.
+    public var macParity: [String]?
     /// What this host takes and sends of the clipboard (kind 32, Clipboard.swift): 1 is text
     /// (`ClipboardPolicy.generation`). Nil from every host before 2026-10-14, and from one whose Share
     /// clipboard with devices is off: a device sends no kind 32 to either. A later generation

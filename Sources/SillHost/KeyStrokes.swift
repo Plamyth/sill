@@ -131,6 +131,25 @@ package struct KeyStrokes: Sendable {
          KeyStroke(virtualKey: virtualKey, down: false, flags: before)]
     }
 
+    /// The Mac's Function key (kVK_Function, the Globe key on a keyboard that has one) and its flag (maskSecondaryFn).
+    package static let globeKey: UInt16 = 63
+    package static let fn: UInt64 = 0x80_0000
+
+    /// A Globe shortcut (`InputEvent.globe`, MacParity.globeKey): the Globe goes down, the companion key goes
+    /// down and up with the fn flag, the Globe goes up; `before` is the HID state table's flags just before
+    /// (what the devices' modifier keys hold, and the Mac's own keyboard), which every event keeps and the last
+    /// one ends with, so the shortcut leaves nothing set (as `chord`). `virtualKey` nil is the Globe pressed alone.
+    package static func globe(virtualKey: UInt16?, before: UInt64) -> [KeyStroke] {
+        let held = before & ~fn
+        var strokes = [KeyStroke(virtualKey: globeKey, down: true, flags: held | fn)]
+        if let virtualKey {
+            strokes.append(KeyStroke(virtualKey: virtualKey, down: true, flags: held | fn))
+            strokes.append(KeyStroke(virtualKey: virtualKey, down: false, flags: held | fn))
+        }
+        strokes.append(KeyStroke(virtualKey: globeKey, down: false, flags: held))
+        return strokes
+    }
+
     /// The ups of `device`'s modifier keys down whose flag `keeping` lacks, `except` left alone: from
     /// 0xE7 down (the right-hand keys, then command, option, shift and control: the reverse of the
     /// order the trackpad presses them in), each with what is held after it.

@@ -301,6 +301,98 @@ struct EdgeDwell: Equatable {
     }
 }
 
+// MARK: - The keyboard's way in
+
+/// ⌃⌥⌘S: the way in and out for Sill's interface from a hardware keyboard, beside the swipe in from the left edge
+/// (docs/ccr-ipad-mac-parity-plan.md, P1). Three modifiers and the S of Sill, so it never collides with a Mac
+/// shortcut a person types into the picture and iPadOS keeps none of it; the stream's input view takes it before
+/// it would go to the Mac, and sends the Mac nothing for the S (InputOverlayView.forward).
+enum SillMenuChord {
+    /// The S key's USB HID usage.
+    static let usage: UInt16 = 0x16
+    /// UIKeyModifierFlags' bits (as `UInt64(key.modifierFlags.rawValue)` has them): ⇧ 0x20000, ⌃ 0x40000, ⌥ 0x80000,
+    /// ⌘ 0x100000. Caps Lock and the keypad's bit never count.
+    private static let counted: UInt64 = 0x20000 | 0x40000 | 0x80000 | 0x100000
+    private static let wanted: UInt64 = 0x40000 | 0x80000 | 0x100000
+
+    static func matches(usage: UInt16, modifiers: UInt64) -> Bool {
+        usage == Self.usage && modifiers & counted == wanted
+    }
+}
+
+// MARK: - Two fingers from the top (the iPad)
+
+/// The iPad's way in and out for Sill's menu by hand (Noah, 2026-12-17): two fingers drawn down from the top edge of
+/// the screen bring it in, two fingers pushed up put it away. Not the left edge any more: on an iPad that edge is
+/// Stage Manager's. Two fingers on the picture are the Mac's scroll, so the way in starts only in a band along the
+/// top (`band`, below the window's top inset): a two-finger drag that lands further down scrolls the Mac as before,
+/// and one that lands in the band never reaches it. While the menu shows, a two-finger push up closes it wherever it
+/// starts (the Mac's scroll gives way then); down or sideways it still scrolls. One finger is never this rule's, and
+/// nothing happens while something is open over the stream (Settings, a drawer, a pull-down).
+///
+/// The recognizer (MenuSwipePan) holds a stroke only while it may still be this one: a landing below the band with the
+/// menu away is let go at once (`holdsAtLanding`), so a tap on the Mac's Dock at the bottom of the screen waits for
+/// nothing. A stroke it holds is judged once its two fingers' middle has moved `judgeAfter` (`judge`), and the menu
+/// comes or goes at the lift past `distance`, or a quick flick past `flickTravel` (`completes`).
+enum TwoFingerMenuSwipe {
+    static let band: Double = 48
+    /// Judged as soon as the swipe in from the left edge is, and let go as soon.
+    static let judgeAfter = EdgeSwipe.judgeAfter
+    static let decideWithin = EdgeSwipe.decideWithin
+    /// How long after the first finger the second may land and still make it two.
+    static let pairWithin: Double = 0.15
+    static let distance: Double = 60
+    static let flickTravel: Double = 20
+    static let flickSpeed: Double = 400
+
+    enum Verdict: Equatable {
+        /// Bring the menu in.
+        case open
+        /// Put it away.
+        case close
+        /// Not the menu's: the Mac's scroll, as before.
+        case macScroll
+        /// Not two fingers, or something open: this rule says nothing.
+        case notApplicable
+    }
+
+    /// The band under a window whose top inset is `topInset`.
+    static func reach(topInset: Double) -> Double { band + max(topInset, 0) }
+
+    /// Whether a finger landing `y` from the window's top is held while the stroke is judged: with the menu away only
+    /// inside the band, so every touch below it (the Mac's Dock included) goes on at once.
+    static func holdsAtLanding(_ level: ChromeLevel, y: Double, band: Double) -> Bool {
+        level == .shown || y <= band
+    }
+
+    /// The stroke's verdict once its fingers' middle has moved `dx`, `dy` (down positive) from where they landed;
+    /// `landingY` is the lower of the two landings, so both must be in the band to open. `hideAllowed`: a hide may
+    /// start (FullScreenPolicy.hideAllowed); `panelOpen`: something is open over the stream.
+    static func judge(_ level: ChromeLevel, hideAllowed: Bool, panelOpen: Bool, onIPad: Bool, fingers: Int,
+                      landingY: Double, band: Double, dx: Double, dy: Double) -> Verdict {
+        guard onIPad, fingers == 2, !panelOpen else { return .notApplicable }
+        switch level {
+        case .hidden:
+            guard landingY <= band else { return .macScroll }
+            return dy > 0 && abs(dx) <= dy ? .open : .macScroll
+        case .shown:
+            guard hideAllowed else { return .notApplicable }
+            return dy < 0 && abs(dx) <= -dy ? .close : .macScroll
+        }
+    }
+
+    /// At the lift: whether the stroke `verdict` judged finishes, by its travel and speed (down positive).
+    static func completes(_ verdict: Verdict, travel: Double, velocity: Double) -> Bool {
+        let t: Double, v: Double
+        switch verdict {
+        case .open: (t, v) = (travel, velocity)
+        case .close: (t, v) = (-travel, -velocity)
+        case .macScroll, .notApplicable: return false
+        }
+        return t >= distance || (t >= flickTravel && v >= flickSpeed)
+    }
+}
+
 // MARK: - When, where, and the words
 
 enum FullScreenPolicy {
@@ -317,8 +409,6 @@ enum FullScreenPolicy {
         var tour = false
         /// Pair This iPad…'s overlay, or an outside link waiting to be confirmed.
         var pairing = false
-        /// The link's line over the stream ("The link can’t keep up…", docs/remote-bundle-plan.md §6.7).
-        var linkLine = false
         /// The locked Mac's cover: locked, another user's, unlocking (LockedMac.Shade).
         var lockCover = false
         /// The off-console view: another user's screen shown anyway, with its line (docs/off-console-plan.md).
@@ -331,8 +421,6 @@ enum FullScreenPolicy {
         case tour = "the tour"
         /// A pairing's code or an outside link's confirmation.
         case pairing = "a pairing"
-        /// The link's line asks for a lower quality, in Settings.
-        case linkLine = "the link's line"
         /// The Mac is locked or another user's: no picture, only its cover, and what to do is in the controls.
         case locked = "the Mac's cover"
         /// The off-console view's line says what the picture is.
@@ -360,7 +448,6 @@ enum FullScreenPolicy {
     static func mustShow(_ s: Situation) -> ShowReason? {
         if s.tour { return .tour }
         if s.pairing { return .pairing }
-        if s.linkLine { return .linkLine }
         if s.lockCover { return .locked }
         if s.offConsoleView { return .offConsoleView }
         if !s.streaming { return .nothingStreams }
@@ -370,8 +457,56 @@ enum FullScreenPolicy {
 
     /// Whether the interface may hide now (Settings › Full Screen): nothing that would bring it straight back,
     /// and nothing open over the stream (the row closes the panel first).
+    /// The screen edges whose system gestures wait for a second swipe while the menu is away (`defersSystemGestures`).
+    /// An iPhone: the left edge, its swipe in. An iPad (build 112): the bottom edge, where the Mac's Dock is: a
+    /// finger along it is the Mac's (DockScrub), and iPadOS's own Dock and home swipe come at the second swipe. The
+    /// top stays the system's: Control Center and the notifications come at once, and two fingers bring the menu in.
+    enum SystemEdge: Hashable { case leading, bottom }
+    static func deferredEdges(hidden: Bool, onIPad: Bool) -> Set<SystemEdge> {
+        guard hidden else { return [] }
+        return onIPad ? [.bottom] : [.leading]
+    }
+
     static func hideAllowed(_ s: Situation) -> Bool {
         mustShow(s) == nil && !s.somethingOpen
+    }
+
+    // MARK: The keyboard's way in
+
+    /// What the Sill chord does from `level`: brings the interface in while it is hidden; puts it away while it
+    /// shows, if a hide may start; nothing while something that would bring it straight back is open.
+    enum Summon: Equatable { case show, hide }
+
+    static func summon(_ level: ChromeLevel, hideAllowed: Bool) -> Summon? {
+        level != .shown ? .show : (hideAllowed ? .hide : nil)
+    }
+
+    // MARK: Closing the menu by hand
+
+    /// Who touched the picture: a finger, or an iPad pointer (a trackpad's or a mouse's click; the Pencil is the
+    /// pointer's too).
+    enum CloseTouch: Equatable { case finger, pointer }
+
+    /// What a tap on the picture does: closes the menu, or goes to the Mac as a click, as it always did.
+    enum TapOutcome: Equatable { case closeMenu, sendToMac }
+
+    /// A tap on the Mac's picture while Sill's menu is open closes the menu and goes no further (an iPad's
+    /// finger only). A pointer's click stays the Mac's: someone with a trackpad or a mouse has ⌃⌥⌘S, and a click
+    /// the Mac never gets is a click lost in the middle of work. While something that would bring the menu
+    /// straight back is open (`hideAllowed` false: a panel, the drawer, a pull-down, the Mac's cover) nothing
+    /// closes, and with the menu hidden a tap is a click as before.
+    static func tap(_ level: ChromeLevel, hideAllowed: Bool, by touch: CloseTouch, onIPad: Bool) -> TapOutcome {
+        onIPad && touch == .finger && level == .shown && hideAllowed ? .closeMenu : .sendToMac
+    }
+
+    // MARK: Put away again
+
+    /// An iPad's interface that came in by itself (`mustShow`: the Mac's cover, a window that does not fill the
+    /// screen, nothing streaming) goes away again the moment nothing needs it. One a person brought in (the
+    /// swipe, ⌃⌥⌘S, Settings) stays until they put it away; `shownByItself` is false for it, and for anything
+    /// they opened over an interface that came by itself.
+    static func putAwayAgain(_ level: ChromeLevel, shownByItself: Bool, _ s: Situation) -> Bool {
+        level == .shown && shownByItself && hideAllowed(s)
     }
 
     // MARK: The shake
@@ -474,7 +609,10 @@ enum FullScreenPolicy {
     enum Copy {
         /// The hint's two lines.
         static let hintTitle = "조작 버튼 숨김"
-        static let hintLine = "왼쪽 가장자리에서 안쪽으로 쓸어넘기면 다시 표시됩니다."
+        static let hintLine = "왼쪽 가장자리에서 안쪽으로 쓸어넘기거나 ⌃⌥⌘S를 누르면 다시 표시됩니다."
+        /// The iPad's: two fingers from the top (TwoFingerMenuSwipe).
+        static let iPadHintLine = "두 손가락으로 화면 위쪽 가장자리에서 아래로 쓸어내리거나 ⌃⌥⌘S를 누르면 다시 표시됩니다."
+        static func hint(onIPad: Bool) -> String { onIPad ? iPadHintLine : hintLine }
         /// VoiceOver, every time it hides.
         static let announcement = "Sill의 조작 버튼이 숨겨졌습니다. ‘조작 버튼 표시’ 동작이나 이스케이프 제스처로 다시 표시할 수 있습니다."
         /// VoiceOver, when they come back.
@@ -487,10 +625,15 @@ enum FullScreenPolicy {
         /// Settings › This iPad › Full Screen.
         static let rowTitle = "전체 화면"
         static let rowHint = "Sill의 조작 버튼을 숨깁니다."
-        static let footnote = "Sill의 조작 버튼을 숨기고 화면만 표시합니다. 왼쪽 가장자리에서 안쪽으로 쓸어넘기면 다시 표시됩니다."
+        static let footnote = "Sill의 조작 버튼을 숨기고 화면만 표시합니다. 왼쪽 가장자리에서 안쪽으로 쓸어넘기거나 ⌃⌥⌘S를 누르면 다시 표시됩니다."
+        static let iPadFootnote = "Sill의 조작 버튼을 숨기고 화면만 표시합니다. " + iPadHintLine
         /// Settings › This iPad › Shake to Show Controls, and the line under it.
         static let shakeTitle = "흔들어서 조작 버튼 표시"
         static func shakeFootnote(device: String) -> String { "\(device)를 흔들어도 조작 버튼이 다시 표시됩니다." }
+        /// The iPad's way to close the open menu: by hand, or ⌃⌥⌘S for a pointer's user.
+        static let closeLine = "열린 메뉴는 두 손가락으로 위로 쓸어올리거나 화면을 한 번 눌러 닫습니다. 트랙패드나 마우스로 누를 때는 Mac에 클릭으로 전달되므로 ⌃⌥⌘S로 닫으세요."
+        /// Settings' line under Full Screen: the iPad's says how to open and close the menu.
+        static func settingsFootnote(onIPad: Bool) -> String { onIPad ? iPadFootnote + " " + closeLine : footnote }
         /// Under the row while Sill's window does not fill the screen.
         static let notOffered = "Sill이 화면 전체를 채울 때 전체 화면을 사용할 수 있습니다."
     }

@@ -390,12 +390,17 @@ final class WindowCatalog {
         let byID = Dictionary(uniqueKeysWithValues: visible.map { ($0.windowID, $0) })
         seenOrder = seenOrder.filter { byID[$0] != nil } + visible.map(\.windowID).filter { !seenOrder.contains($0) }
         let ordered = seenOrder.compactMap { byID[$0] }
+        // Where each window is, on its own display, and in front of which (MacParity.windowFrames): a device that
+        // shows the display knows which title bar its finger is on. A window moving changes its info and so the
+        // list, at most once a poll; its thumbnail does not (`refreshThumbnails` compares `withoutFrame`).
+        let frames = WindowFrames.frames(of: ordered.map { WindowFrames.Place(id: $0.windowID, rect: $0.frame) },
+                                         displays: displays.map { ($0.displayID, $0.frame) }, front: Self.frontToBack())
         let newInfos = ordered.map { w in
             WindowInfo(id: w.windowID,
                        title: w.title ?? "",
                        appName: w.owningApplication?.applicationName ?? "",
                        bundleID: w.owningApplication?.bundleIdentifier ?? "",
-                       width: Int(w.frame.width), height: Int(w.frame.height))
+                       width: Int(w.frame.width), height: Int(w.frame.height), frame: frames[w.windowID])
         }
         windows = ordered
         Stats.shared.windowCount = ordered.count
@@ -405,6 +410,12 @@ final class WindowCatalog {
             onWindowsChanged?(newInfos)
         }
         return true
+    }
+
+    /// The on-screen windows' ids, front to back, as the window server lists them.
+    nonisolated private static func frontToBack() -> [UInt32] {
+        let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return rows.compactMap { ($0[kCGWindowNumber as String] as? NSNumber)?.uint32Value }
     }
 
     private func updateDisplays(_ candidates: [SCDisplay]) {
@@ -574,7 +585,7 @@ final class WindowCatalog {
         for w in windows {
             if Task.isCancelled || withholding { return }   // locked meanwhile: no more captures
             guard let info = infoByID[w.windowID] else { continue }
-            if let stamp = thumbStamps[w.windowID], stamp.info == info, w.windowID != activeWindowID,
+            if let stamp = thumbStamps[w.windowID], stamp.info.withoutFrame == info.withoutFrame, w.windowID != activeWindowID,
                now - stamp.at < Self.staticThumbnailInterval { continue }
             thumbStamps[w.windowID] = (info, now)
             let sf = min(box.width / w.frame.width, box.height / w.frame.height)

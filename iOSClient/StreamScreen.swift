@@ -192,9 +192,13 @@ enum DuoLayout {
 enum IPadViewportSizing {
     static let panelPadding: CGFloat = 8
 
-    static func initialSurface(panel: CGSize, available: CGSize, isPad: Bool) -> CGSize? {
+    /// `room`: the picture's room with Sill's interface hidden (`hiddenRoomSize`), the whole iPad screen, which is
+    /// what the Mac's extended desktop is made as big as: the picture fills the iPad with no margin, whether the
+    /// interface shows later or not. Zero before the screen has measured one: then the panel's own, as before.
+    static func initialSurface(panel: CGSize, available: CGSize, room: CGSize, isPad: Bool) -> CGSize? {
         guard panel.width > 0, panel.height > 0 else { return nil }
         guard isPad else { return panel }
+        if room.width > 0, room.height > 0 { return room }
         guard available.width > 0, available.height > 0 else { return nil }
         guard available.width > available.height else { return panel }
         return CGSize(width: available.width - 2 * panelPadding,
@@ -358,6 +362,10 @@ struct StreamScreen: View {
     @AppStorage(ModifierLock.switchKey) private var holdToLock = ModifierLock.defaultOn
     /// The bar's Keyboard button drives the overlay's first responder through this.
     @State private var overlay = InputOverlayProxy()
+    /// The trackpad or mouse while the pointer is locked (PointerLockPolicy, LockedMouse): held as `overlay` is.
+    @State private var lockedMouse = LockedMouse()
+    /// The system has locked the pointer to this scene (FullScreenEdges' report): GCMouse drives the Mac's pointer.
+    @State private var pointerLocked = false
     /// The viewport text scale remains independent of toolbar controls and survives rotation.
     @State private var textScale: Double? = nil
     /// The thumbnail whose traffic-light submenu is open (held for ThumbnailHold's length, 0.5 s unless
@@ -457,6 +465,16 @@ struct StreamScreen: View {
     @State private var coversScreen = true
     @State private var externalScreenID: ObjectIdentifier?
     @State private var fittingExternalWindow = false
+    /// An iPad's connection starts with Sill's interface away (docs/ccr-ipad-mac-parity-plan.md, P1): the Mac's
+    /// screen fills the iPad, and two fingers down from the top (TwoFingerMenuSwipe) or ⌃⌥⌘S bring the interface (`SillMenuChord`).
+    /// It hides once, as soon as nothing keeps it shown (the tour, a pairing, the Mac's cover, nothing
+    /// streaming), and never again by itself: a person who brought it in keeps it until they put it away. Anything
+    /// of theirs opened first (Settings, the drawer) ends the wait.
+    @State private var autoHidePending = UIDevice.current.userInterfaceIdiom == .pad
+    /// The iPad's interface is shown because `mustShow` brought it in by itself, not a person: it goes away again
+    /// when nothing needs it (`FullScreenPolicy.putAwayAgain`). A person's showing, hiding, or opening something
+    /// over it ends it.
+    @State private var shownByItself = false
     /// The window's safe area while the controls last showed (its status bar's room included): where the swipe
     /// in's preview lays them out, so they land where the shown layout puts them; nil before any was read.
     @State private var shownInsets: FullScreenPolicy.Insets? = nil
@@ -477,7 +495,7 @@ struct StreamScreen: View {
     @AppStorage(FullScreenPolicy.shakeKey) private var shakeShowsControls = true
     /// Pinch (Settings › This iPad, PinchRouting, PR #261): Zoom Picture unless Zoom on ‹Mac› is chosen. Watched to
     /// undo the picture's zoom as fingers' pinch changes hands (`fingersPinch`), and for the tour's pinch row.
-    @AppStorage(PinchRouting.zoomOnMacKey) private var pinchZoomsMac = PinchRouting.zoomOnMacDefault
+    @AppStorage(PinchRouting.zoomOnMacKey) private var pinchZoomsMac = PinchRouting.zoomOnMacDefault(onIPad: UIDevice.current.userInterfaceIdiom == .pad)
     /// Rotate on ‹Mac› (PinchRouting): off unless turned on; for the tour's pinch row.
     @AppStorage(PinchRouting.rotateKey) private var rotateOnMac = PinchRouting.rotateDefault
     /// This screen turned iOS's Shake to Undo off for the app (FullScreenPolicy.shakeToUndoOff), so it is the
@@ -586,8 +604,9 @@ struct StreamScreen: View {
                 // The pointer sprite follows the layout and touch mode: the trackpad's arrow shows in
                 // the laptop layout (unless full screen hides the trackpad) or when Trackpad mode is chosen
                 // (#178), and a rotation or mode change re-renders it at once; the Mac's arrow stays.
+                // Locked, iPadOS draws no pointer: this device's own sprite shows where the locked mouse put it.
                 .onChange(of: TouchMode.showsPointer(isPortrait: duo.isPortrait && !hidden,
-                                                     mode: TouchMode.stored(touchModeRaw)), initial: true) { _, show in
+                                                     mode: TouchMode.stored(touchModeRaw)) || pointerLocked, initial: true) { _, show in
                     client.setPointerLayout(portrait: show)
                 }
                 // The clipboard's chip on screen or not: its 20 s run only while it is, and VoiceOver
@@ -602,7 +621,7 @@ struct StreamScreen: View {
                 }
                 // The hint, the first few times the interface hides: how to bring it back, by the left edge.
                 if hidden, hintShown {
-                    FullScreenHint()
+                    FullScreenHint(onIPad: isPadDevice)
                         .padding(.leading, room.minX + 18)
                         .padding(.trailing, 18)
                         .frame(width: geo.size.width, alignment: .leading)
@@ -717,7 +736,7 @@ struct StreamScreen: View {
             // display gives the picture the status bar's strip in every pose.
             .duoFold(posture, size: geo.size, screen: "stream screen")
             .duoStatusBar(posture, size: geo.size)
-            .modifier(FullScreenSystem(hidden: chromeHidden))
+            .modifier(FullScreenSystem(hidden: chromeHidden, onIPad: isPadDevice))
             .environment(\.externalFit, externalFitAction)
             .environment(\.largerPictureOffered, offersLarger)
             // Whether the Mac takes a pinch, for every trackpad on this screen (TrackpadView: Pinch's Zoom on ‹Mac›).
@@ -745,7 +764,8 @@ struct StreamScreen: View {
                 }
                 .frame(minHeight: 44)
                 .accessibilityIdentifier("restoreExternalWindowControls")
-            } else if !(chromeHidden && externalScreenID != nil) {
+            } else if !isPadDevice, !(chromeHidden && externalScreenID != nil) {
+                // The iPad has no Dock of Sill's: the Mac's own Dock is in its picture (docs/ccr-ipad-mac-parity-plan.md, P1).
                 if !client.dockApps.isEmpty {
                     RemoteDock(client: client)
                         .padding(.horizontal, 18)
@@ -901,7 +921,8 @@ struct StreamScreen: View {
             guard id != externalScreenID else { return }
             if externalScreenID != nil {
                 zoom.reset()
-                showChrome(by: "display changed", person: false)
+                // An event, with nothing that lasts to put the interface away again for: an iPad stays as it is.
+                if isPadDevice { fittingExternalWindow = false } else { showChrome(by: "display changed", person: false) }
             }
             externalScreenID = id
         }
@@ -909,6 +930,15 @@ struct StreamScreen: View {
             if let reason, chrome != .shown || (fittingExternalWindow && reason != .window) {
                 showChrome(by: reason.rawValue, person: false)
             }
+        }
+        // A new iPad connection hides the interface once (`autoHidePending`); something of the person's opened
+        // first ends the wait.
+        .onChange(of: FullScreenPolicy.hideAllowed(fullScreenSituation), initial: true) { _, _ in autoHideInterface() }
+        .onChange(of: fullScreenSituation.somethingOpen) { _, open in if open { autoHidePending = false; shownByItself = false } }
+        .onAppear {
+            overlay.onSillMenu = { summonSillMenu() }
+            overlay.tapClosesMenu = { closeMenuByTap() }
+            overlay.dockScrubs = { PointerLockPolicy.wants(pointerLockSituation) }
         }
         // The stream rate follows the panel (`StreamClient.wantedFPS`): re-send when Low Power Mode
         // toggles or the screen's mode changes. Both notifications can arrive off the main thread.
@@ -943,6 +973,12 @@ struct StreamScreen: View {
         .onDisappear {
             tourWait?.cancel()
             tourWait = nil
+            // The proxy holds this closure, and the closure this screen (and so the proxy): let it go.
+            overlay.onSillMenu = nil
+            overlay.tapClosesMenu = nil
+            overlay.dockScrubs = nil
+            lockedMouse.setActive(false)
+            overlay.pointerLocked = false
             // Shake to Undo back for the rest of the app, should this screen go while hidden.
             if shakeToUndoTurnedOff {
                 UIApplication.shared.applicationSupportsShakeToEdit = true
@@ -958,7 +994,8 @@ struct StreamScreen: View {
     /// What the Mac's report says for the line now: nil while the link keeps up.
     private var linkReportLine: String? {
         let host = client.settings.host
-        return AwayCopy.streamLine(link: host?.link, away: host?.away, mac: client.macName.isEmpty ? "Mac" : client.macName)
+        return AwayCopy.streamLine(link: host?.link, away: host?.away, mac: client.macName.isEmpty ? "Mac" : client.macName,
+                                   onIPad: isPadDevice)
     }
 
     /// Nothing open over the stream: the Settings panel (which has the callout), the drawer, the
@@ -1005,8 +1042,8 @@ struct StreamScreen: View {
         if client.lockView { return linkLineAllowed ? LockedMac.viewLine : nil }
         return shownLinkLine
     }
-    /// The off-console view's line takes three lines at most, the link's two.
-    private var streamLineLines: Int { client.lockView ? 3 : 2 }
+    /// The off-console view's line takes three lines at most, the link's two (an iPad's three: it says how to open Settings too).
+    private var streamLineLines: Int { client.lockView || isPadDevice ? 3 : 2 }
 
     // MARK: Viewport
 
@@ -1026,7 +1063,7 @@ struct StreamScreen: View {
             var nativeSize: Viewport.ExtendedDesktopSize?
             if client.lastViewport == nil {
                 guard let initial = IPadViewportSizing.initialSurface(
-                    panel: panelSize, available: availableSize, isPad: isPadDevice) else { return }
+                    panel: panelSize, available: availableSize, room: hiddenRoomSize, isPad: isPadDevice) else { return }
                 if isPadDevice {
                     nativeSize = .init(width: Double(initial.width), height: Double(initial.height))
                 }
@@ -1570,19 +1607,65 @@ struct StreamScreen: View {
                 let now = FullScreenPolicy.Insets(top: e.top, left: e.left, bottom: e.bottom, right: e.right)
                 windowInsets = now
                 if chrome == .shown { shownInsets = now }
+            },
+            pointerLock: PointerLockPolicy.wants(pointerLockSituation),
+            onPointerLocked: { pointerLockChanged($0) },
+            onIPad: isPadDevice,
+            menuSwipeArmed: chrome != .shown || FullScreenPolicy.hideAllowed(fullScreenSituation),
+            menuContext: {
+                let s = fullScreenSituation
+                return (chrome, FullScreenPolicy.hideAllowed(s) && closesMenuByHand, s.somethingOpen,
+                        Double(windowInsets?.top ?? 0))
+            },
+            onMenuSwipe: { verdict in
+                switch verdict {
+                case .open: showChrome(by: "two fingers down from the top")
+                case .close: if closesMenuByHand { hideChrome(by: "two fingers up") }
+                case .macScroll, .notApplicable: break
+                }
             })
     }
 
+    /// What pointer lock weighs (PointerLockPolicy): the iPad's main scene on its own screen, streaming, Sill's menu
+    /// away and nothing of Sill's open over the picture.
+    private var pointerLockSituation: PointerLockPolicy.Situation {
+        let s = fullScreenSituation
+        return PointerLockPolicy.Situation(onIPad: isPadDevice,
+                                           mainScene: !client.isSecondaryScene && externalScreenID == nil,
+                                           streaming: s.streaming,
+                                           menuHidden: chrome == .hidden,
+                                           somethingOpen: s.somethingOpen || s.tour || s.pairing || canvasPresented || settingsOpen)
+    }
+
+    /// The system locked the pointer to this scene, or let it go: GCMouse drives the Mac's pointer only while it is
+    /// locked; otherwise the input view's touch, hover and scroll paths do, as before (a refusal in Split View or
+    /// Stage Manager included).
+    private func pointerLockChanged(_ locked: Bool) {
+        pointerLocked = locked
+        overlay.pointerLocked = locked
+        if locked {
+            lockedMouse.send = { [client] in client.sendInput($0) }
+            lockedMouse.allowed = { [overlay] in overlay.remoteInputAllowed }
+            lockedMouse.feed = { [client] in let f = client.pointerFeedState; return (f.anchor, f.reseeds) }
+            lockedMouse.pictureSize = { [client] in
+                PictureFit.rect(in: client.displayView.bounds, videoSize: client.videoSize,
+                                screenScale: client.displayView.window?.windowScene?.screen.scale,
+                                pan: client.pictureFillPan).size
+            }
+            lockedMouse.setPointer = { [client] in client.setOwnPointer($0, from: .trackpad) }
+        }
+        lockedMouse.setActive(locked)
+    }
+
     /// What FullScreenPolicy weighs: whether a hide may start, and the interface must come back by itself (the
-    /// tour, a pairing, the link's line, the Mac's cover or off-console view, nothing streaming, the window no
-    /// longer filling the screen).
+    /// tour, a pairing, the Mac's cover or off-console view, nothing streaming, the window no longer filling the
+    /// screen). The link's line is no reason: it shows over the hidden picture by itself (`LinkLineView`).
     private var fullScreenSituation: FullScreenPolicy.Situation {
         FullScreenPolicy.Situation(coversScreen: coversScreen,
                                    streaming: client.active != .none,
                                    somethingOpen: settingsOpen || drawerOpen || menusOpen || windowMenu != nil,
                                    tour: tour != nil,
                                    pairing: overlayShown,
-                                   linkLine: linkReportLine != nil,
                                    lockCover: client.lockShade != nil,
                                    offConsoleView: client.lockView)
     }
@@ -1648,6 +1731,7 @@ struct StreamScreen: View {
             #endif
             return
         }
+        shownByItself = false
         keyboardBeforeHide = keyboardWasUp ?? keyboardShown
         if keyboardShown { overlay.toggleKeyboard() }
         chromeSlides = true
@@ -1675,6 +1759,7 @@ struct StreamScreen: View {
             return
         }
         guard chrome != .shown else { return }
+        shownByItself = !person && isPadDevice && !client.isSecondaryScene
         hintFade?.cancel()
         hintFade = nil
         withAnimation(chromeMotion) {
@@ -1690,6 +1775,39 @@ struct StreamScreen: View {
         #if DEBUG
         print("full screen: shown by \(why)")
         #endif
+    }
+
+    /// An iPad's interface goes away by itself twice: once at the connection, from the first moment nothing keeps it
+    /// shown (`autoHidePending`), and again when what brought it back by itself is gone (`shownByItself`).
+    private func autoHideInterface() {
+        guard !client.isSecondaryScene, harnessSafeArea == nil else { return }
+        if autoHidePending, FullScreenPolicy.hideAllowed(fullScreenSituation) {
+            autoHidePending = false
+            hideChrome(by: "the connection")
+        } else if FullScreenPolicy.putAwayAgain(chrome, shownByItself: shownByItself, fullScreenSituation) {
+            hideChrome(by: "nothing needs it now")
+        }
+    }
+
+    /// ⌃⌥⌘S (SillMenuChord, from the input view): the interface in while it is hidden, away while it shows.
+    private func summonSillMenu() {
+        switch FullScreenPolicy.summon(chrome, hideAllowed: FullScreenPolicy.hideAllowed(fullScreenSituation)) {
+        case .show: showChrome(by: "⌃⌥⌘S")
+        case .hide: hideChrome(by: "⌃⌥⌘S")
+        case nil: break
+        }
+    }
+
+    /// Whether the iPad's hand ways to close the menu apply: an iPad's main scene (the iPhone is as it was).
+    private var closesMenuByHand: Bool { isPadDevice && !client.isSecondaryScene }
+
+    /// A finger's tap on the picture (InputOverlayView, the trackpad over the picture): closes the open menu and goes
+    /// no further. False: the tap is the Mac's click (FullScreenPolicy.tap).
+    private func closeMenuByTap() -> Bool {
+        guard FullScreenPolicy.tap(chrome, hideAllowed: FullScreenPolicy.hideAllowed(fullScreenSituation), by: .finger,
+                                   onIPad: closesMenuByHand) == .closeMenu else { return false }
+        hideChrome(by: "a tap on the picture")
+        return true
     }
 
     /// iOS's Shake to Undo for the app: off only while the interface is hidden and a shake is Sill's
@@ -2284,9 +2402,10 @@ struct StreamScreen: View {
 
             ZStack {
                 // Scaled and moved by the picture's zoom, inside the clip below.
-                ZoomedStreamView(client: client, zoom: zoom)
+                // An iPad's real monitor fills the pane, panned by the Mac's pointer (StreamClient.pictureFillPan).
+                ZoomedStreamView(client: client, zoom: zoom, fills: isPadDevice)
                 // Same frame as the video, so a touch maps straight onto the streamed frame (through the
-                // zoom, StreamZoom.unzoomedPoint).
+                // zoom, StreamZoom.unzoomedPoint, and the fill's pan).
                 InputOverlay(videoSize: client.videoSize,
                              send: { client.sendInput($0) },
                              setOwnPointer: { client.setOwnPointer($0, from: $1) },
@@ -2305,7 +2424,9 @@ struct StreamScreen: View {
                              macHasISOKeys: { ISOKeys.macHasThem(keyRepeat: client.hostKeyRepeat) },
                              readZoom: { [zoom] in zoom.zoom },
                              writeZoom: { [zoom] in zoom.set($0) },
-                             captureInputSender: { client.captureSurfaceSender() })
+                             fillPan: isPadDevice ? { [client] in client.pictureFillPan } : nil,
+                             captureInputSender: { client.captureSurfaceSender() },
+                             magnifierOn: { [client] in client.macMagnifier.on })
                 // Trackpad mode (TouchMode, #178): the whole picture is the Mac's trackpad, over the input view,
                 // which still takes the Pencil, iPadOS's pointer and the keyboard (`pointerTouch`). Its clicks carry
                 // the key row's latch and lock as the input view's touches do: none here, on the device's side (#268).
@@ -2327,7 +2448,16 @@ struct StreamScreen: View {
                                  // A palm resting here while the Pencil draws on the picture under it (PenStrokes.Palm, #175) says nothing.
                                  fingersSilent: { client.fingersSilent(strokeBeganAt: $0) },
                                  currentPermit: { client.trackpadPermit },
-                                 captureInputSender: { client.captureSurfaceSender() })
+                                 captureInputSender: { client.captureSurfaceSender() },
+                                 tapClosesMenu: { closeMenuByTap() },
+                                 // An iPad's filling picture: the pad's strokes measured against what shows (build 113).
+                                 pictureRect: { [client] bounds in
+                                     guard isPadDevice else { return nil }
+                                     let rect = HEVCDisplayView.videoRect(in: bounds, videoSize: client.videoSize,
+                                                                          screenScale: client.displayView.window?.windowScene?.screen.scale,
+                                                                          pan: client.pictureFillPan)
+                                     return rect.isEmpty ? nil : rect
+                                 })
                         .environment(\.trackpadFollow, externalScreenID == nil ? TrackpadFollow() : TrackpadFollow(
                             zoom: { [zoom] in zoom.zoom },
                             follow: { [zoom, client] point in
@@ -2343,6 +2473,8 @@ struct StreamScreen: View {
             // A recording's count and light (#284), over the cover too: it records what the Mac sends.
             .overlay { RecordingLight(client: client, linkLineShown: streamLine != nil) }
             .overlay(alignment: .top) { LinkLineView(text: streamLine, lines: streamLineLines) }
+            // Sill's magnifier on (MacMagnifier): its indicator, a tap turns it off; the first time, where the Mac's switch is.
+            .overlay(alignment: .topTrailing) { MacMagnifierBadge(client: client) }
             // Full screen: the picture as one element for VoiceOver, Switch Control and Voice Control.
             .overlay { HiddenPictureElement(hidden: hidden, mac: client.macName.isEmpty ? "Mac" : client.macName,
                                             show: { showChrome(by: "an assistive technology") }) }
@@ -2591,10 +2723,12 @@ struct IPadToolbarLayout {
         self.buttonWidth = isPad
             ? min(buttonWidth, max(44, (width - CGFloat(baseButtons) * gap - thumbWidth - 16) / CGFloat(baseButtons)))
             : buttonWidth
-        workspaceInline = isPad && MacMenuButton.fits(width: width, buttons: baseButtons + (hasMenus ? 2 : 1),
+        // The iPad's bar has no Menus button (build 112, Noah: "상단바에 앱, 메뉴 이건 없어도될거같고", the Apps
+        // button kept): the Mac's own menu bar is in the picture, and the pointer reaches it. Its room is the Canvas's.
+        workspaceInline = isPad && MacMenuButton.fits(width: width, buttons: baseButtons + 1,
                                                      buttonWidth: self.buttonWidth, gap: gap, thumbWidth: thumbWidth)
-        menusInline = MacMenuButton.fits(width: width, buttons: baseButtons + 1,
-                                        buttonWidth: self.buttonWidth, gap: gap, thumbWidth: thumbWidth)
+        menusInline = !isPad && MacMenuButton.fits(width: width, buttons: baseButtons + 1,
+                                                  buttonWidth: self.buttonWidth, gap: gap, thumbWidth: thumbWidth)
     }
 }
 
@@ -2608,6 +2742,8 @@ struct IPadWorkspaceMenu: View {
     let settingsOpen: Bool
     let openSettings: () -> Void
     let openCanvas: () -> Void
+    var magnifierOn = false
+    var toggleMagnifier: () -> Void = {}
 
     let onOpenChange: (Bool) -> Void
 
@@ -2626,6 +2762,7 @@ struct IPadWorkspaceMenu: View {
         .overlay {
             IPadWorkspaceMenuTrigger(settingsOpen: settingsOpen, openSettings: openSettings,
                 openCanvas: openCanvas,
+                magnifierOn: magnifierOn, toggleMagnifier: toggleMagnifier,
                 openAppUpdate: openAppUpdate,
                 onOpenChange: onOpenChange)
         }
@@ -2639,6 +2776,8 @@ private struct IPadWorkspaceMenuTrigger: UIViewRepresentable {
     let settingsOpen: Bool
     let openSettings: () -> Void
     let openCanvas: () -> Void
+    let magnifierOn: Bool
+    let toggleMagnifier: () -> Void
     let openAppUpdate: () -> Void
     let onOpenChange: (Bool) -> Void
 
@@ -2661,6 +2800,8 @@ private struct IPadWorkspaceMenuTrigger: UIViewRepresentable {
         var actions: [UIMenuElement] = [
             UIAction(title: title, image: UIImage(systemName: "gearshape"), attributes: attributes) { _ in openSettings() },
             UIAction(title: "그림판", image: UIImage(systemName: "pencil.tip.crop.circle"), attributes: attributes) { _ in openCanvas() },
+            UIAction(title: MacMagnifier.buttonTitle, image: UIImage(systemName: "plus.magnifyingglass"),
+                     state: magnifierOn ? .on : .off) { _ in toggleMagnifier() },
             UIAction(title: "업데이트", image: UIImage(systemName: "arrow.down.app"), attributes: attributes) { _ in openAppUpdate() }
         ]
         if let externalFit {
@@ -2672,7 +2813,7 @@ private struct IPadWorkspaceMenuTrigger: UIViewRepresentable {
             actions.append(action)
             actions.append(zoomMenu(externalFit))
         }
-        button.accessibilityLabel = externalFit == nil ? "더 보기. 설정, 그림판, 업데이트" : "더 보기. 설정, 그림판, 업데이트, 외장 맞춤, 영상 확대"
+        button.accessibilityLabel = externalFit == nil ? "더 보기. 설정, 그림판, 돋보기, 업데이트" : "더 보기. 설정, 그림판, 돋보기, 업데이트, 외장 맞춤, 영상 확대"
         if let workspaceControlWindow {
             actions.append(UIAction(title: "공유 제어 창 열기", image: UIImage(systemName: "rectangle.on.rectangle")) { _ in workspaceControlWindow() })
         }
@@ -2739,13 +2880,19 @@ private struct TopBar: View {
                        withAnimation(.easeOut(duration: 0.18)) { drawerOpen.toggle() }
                    })
 
-            WindowStrip(client: client, width: metrics.thumbWidth, height: metrics.thumbHeight,
-                        radius: metrics.thumbRadius, spacing: metrics.thumbSpacing,
-                        pad: metrics.thumbPad, fade: metrics.thumbFade, menuFor: $windowMenu)
-                .frame(width: stripWidth)
-                .tourTarget(.strip, inset: WindowStrip.tourBand(pad: metrics.thumbPad))
-            // The book pose: the fold's band, and nothing on it, between the strip and the buttons.
-            if stripWidth != nil { Spacer(minLength: 0) }
+            // The iPad has no strip of windows: the Mac's own Dock and Mission Control switch them
+            // (docs/ccr-ipad-mac-parity-plan.md, P1); the buttons keep the bar's right side.
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                Spacer(minLength: 0)
+            } else {
+                WindowStrip(client: client, width: metrics.thumbWidth, height: metrics.thumbHeight,
+                            radius: metrics.thumbRadius, spacing: metrics.thumbSpacing,
+                            pad: metrics.thumbPad, fade: metrics.thumbFade, menuFor: $windowMenu)
+                    .frame(width: stripWidth)
+                    .tourTarget(.strip, inset: WindowStrip.tourBand(pad: metrics.thumbPad))
+                // The book pose: the fold's band, and nothing on it, between the strip and the buttons.
+                if stripWidth != nil { Spacer(minLength: 0) }
+            }
 
             // The Mac's menus of the streamed app, next to the thumbnails because they are the picked
             // window's app's. Only while the Mac sent some, and where the bar holds it: with none the
@@ -2777,6 +2924,8 @@ private struct TopBar: View {
                                       spacing: metrics.buttonSpacing, settingsOpen: settingsOpen,
                                       openSettings: { setSettings(!settingsOpen, true) },
                                       openCanvas: openCanvas,
+                                      magnifierOn: client.macMagnifier.on,
+                                      toggleMagnifier: { client.toggleMacMagnifier() },
                                       onOpenChange: workspaceMenuChanged)
                 } else {
                     button(open: settingsOpen, symbol: "gearshape", label: "설정",
@@ -3916,6 +4065,39 @@ extension PhonePortraitLayout.Streaming {
         case .none: self = .nothing
         case .desktop: self = .desktop
         case .window: self = .window
+        }
+    }
+}
+
+/// Sill's magnifier on (MacMagnifier, build 113): a small "돋보기 켜짐 · 끄기" at the picture's top right whose tap turns
+/// the Mac's zoom off; the first time it is on, under it, where the Mac's keyboard shortcut for zoom is turned on.
+private struct MacMagnifierBadge: View {
+    @ObservedObject var client: StreamClient
+    @State private var guideDismissed = false
+
+    var body: some View {
+        if client.macMagnifier.on {
+            VStack(alignment: .trailing, spacing: 6) {
+                Button { client.toggleMacMagnifier(off: true) } label: {
+                    Label(MacMagnifier.indicator, systemImage: "plus.magnifyingglass")
+                        .font(.system(size: 13, weight: .semibold))
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(Capsule().fill(Color.black.opacity(0.72)))
+                        .foregroundStyle(.white)
+                }
+                .accessibilityLabel("돋보기 켜짐. 끄기")
+                if client.macMagnifier.showsGuide && !guideDismissed {
+                    Text(MacMagnifier.guide)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white)
+                        .padding(10)
+                        .frame(maxWidth: 320, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(0.72)))
+                        .onTapGesture { guideDismissed = true }
+                }
+            }
+            .padding(12)
+            .onChange(of: client.macMagnifier.on) { _, _ in guideDismissed = false }
         }
     }
 }

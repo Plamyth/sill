@@ -432,7 +432,9 @@ struct PortraitStreamScreen: View {
         return HStack(spacing: 12) {
             appsButton(width: layout.buttonWidth)
 
-            windowStrip
+            // The iPad has no strip of windows, as in the landscape bar: the Mac's own Dock and Mission Control
+            // switch them (docs/ccr-ipad-mac-parity-plan.md, P1); the buttons keep the bar's right side.
+            if isPad { Spacer(minLength: 0) } else { windowStrip }
 
             // The Mac's menus, as in the landscape bar: only while the Mac sent some.
             if client.menus.hasMenus, layout.menusInline {
@@ -702,7 +704,8 @@ struct PortraitStreamScreen: View {
                              // A palm resting here while the Pencil draws on the picture under it (PenStrokes.Palm, #175) says nothing.
                              fingersSilent: { client.fingersSilent(strokeBeganAt: $0) },
                              currentPermit: { client.trackpadPermit },
-                             captureInputSender: { client.captureSurfaceSender() })
+                             captureInputSender: { client.captureSurfaceSender() },
+                             tapClosesMenu: { [overlay] in overlay.tapClosesMenu?() == true })
             }
         }
         // Full screen's letterbox is black, as a film's; the panel's own grey otherwise.

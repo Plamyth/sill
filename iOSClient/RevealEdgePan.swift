@@ -31,7 +31,7 @@ enum EdgeRecognizers {
     static func waits(_ other: UIGestureRecognizer, for edge: UIGestureRecognizer) -> Bool {
         guard other !== edge, let window = edge.view, let view = other.view, view !== window,
               view.isDescendant(of: window) else { return false }
-        if other is RevealEdgePan || other is UIHoverGestureRecognizer || other is WatchesTouchesOnly { return false }
+        if other is RevealEdgePan || other is MenuSwipePan || other is UIHoverGestureRecognizer || other is WatchesTouchesOnly { return false }
         return other.allowedTouchTypes.contains(NSNumber(value: UITouch.TouchType.direct.rawValue))
     }
 
@@ -220,5 +220,123 @@ final class RevealEdgePan: UIPanGestureRecognizer {
         tracked = nil
         rule = EdgeSwipe()
         began = false
+    }
+}
+
+/// The iPad's two fingers from the top (FullScreenPolicy.swift's TwoFingerMenuSwipe), on Sill's window: down from the
+/// band along the top while the menu is away brings it in, up while it shows puts it away. A pan of two fingers whose
+/// start the rule judges; every other recognizer in the window that takes fingers waits for it (as for the swipe in
+/// from the left edge, `EdgeRecognizers.waits`), but only while it may still be this stroke: with the menu away, a
+/// finger landing below the band lets it go at once, so nothing below waits (the Mac's Dock); a lone finger is let
+/// go once it moves `judgeAfter` or no second came within `pairWithin`; a third finger lets it go. Judged a scroll,
+/// the stroke goes on to the Mac whole.
+final class MenuSwipePan: UIPanGestureRecognizer {
+    /// What the rule weighs, read as the first finger lands: the menu's level, whether a hide may start, whether
+    /// something is open over the stream, and the window's top inset.
+    var context: () -> (level: ChromeLevel, hideAllowed: Bool, panelOpen: Bool, topInset: Double) = { (.shown, false, true, 0) }
+    /// The stroke's verdict (`.open` or `.close`) while it runs; `.notApplicable` otherwise.
+    private(set) var verdict: TwoFingerMenuSwipe.Verdict = .notApplicable
+
+    private var landings: [ObjectIdentifier: CGPoint] = [:]
+    private var firstAt: TimeInterval = 0
+    private var level: ChromeLevel = .shown
+    private var hideAllowed = false
+    private var panelOpen = false
+    private var band: Double = TwoFingerMenuSwipe.band
+    private var clock: Timer?
+
+    override init(target: Any?, action: Selector?) {
+        super.init(target: target, action: action)
+        minimumNumberOfTouches = 2
+        maximumNumberOfTouches = 2
+        allowedTouchTypes = [NSNumber(value: UITouch.TouchType.direct.rawValue)]
+    }
+
+    override func shouldBeRequiredToFail(by other: UIGestureRecognizer) -> Bool { EdgeRecognizers.waits(other, for: self) }
+    override func shouldRequireFailure(of other: UIGestureRecognizer) -> Bool { false }
+
+    private func say(_ what: String) {
+        #if DEBUG
+        print("menu swipe: " + what)
+        #endif
+    }
+
+    override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent) {
+        super.touchesBegan(touches, with: event)
+        guard state == .possible, let view else { return }
+        if landings.isEmpty {
+            let c = context()
+            (level, hideAllowed, panelOpen) = (c.level, c.hideAllowed, c.panelOpen)
+            band = TwoFingerMenuSwipe.reach(topInset: c.topInset)
+            firstAt = touches.first?.timestamp ?? 0
+            clock?.invalidate()
+            clock = Timer.scheduledTimer(withTimeInterval: TwoFingerMenuSwipe.pairWithin, repeats: false) { [weak self] _ in
+                guard let self, self.state == .possible, self.landings.count < 2 else { return }
+                self.letGo("no second finger within \(Int(TwoFingerMenuSwipe.pairWithin * 1000)) ms")
+            }
+        }
+        for touch in touches {
+            let p = touch.location(in: view)
+            guard TwoFingerMenuSwipe.holdsAtLanding(level, y: Double(p.y), band: band), !panelOpen else {
+                letGo(panelOpen ? "something is open" : String(format: "landed %.0f pt down, below the %.0f pt band", p.y, band))
+                return
+            }
+            landings[ObjectIdentifier(touch)] = p
+        }
+        if landings.count > 2 { letGo("a third finger") }
+        else if landings.count == 2, (touches.first?.timestamp ?? 0) - firstAt > TwoFingerMenuSwipe.pairWithin { letGo("the second finger came late") }
+    }
+
+    override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent) {
+        if state == .possible, verdict == .notApplicable, let view {
+            let down = (event.allTouches ?? touches).filter { landings[ObjectIdentifier($0)] != nil && $0.phase != .ended && $0.phase != .cancelled }
+            var dx = 0.0, dy = 0.0
+            for t in down {
+                let p = t.location(in: view), q = landings[ObjectIdentifier(t)]!
+                dx += Double(p.x - q.x); dy += Double(p.y - q.y)
+            }
+            dx /= Double(max(down.count, 1)); dy /= Double(max(down.count, 1))
+            if max(abs(dx), abs(dy)) >= TwoFingerMenuSwipe.judgeAfter {
+                if landings.count < 2 { letGo("one finger moved"); super.touchesMoved(touches, with: event); return }
+                let lowest = Double(landings.values.map(\.y).max() ?? 0)
+                let v = TwoFingerMenuSwipe.judge(level, hideAllowed: hideAllowed, panelOpen: panelOpen, onIPad: true, fingers: 2,
+                                                 landingY: lowest, band: band, dx: dx, dy: dy)
+                if v == .open || v == .close {
+                    verdict = v
+                    clock?.invalidate()
+                    say("two fingers \(v == .open ? "down from the top" : "up"): the menu's")
+                } else {
+                    letGo("judged \(v)")
+                    super.touchesMoved(touches, with: event)
+                    return
+                }
+            } else if let t = touches.first, t.timestamp - firstAt > TwoFingerMenuSwipe.decideWithin {
+                letGo("not judged by \(Int(TwoFingerMenuSwipe.decideWithin * 1000)) ms")
+                super.touchesMoved(touches, with: event)
+                return
+            }
+        }
+        super.touchesMoved(touches, with: event)
+    }
+
+    override func touchesEnded(_ touches: Set<UITouch>, with event: UIEvent) {
+        if state == .possible, verdict == .notApplicable { letGo("lifted before it was judged") }
+        super.touchesEnded(touches, with: event)
+    }
+
+    private func letGo(_ why: String) {
+        guard state == .possible else { return }
+        clock?.invalidate()
+        clock = nil
+        if !landings.isEmpty { say("not the menu's: " + why) }
+        state = .failed
+    }
+
+    override func reset() {
+        super.reset()
+        clock?.invalidate()
+        clock = nil
+        landings = [:]
+        verdict = .notApplicable
     }
 }

@@ -81,6 +81,15 @@ struct HardwareKeyboardPolicy: Equatable {
         override ?? (coalesced || isiOSAppOnMac)
     }
 
+    /// Whether the software keyboard should come up by itself, with no Keyboard button (build 112, Noah: "블루투스
+    /// 키보드가 해제되면 알아서 가상 키보드가 올라오고"): never with a hardware keyboard attached (its keys reach the Mac
+    /// through `automatic`), and without one only while a text field on the Mac has the focus. `macTextFocus` nil:
+    /// the Mac has not said, which no Sill for Mac does yet (StreamProtocol has no such message), so the keyboard
+    /// stays down and the Keyboard button stays on the bar.
+    static func softwareKeyboardWanted(attached: Bool, macTextFocus: Bool?) -> Bool {
+        !attached && macTextFocus == true
+    }
+
     /// The hardware keyboard's hold is wanted: a session's input view in a window, a keyboard attached,
     /// nothing open that takes the keyboard.
     var wantsAutomatic: Bool { onScreen && attached && takers.isEmpty }
@@ -191,6 +200,13 @@ struct HardwareKeyboardPolicy: Equatable {
         if blocksRemoteInput { return [.letGo] }
         return hold == .automatic && !wantsAutomatic ? [.letGo] : []
     }
+
+    /// The app came back to the front, or the input view's window became the key window again (a trip to another
+    /// app, Control Center, a Stage Manager window): a moment like any other, which takes the keyboard for the
+    /// hardware keyboard when it is wanted and nobody holds it. UIKit can refuse a first responder while the
+    /// window is not key yet, and the rule then holds nothing until a moment comes: a keyboard that typed to the
+    /// Mac before the trip must type to it after (docs/ccr-ipad-mac-parity-plan.md, P1).
+    mutating func foregrounded() -> [Action] { takeIfWanted }
 
     /// The current view resigned: let go of here, or another responder took the keyboard (a text field
     /// this rule does not know). Not fought: the next moment above takes it back.

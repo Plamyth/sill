@@ -58,6 +58,9 @@ MUTANTS = [
     ("M29 what was asked ignored: always the keyboard's", "            hold = automatic ? .automatic : .own", "            hold = .automatic"),
     ("M30 a resignation forgets what was held", "        if hold != .none { lastHeld = hold }\n", ""),
     ("M31 a resignation keeps the hold", "        if hold != .none { lastHeld = hold }\n        hold = .none\n", "        if hold != .none { lastHeld = hold }\n"),
+    ("M32 coming back to the front takes nothing", "    mutating func foregrounded() -> [Action] { takeIfWanted }", "    mutating func foregrounded() -> [Action] { [] }"),
+    ("M33 coming back to the front takes it whoever holds it", "    mutating func foregrounded() -> [Action] { takeIfWanted }",
+     "    mutating func foregrounded() -> [Action] { wantsAutomatic ? [.take(automatic: true)] : [] }"),
     # PointerScroll (#130, PR #217)
     ("P1 a pointer scroll goes where the pan's location ran to", "        at = CGPoint(x: location.x - reading.x, y: location.y - reading.y)\n",
      "        at = location\n"),

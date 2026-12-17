@@ -1,3 +1,4 @@
+import ApplicationServices
 import Foundation
 import AppKit
 import Network
@@ -65,6 +66,8 @@ package final class StreamCoordinator {
     private let microphoneIngress = MicrophoneIngress()
     private let microphoneOwner: (any HostMicrophoneOriginalOwner)?
     private let audioPrivacy: HostAudioPrivacy?
+    /// H1 (DockKeeper): the Mac's Dock stays shown while a device is connected. Nil for the CLI and a test host.
+    private let dockKeeper: DockKeeper?
     private lazy var audioHardwareRoutes = AudioHardwareRoutes()
     private var physicalAudioRoutesRetired = false
     private var localAudioReturnDrained = false
@@ -481,7 +484,7 @@ package final class StreamCoordinator {
     package init(config: HostConfig, synthetic: Bool = false, appKitLoop: Bool, remote: RemoteAccess? = nil,
                  homePairing: Bool = false, testHooks: Bool = true, hostVersion: String? = nil,
                  microphoneOwner: (any HostMicrophoneOriginalOwner)? = nil,
-                 audioPrivacy: HostAudioPrivacy? = nil) throws {
+                 audioPrivacy: HostAudioPrivacy? = nil, dockKeeper: DockKeeper? = nil) throws {
         var config = config.validated()
         if !appKitLoop { config.virtualDisplay = false }
         self.config = config
@@ -490,6 +493,9 @@ package final class StreamCoordinator {
         self.hostVersion = hostVersion
         self.microphoneOwner = microphoneOwner
         self.audioPrivacy = synthetic ? nil : audioPrivacy
+        self.dockKeeper = synthetic ? nil : dockKeeper
+        // A record a crash or a force quit left (a device was connected): the Dock goes back as the user had it.
+        self.dockKeeper?.apply(clients: 0).say()
         microphoneReceiver = HostMicrophoneReceiver(provider: synthetic ? nil : microphoneOwner)
         let env = ProcessInfo.processInfo.environment
         let path = PointerTestHooks.pointerPath(synthetic: synthetic, environment: env)
@@ -732,6 +738,13 @@ package final class StreamCoordinator {
             let id = ObjectIdentifier(connection)
             Task { @MainActor in self?.linkChanged(id, verdict) }
         }
+        // The encoder's running frame rate and bitrate under the user's quality (RateGovernor, H8):
+        // the running session takes them at once (network queue → encoder lock, as the keyframe
+        // request below).
+        server.onEncoderPlan = { [weak self] plan, line in
+            self?.encoderBox.current?.setTarget(plan)
+            print(line)
+        }
         server.onKeyframeNeeded = { [weak self] in
             // Network queue → encoder lock: the next repaint carries the keyframe, or the last frame is
             // re-encoded once the window has been still for 50 ms (HEVCEncoder.requestKeyframe).
@@ -798,6 +811,8 @@ package final class StreamCoordinator {
                 let wasEmpty = self.catalog.clientCount == 0
                 // SessionLock looks once a second while someone watches, and at once as the first comes.
                 SessionLock.shared.devices(count)
+                self.dockKeeper?.apply(clients: count).say()
+                if count == 0 { self.stopMacState() } else { self.startMacState() }
                 self.catalog.clientCount = count          // the catalog idles itself at 0
                 if count == 0 { self.cancelSourcePicks() }
                 // Nobody is watching: stop capturing and encoding. The next client picks afresh.
@@ -1603,6 +1618,9 @@ package final class StreamCoordinator {
         case .remoteAudioControl:
             guard let request = Wire.decode(RemoteAudioSubscription.self, from: message.payload) else { return }
             await controlRemoteAudio(request, from: connection)
+        case .screenshotRequest:
+            guard !synthetic, let request = Wire.decode(ScreenshotRequest.self, from: message.payload) else { return }
+            await takeScreenshot(request, for: connection)
         case .keyframeRequest:
             // A device's picture was interrupted (its display layer failed, or iOS stopped it while
             // Sill was away) and waits for a keyframe, which a still window never sends. The encoder
@@ -2901,8 +2919,12 @@ package final class StreamCoordinator {
                                width: width, height: height, windowGeometry: windowGeometry)
         guard epoch.isValid else { throw PipelineEpochError.missingGeometry }
         server.prepareVideo(epoch)
-        let enc = try HEVCEncoder(width: width, height: height, fps: fps, bitrate: streamBitrate, prioritizeSpeed: prioritizeSpeed,
-                                  software: useSoftwareEncoder)
+        // The user's quality is the cap; the encoder starts at what the devices' links carried
+        // (RateGovernor, H8) and follows them while it runs (`onEncoderPlan`).
+        server.setStreamRate(cap: streamBitrate, fps: fps, prioritizeSpeed: prioritizeSpeed)
+        let enc = try HEVCEncoder(width: width, height: height, fps: fps, bitrate: streamBitrate,
+                                  startingAt: server.encoderPlan(cap: streamBitrate, fps: fps, prioritizeSpeed: prioritizeSpeed),
+                                  prioritizeSpeed: prioritizeSpeed, software: useSoftwareEncoder)
         enc.onHung = { [weak self, weak enc] in
             Task { @MainActor in
                 guard let enc else { return }
@@ -3155,6 +3177,8 @@ package final class StreamCoordinator {
         case .scrollGesture(let phase, _, _): guard phase == .began else { return }; needsFocus = false
         case .key(_, let down, _): guard down else { return }; needsFocus = true
         case .text: needsFocus = true
+        case .magnify(let phase, _, _, _), .rotate(let phase, _, _, _): guard phase == .began else { return }; needsFocus = false
+        case .globe: return     // Control Center, Notification Center, Quick Note: the system's, not the streamed window's
         }
         let now = CFAbsoluteTimeGetCurrent()
         guard now - lastRaiseCheck > 0.5 else { return }     // a burst of keys or scroll ticks is one check
@@ -3266,7 +3290,8 @@ package final class StreamCoordinator {
     private func injectorProbePoint(_ event: InputEvent) -> CGPoint? {
         guard let rect = currentSourceRect() else { return nil }
         switch event {
-        case .pointer(_, let x, let y), .scroll(let x, let y, _, _), .scrollGesture(_, let x, let y):
+        case .pointer(_, let x, let y), .scroll(let x, let y, _, _), .scrollGesture(_, let x, let y),
+             .magnify(_, let x, let y, _), .rotate(_, let x, let y, _):
             return InputLanding.point(x: x, y: y, in: rect, displayScale: streamDisplayScale)
         default: return nil
         }
@@ -3652,6 +3677,7 @@ package final class StreamCoordinator {
     package func shutdownForExit() {
         microphoneOwner?.restoreMicrophoneForExit()
         audioPrivacy?.stop()
+        dockKeeper?.apply(clients: 0).say()
         injector.releaseAll()
         server.goodbyeAll(Goodbye(reason: Goodbye.quit), within: 0.1)
         shuttingDown = true
@@ -3670,6 +3696,7 @@ package final class StreamCoordinator {
     package func releaseKeysForExit() {
         microphoneOwner?.restoreMicrophoneForExit()
         audioPrivacy?.stop()
+        dockKeeper?.apply(clients: 0).say()
         injector.releaseAll()
         restoreFits(keeping: nil)
     }
@@ -4133,6 +4160,8 @@ package final class StreamCoordinator {
         case .scroll, .scrollGesture: return .scroll
         case .key(_, let down, _): return down ? .keyDown : .keyUp
         case .text: return .text
+        case .magnify, .rotate: return .scroll   // a two-finger gesture (PinchGestures), as scroll weighs
+        case .globe: return .keyDown             // a shortcut as a key's down and up
         }
     }
 
@@ -4161,6 +4190,87 @@ package final class StreamCoordinator {
         return table
     }
 
+    // MARK: Mac state and one display's screenshot (MacParity, H6 and H7)
+
+    private var macState = MacStateTracker()
+    private var macStateTask: Task<Void, Never>?
+    /// Each connection's screenshot in progress, and when its last began: one at a time, one in two seconds.
+    private var screenshotBusy: Set<ObjectIdentifier> = []
+    private var screenshotAt: [ObjectIdentifier: CFAbsoluteTime] = [:]
+
+    /// While a device is connected the Mac's text focus and Zoom are sampled four times a second, off the main
+    /// actor (an Accessibility call into a wedged app waits up to its 0.2 s timeout), and told to every device when
+    /// they change (`MacStateTracker`). A device that joins is told it all again. Never while the Mac is locked.
+    private func startMacState() {
+        guard !synthetic else { return }
+        macState.reset()
+        guard macStateTask == nil else { return }
+        macStateTask = Task { [weak self] in
+            var tick = 0
+            while !Task.isCancelled {
+                let withZoom = tick % 4 == 0
+                let reading = await Task.detached(priority: .utility) {
+                    (MacProbes.textFocus(), withZoom ? MacProbes.zoom() : (on: nil, hotkeys: nil))
+                }.value
+                guard let self else { return }
+                if !self.lockReading.locked, let state = self.macState.sample(textFocus: reading.0, zoomOn: reading.1.on, zoomHotkeys: reading.1.hotkeys) {
+                    self.server.broadcast(StreamMessage(kind: .macState, timestamp: Date().timeIntervalSince1970,
+                                                        isKeyframe: false, payload: Wire.encode(state)))
+                }
+                tick += 1
+                try? await Task.sleep(nanoseconds: 250_000_000)
+            }
+        }
+    }
+
+    private func stopMacState() {
+        macStateTask?.cancel()
+        macStateTask = nil
+    }
+
+    /// A device's kind 52: one picture of the display it streams at the display's own pixels, saved in the Mac's
+    /// screenshot folder as the Mac's own are, and sent to the device in kind 53. Refused, with its words, while the
+    /// Mac is locked, for a display that is not there, and over one in progress or one in the last two seconds.
+    private func takeScreenshot(_ request: ScreenshotRequest, for connection: NWConnection) async {
+        let id = ObjectIdentifier(connection)
+        func reply(_ result: ScreenshotResult, file: Data = Data()) {
+            server.send(StreamMessage(kind: .screenshotResult, timestamp: Date().timeIntervalSince1970, isKeyframe: false,
+                                      payload: ScreenshotWire.encode(result, file: file)), to: connection)
+        }
+        let now = CFAbsoluteTimeGetCurrent()
+        guard !screenshotBusy.contains(id), now - (screenshotAt[id] ?? 0) >= 2 else {
+            reply(ScreenshotResult(requestID: request.requestID, ok: false, reason: "스크린샷을 이미 찍는 중입니다."))
+            return
+        }
+        guard !lockReading.locked else {
+            reply(ScreenshotResult(requestID: request.requestID, ok: false, reason: "Mac 화면이 잠겨 있습니다."))
+            return
+        }
+        screenshotBusy.insert(id); screenshotAt[id] = now
+        defer { screenshotBusy.remove(id) }
+        let display = request.displayID ?? CGMainDisplayID()
+        switch await MacProbes.screenshot(displayID: display) {
+        case .success(let shot):
+            guard !lockReading.locked else {      // locked while it was taken: nothing of it leaves
+                reply(ScreenshotResult(requestID: request.requestID, ok: false, reason: "Mac 화면이 잠겨 있습니다."))
+                return
+            }
+            guard shot.png.count + 4096 <= ScreenshotWire.maxPayload else {
+                reply(ScreenshotResult(requestID: request.requestID, ok: false, reason: "스크린샷이 너무 커서 iPad로 보내지 못했습니다."))
+                return
+            }
+            let saved = MacProbes.saveScreenshot(shot.png)
+            print("Screenshot for \(deviceName(connection)): display \(display), \(shot.width)x\(shot.height), \(shot.png.count) bytes, "
+                  + (saved.saved ? "saved as \(saved.name)." : "not saved on the Mac."))
+            reply(ScreenshotResult(requestID: request.requestID, ok: true, name: saved.name, width: shot.width, height: shot.height,
+                                   savedOnMac: saved.saved), file: shot.png)
+        case .failure(let why):
+            print("Screenshot for \(deviceName(connection)): display \(display) failed (\(why)).")
+            reply(ScreenshotResult(requestID: request.requestID, ok: false,
+                                   reason: why == .noDisplay ? "그 모니터를 찾지 못했습니다." : "화면 기록 권한이 없어 스크린샷을 찍지 못했습니다."))
+        }
+    }
+
     // MARK: Catalog to clients
 
     private func listMessage(offConsoleView: Bool = false) -> StreamMessage {
@@ -4180,6 +4290,12 @@ package final class StreamCoordinator {
         if var list = Wire.decode(WindowList.self, from: message.payload) {
             list.clipboard = clipboard.advertised
             list.keyRepeat = KeyRepeat.generation
+            // This host takes a two-finger pinch and turn as the Mac's own trackpad gestures (PinchGestures,
+            // H9), so a device whose Pinch is Zoom on ‹Mac› sends them instead of zooming its picture.
+            list.pinch = Pinch.generation
+            // What this Mac gives for an iPad to feel like its own screen (MacParity). Text focus needs Accessibility,
+            // which is asked for elsewhere, never here; without it that one part is left out.
+            list.macParity = synthetic ? nil : MacParity.all.filter { $0 != MacParity.textFocus || AXIsProcessTrusted() }
             let stops = catalog.desktopCandidates
             if !synthetic || catalog.testDisplays != nil, stops.count > 1 {
                 list.desktopDisplays = stops.count

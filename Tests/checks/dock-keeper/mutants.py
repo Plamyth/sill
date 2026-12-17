@@ -1,0 +1,42 @@
+"""H1: each mutant changes DockKeeper.swift in one place and must fail the check (main.swift). usage: mutants.py"""
+import os, subprocess, sys
+SP = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(SP, "..", "..", ".."))
+OUT = os.path.join(ROOT, ".build", "checks", "dock-keeper")
+os.makedirs(OUT, exist_ok=True)
+SRC = os.path.join(ROOT, "Sources/SillHost/DockKeeper.swift")
+orig = open(SRC).read()
+MUTANTS = {
+    "M1 no record before the change": ("guard storeRecord(Record(originalAutohide: true)) else { return .failed(\"the record did not take\") }", ""),
+    "M2 a record for a Dock already shown": ("guard current else { return .unchanged }    // shown already: nothing to change, nothing to restore", ""),
+    "M3 the Dock written before the record": ("guard storeRecord(Record(originalAutohide: true)) else { return .failed(\"the record did not take\") }\n            guard writeAutohide(false) else {",
+                                              "guard writeAutohide(false) else {"),
+    "M4 a failed write keeps its record": ("                _ = storeRecord(nil)                     // the Dock did not change: no record of a change\n", ""),
+    "M5 a second device holds again": ("if record != nil { return .unchanged }      // already holding; the user's own value is in the record", ""),
+    "M6 restore sets autohide off again": ("guard writeAutohide(record.originalAutohide) else", "guard writeAutohide(false) else"),
+    "M7 restore without the record sets autohide on": ("guard let record else { return .unchanged }", "guard let record = Optional(record ?? Record(originalAutohide: true)) else { return .unchanged }"),
+    "M8 record kept after the restore": ("guard storeRecord(nil) else { return .failed(\"the record was not removed\") }", ""),
+    "M9 an unreadable Dock treated as shown": ("guard let current = readAutohide() else { return .failed(\"the Dock's setting cannot be read\") }",
+                                               "let current = readAutohide() ?? false"),
+    "M10 restored reported when it failed": ("guard writeAutohide(record.originalAutohide) else { return .failed(\"the Dock did not take its setting back\") }",
+                                              "_ = writeAutohide(record.originalAutohide)"),
+    "M11 the record removed before the Dock is back": ("guard writeAutohide(record.originalAutohide) else { return .failed(\"the Dock did not take its setting back\") }\n        guard storeRecord(nil)",
+                                                       "guard storeRecord(nil) else { return .failed(\"x\") }\n        guard writeAutohide(record.originalAutohide) else { return .failed(\"the Dock did not take its setting back\") }\n        guard storeRecord(nil)"),
+}
+caught = 0
+for name, (old, new) in MUTANTS.items():
+    if orig.count(old) != 1:
+        print(f"{name}: NOT APPLIED (pattern found {orig.count(old)} times)"); continue
+    path = os.path.join(OUT, "mutant.swift")
+    open(path, "w").write(orig.replace(old, new))
+    b = subprocess.run(["swiftc", "-O", "-package-name", "sill", path, os.path.join(SP, "main.swift"), "-o", os.path.join(OUT, "mutant")],
+                       capture_output=True, text=True)
+    if b.returncode != 0:
+        print(f"{name}: DOES NOT COMPILE\n{b.stderr[:600]}"); continue
+    r = subprocess.run([os.path.join(OUT, "mutant")], capture_output=True, text=True, timeout=300)
+    failed = [l[5:] for l in r.stdout.splitlines() if l.startswith("FAIL")]
+    ok = r.returncode != 0
+    caught += ok
+    print(f"{'caught' if ok else 'MISSED'} {name}: {len(failed)} failing, e.g. {[f[:100] for f in failed[:2]]}")
+print(f"{caught} of {len(MUTANTS)} mutants caught")
+sys.exit(0 if caught == len(MUTANTS) else 1)

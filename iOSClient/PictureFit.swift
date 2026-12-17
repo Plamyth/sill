@@ -14,6 +14,13 @@ import CoreGraphics
 /// window, a desktop larger than the pane, an iPad's) is fitted as before; one that already fills the pane exactly is the
 /// same either way.
 ///
+/// Filling (Noah, 2026-12-17: "the Mac's screen as it is, filling the iPad with no letterbox"): on the iPad's main
+/// scene a real monitor is drawn to fill the pane, as `resizeAspectFill` does, the side that overflows cropped
+/// (the Mac's 1.54:1 monitor on the iPad's 4:3 loses its left and right). A `PicturePan` says which part of the
+/// overflow is shown, and it follows the Mac's pointer (`PictureFit.follow`): the pointer at the picture's edge
+/// brings that edge to the pane's edge, so the Apple menu and the clock, at the Mac's far left and right, can
+/// still be reached. `rect` is the one place that knows, with or without a pan.
+///
 /// One rule for the picture's drawing and for every touch: the stream view's frame (`ZoomedStreamView`), the pointer
 /// sprite (`HEVCDisplayView`) and a touch's place in the picture (`InputOverlay`) all ask `rect`. Pure (CoreGraphics),
 /// checked by Tests/checks/picture-fit.
@@ -36,8 +43,12 @@ enum PictureFit {
     /// The rectangle the picture is drawn in, in `bounds`' coordinates: one for one at the pane's top-left (`oneToOne`),
     /// else the largest of its shape in the pane's middle, as `resizeAspect` draws it. `.zero` while the picture's size
     /// is unknown, so a caller can tell "no video" from "top left".
-    static func rect(in bounds: CGRect, videoSize: CGSize, screenScale: CGFloat?) -> CGRect {
+    ///
+    /// With a `pan` the picture fills the pane instead (`fillRect`): its rect is larger than `bounds` on the overflowing
+    /// axis, and a caller that clips to the pane shows the part the pan says. Nil is the picture as before.
+    static func rect(in bounds: CGRect, videoSize: CGSize, screenScale: CGFloat?, pan: PicturePan? = nil) -> CGRect {
         guard usable(videoSize), usable(bounds.size) else { return .zero }
+        if let pan { return fillRect(in: bounds, videoSize: videoSize, pan: pan) }
         if oneToOne(in: bounds, videoSize: videoSize, screenScale: screenScale), let s = screenScale {
             return CGRect(x: bounds.minX, y: bounds.minY, width: videoSize.width / s, height: videoSize.height / s)
         }
@@ -48,5 +59,67 @@ enum PictureFit {
                       width: size.width, height: size.height)
     }
 
+    // MARK: Filling the pane
+
+    /// How much of the pane's length the pointer must come within, at an edge of what shows, before the pan follows it
+    /// (a tenth of the pane): inside it the picture stays where it is, so a tap in the middle never moves what was tapped.
+    static let edgeBand: CGFloat = 0.1
+
+    /// The size the picture is drawn at when it fills `bounds`: the larger of the two scales, so neither side is short.
+    /// `.zero` while the picture's size is unknown.
+    static func fillSize(in bounds: CGRect, videoSize: CGSize) -> CGSize {
+        guard usable(videoSize), usable(bounds.size) else { return .zero }
+        let scale = max(bounds.width / videoSize.width, bounds.height / videoSize.height)
+        return CGSize(width: videoSize.width * scale, height: videoSize.height * scale)
+    }
+
+    /// The rectangle a filling picture is drawn in: `fillSize`, its origin moved off the pane's top-left by `pan` of
+    /// what overflows each way (0 shows the left or top edge, 1 the right or bottom one). Equal to `bounds` where the
+    /// picture's shape is the pane's, whatever the pan. `.zero` while the picture's size is unknown.
+    static func fillRect(in bounds: CGRect, videoSize: CGSize, pan: PicturePan) -> CGRect {
+        let size = fillSize(in: bounds, videoSize: videoSize)
+        guard size != .zero else { return .zero }
+        let x = min(max(pan.x, 0), 1), y = min(max(pan.y, 0), 1)
+        return CGRect(x: bounds.minX - x * max(0, size.width - bounds.width),
+                      y: bounds.minY - y * max(0, size.height - bounds.height),
+                      width: size.width, height: size.height)
+    }
+
+    /// The pan after the Mac's pointer moved to `cursor` (a fraction of the frame), from the pan it had. Each axis
+    /// alone: the pointer inside the shown part, a band's width from its edges, leaves the pan as it was; closer to an
+    /// edge, or past it, the shown part moves just far enough to put the pointer a band from that edge; and at the
+    /// picture's own edge (0 or 1) the shown part ends there. So only a pointer that goes out toward an edge pans, and
+    /// the pan comes to rest at once: the same pointer again changes nothing.
+    static func follow(_ pan: PicturePan, cursor: CGPoint, in bounds: CGRect, videoSize: CGSize) -> PicturePan {
+        let fill = fillSize(in: bounds, videoSize: videoSize)
+        guard fill != .zero, cursor.x.isFinite, cursor.y.isFinite else { return pan }
+        return PicturePan(x: follow(pan.x, cursor: cursor.x, pane: bounds.width, fill: fill.width),
+                          y: follow(pan.y, cursor: cursor.y, pane: bounds.height, fill: fill.height))
+    }
+
+    private static func follow(_ pan: CGFloat, cursor: CGFloat, pane: CGFloat, fill: CGFloat) -> CGFloat {
+        let over = fill - pane
+        guard over > 0.001 else { return pan }
+        let band = min(edgeBand * pane, pane / 2)
+        let at = min(max(cursor, 0), 1) * fill
+        var start = min(max(pan, 0), 1) * over
+        if at < start + band { start = at - band } else if at > start + pane - band { start = at - pane + band }
+        return min(max(start / over, 0), 1)
+    }
+
+    /// The span a trackpad laid over the picture measures its strokes against (Trackpad mode, build 113): the picture
+    /// as drawn in the pane, `rect`, which a filling picture makes larger than the pane on the axis it overflows; the
+    /// pane itself while there is no picture.
+    static func padSpan(pane: CGSize, picture: CGRect) -> CGSize {
+        picture.width > 0 && picture.height > 0 ? picture.size : pane
+    }
+
     private static func usable(_ s: CGSize) -> Bool { s.width.isFinite && s.height.isFinite && s.width > 0 && s.height > 0 }
+}
+
+/// Which part of a filling picture's overflow shows, per axis: 0 the left or top edge, 1 the right or bottom one, the
+/// middle at first (`PictureFit.fillRect`, `PictureFit.follow`). Nothing stored: it lives with the stream's client.
+struct PicturePan: Equatable {
+    var x: CGFloat = 0.5
+    var y: CGFloat = 0.5
 }

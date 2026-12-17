@@ -127,6 +127,11 @@ struct TrackpadView: UIViewRepresentable {
     var fingersSilent: (TimeInterval) -> Bool = { _ in false }
     var currentPermit: () -> UUID? = { nil }
     var captureInputSender: (() -> (InputEvent) -> Void)? = nil
+    /// Over the picture: a finger's tap that closes the open Sill menu (FullScreenPolicy.tap) instead of clicking.
+    var tapClosesMenu: () -> Bool = { false }
+    /// Over the picture: where the picture is drawn in a pane of the given bounds (PictureFit.rect, with the fill's
+    /// pan), so the pad's strokes are measured against what shows (`TrackpadSurface.pictureSpan`). Nil: the pad's own.
+    var pictureRect: (CGRect) -> CGRect? = { _ in nil }
 
     func makeUIView(context: Context) -> TrackpadSurface {
         let view = TrackpadSurface(frame: .zero, overPicture: overPicture)
@@ -154,6 +159,8 @@ struct TrackpadView: UIViewRepresentable {
         uiView.sendGesture = sendGesture
         uiView.pointerTouch = pointerTouch
         uiView.fingersSilent = fingersSilent
+        uiView.tapClosesMenu = tapClosesMenu
+        uiView.pictureRect = pictureRect
         // Called from a gesture callback, never from inside a SwiftUI update, so the binding write
         // it performs needs no hop to the next runloop turn.
         uiView.onModifiersConsumed = onModifiersConsumed
@@ -168,6 +175,8 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
     var picture = TrackpadFollow()
     var currentPermit: () -> UUID? = { nil }
     var captureInputSender: (() -> (InputEvent) -> Void)?
+    /// `TrackpadView.tapClosesMenu`; read only while `overPicture`.
+    var tapClosesMenu: () -> Bool = { false }
     private var recognizerInputs: [ObjectIdentifier: (InputEvent) -> Void] = [:]
     private var dragSender: ((InputEvent) -> Void)?
     private var previousTap: UUID?
@@ -211,7 +220,27 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
     /// pointer. Pointer motion, two-finger scrolling and its coast all use it.
     var verticalSpan: CGFloat?
     /// `verticalSpan`, or the pad's height.
-    private var ySpan: CGFloat { verticalSpan.flatMap { $0 > 0 ? $0 : nil } ?? bounds.height }
+    private var ySpan: CGFloat {
+        if overPicture, let picture = pictureSpan { return picture.height }
+        return verticalSpan.flatMap { $0 > 0 ? $0 : nil } ?? bounds.height
+    }
+    /// How far a finger travels across the pad for the pointer to cross the frame once (÷ `travel`): the pad's width,
+    /// or over the picture the picture's as drawn (`pictureSpan`).
+    private var xSpan: CGFloat {
+        if overPicture, let picture = pictureSpan { return picture.width }
+        return bounds.width
+    }
+    /// Over the picture, the size the picture is drawn at in this pad's pane (PictureFit.padSpan of the stream
+    /// screen's `pictureRect`): a filling picture is larger than the pane on the side it overflows, so a stroke across
+    /// the pane moves the pointer across what shows, not 1.25 frames, past it by the cropped share (build 113: a 1.54:1
+    /// Mac on a 4:3 iPad went about a seventh too far). Nil before there is a picture, or under the picture.
+    private var pictureSpan: CGSize? {
+        guard let rect = pictureRect(bounds) else { return nil }
+        let span = PictureFit.padSpan(pane: bounds.size, picture: rect)
+        return span.width > 0 && span.height > 0 ? span : nil
+    }
+    /// Where the picture is drawn in a pane of these bounds (`TrackpadView.pictureRect`).
+    var pictureRect: (CGRect) -> CGRect? = { _ in nil }
     /// A three- or four-finger gesture the pad decided, for the Mac (`StreamClient.sendGesture`,
     /// which checks this device's switch and the Mac's `gestures`, and shows the Desktop first while
     /// a window streams). True when it went, which the light tick follows.
@@ -514,7 +543,7 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
         // fingers put it. Only pointer motion: the pad's two-finger scroll is the same either way.
         let following = followsPointer
         let zoom = picture.zoom()
-        let step = StreamZoom.FollowPointer.padStep(CGPoint(x: dx / bounds.width * Self.travel,
+        let step = StreamZoom.FollowPointer.padStep(CGPoint(x: dx / xSpan * Self.travel,
                                                             y: dy / ySpan * Self.travel),
                                                     zoom: zoom, on: following)
         pad.move(dx: Double(step.x), dy: Double(step.y))
@@ -717,7 +746,7 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
         guard bounds.width > 0, bounds.height > 0 else { return }
         catchUp()
         (scrollSender ?? capturedSender())(.scroll(x: cursor.x, y: cursor.y,
-                     dx: dx / bounds.width * scrollFactor, dy: dy / ySpan * scrollFactor))
+                     dx: dx / xSpan * scrollFactor, dy: dy / ySpan * scrollFactor))
     }
 
     /// Closes the gesture and, given a lift-off velocity fast enough to be a flick, coasts. The
@@ -740,7 +769,7 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
                 // Converted to frame fractions exactly as live two-finger deltas are.
                 guard let self, self.bounds.width > 0, self.bounds.height > 0 else { return }
                 send(.scroll(x: at.x, y: at.y,
-                                  dx: step.x / self.bounds.width, dy: step.y / self.ySpan))
+                                  dx: step.x / self.xSpan, dy: step.y / self.ySpan))
             },
             onEnd: { send(.scrollGesture(.momentumEnded, x: at.x, y: at.y)) })
     }
@@ -824,6 +853,7 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
         }
         guard !strokes.silent, !palm, !dragging, !stroke.suppressTap, !tracker.sawSecondFinger else { return }
         let send = sender(for: gesture)
+        if overPicture, tapClosesMenu() { recognizerInputs.removeValue(forKey: ObjectIdentifier(gesture)); return }
         guard padCanPress else { previousTap = nil; return }
         previousTap = landingPermit
         recognizerInputs.removeValue(forKey: ObjectIdentifier(gesture))
@@ -896,7 +926,7 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
     /// The Mac's own pinch, and its turn with Rotate on ‹Mac›, under Zoom on ‹Mac› for a Mac that takes it
     /// (PinchRouting, `.pad`); otherwise `.picture`, which the pad never asks about: its two fingers scroll.
     private func padTarget() -> StreamZoom.Stroke.Target {
-        let zoomOnMac = PinchRouting.zoomOnMacStored
+        let zoomOnMac = PinchRouting.zoomOnMacStored(onIPad: UIDevice.current.userInterfaceIdiom == .pad)
         guard PinchRouting.owner(.pad, zoomOnMac: zoomOnMac, macTakesPinch: macTakesPinch) == .mac else { return .picture }
         return .mac(turns: PinchRouting.turns(.pad, zoomOnMac: zoomOnMac, rotate: PinchRouting.rotateStored, macTakesPinch: macTakesPinch))
     }

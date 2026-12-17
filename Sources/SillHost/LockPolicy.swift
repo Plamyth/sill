@@ -389,7 +389,7 @@ enum LockPolicy {
             case .display: return !allowed(r).display
             case .window: return true
             }
-        case .thumbnail, .appIcon, .appList, .audio, .upstreamAudio, .clipboard, .cursorShape, .macPointer:
+        case .thumbnail, .appIcon, .appList, .audio, .upstreamAudio, .clipboard, .cursorShape, .macPointer, .macState, .screenshotResult:
             return true
         default:
             return false

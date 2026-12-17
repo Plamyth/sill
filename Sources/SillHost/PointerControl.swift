@@ -114,12 +114,13 @@ struct PointerControl {
         now - changedAt <= Self.stillAfter
     }
 
-    /// Whether an input can move the pointer, and so opens the settle: a pointer, scroll or
-    /// scroll-gesture event. Keys and typed text cannot.
+    /// Whether an input can move the pointer, and so opens the settle: a pointer, scroll,
+    /// scroll-gesture, pinch or turn event (a pinch moves the pointer under it as it begins). Keys and
+    /// typed text cannot.
     static func movesPointer(_ event: InputEvent) -> Bool {
         switch event {
-        case .pointer, .scroll, .scrollGesture: return true
-        case .text, .key: return false
+        case .pointer, .scroll, .scrollGesture, .magnify, .rotate: return true
+        case .text, .key, .globe: return false
         }
     }
 
