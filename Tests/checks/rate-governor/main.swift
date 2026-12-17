@@ -43,6 +43,9 @@ eq(run([short(nil), short(nil)]).target, 150_000_000, "without a measure a cut h
 eq(run([short(1_000_000), short(1_000_000)]).target, 255_000_000, "a link that carried more still loses 15 %")
 eq(run([short(300), short(300)]).target, 1_000_000, "the 0.3 Mbps link of 2026-12-17: the 1 Mbps floor")
 eq(run([dead, dead]).target, 150_000_000, "two dead seconds cut")
+eq(run([oneDrop, clean, oneDrop, clean, oneDrop]).target, cap, "a frame withheld now and then never cuts")
+eq(run([oneDrop, oneDrop]).target, cap, "two seconds with a drop: the first is noise, so no cut yet")
+eq(run([oneDrop, oneDrop, oneDrop]).target, cap / 2, "a frame withheld 3 seconds running cuts (2 congested seconds after the first)")
 eq(run([short(20_000), clean, short(20_000)]).target, cap, "short, clean, short: no cut")
 eq(run([short(20_000), short(20_000), short(20_000)]).target, 14_000_000, "a third short second after a cut waits for a fourth")
 eq(run(repeated(short(nil), 4)).target, 75_000_000, "four short seconds without a measure: two cuts")
@@ -213,6 +216,75 @@ eq(RateGovernor.encoderTarget([14_000_000, 21_000_000], cap: cap), 21_000_000, "
 eq(RateGovernor.encoderTarget([], cap: cap), cap, "no device: the cap")
 eq(RateGovernor.encoderTarget([400_000_000], cap: cap), cap, "never past the cap")
 
+// MARK: A remote device's queue, sized to the stream (pacing)
+
+typealias Q = RateGovernor.Pacing
+let extreme = P(fps: 120, bitrate: cap)
+eq(RateGovernor.pacing(P(fps: 60, bitrate: 4_000_000), carriedKbps: nil), RateGovernor.pacingFloor, "Low at 60 fps: the old 256, 128 and 512 KB")
+eq(RateGovernor.pacingFloor, Q(backlog: 262_144, slack: 131_072, hold: 524_288), "the floor is the old fixed sizes")
+let top = RateGovernor.pacing(extreme, carriedKbps: nil)
+eq(top, Q(backlog: 625_000, slack: 312_500, hold: 9_375_000), "Extreme at 120 fps: 2 frames, 1 frame, a quarter second")
+check(top.backlog > 262_144, "…the backlog holds more than one Extreme frame, which the old 256 KB did not")
+eq(RateGovernor.pacing(P(fps: 20, bitrate: 50_000_000), carriedKbps: nil).backlog, 625_000, "20 fps at 50 Mbps: the same frame's share, 2 frames")
+let measured = RateGovernor.pacing(extreme, carriedKbps: 20_000)
+eq(measured, Q(backlog: 262_144, slack: 312_500, hold: 625_000), "a link measured at 20 Mbps: 100 ms of it (floored), 250 ms behind a keyframe")
+check(RateGovernor.pacing(extreme, carriedKbps: 1_000_000).backlog == 625_000, "a measure above the stream never widens it")
+for (b, f) in [(4_000_000, 20), (40_000_000, 60), (cap, 120), (150_000_000, 60)] {
+    let q = RateGovernor.pacing(P(fps: f, bitrate: b), carriedKbps: nil)
+    check(q.backlog >= RateGovernor.pacingFloor.backlog && q.slack >= RateGovernor.pacingFloor.slack && q.hold >= RateGovernor.pacingFloor.hold,
+          "\(b / 1_000_000) Mbps at \(f) fps: never under the floor")
+    let delay = Double(q.backlog) / (Double(b) / 8)
+    check(q.backlog == RateGovernor.pacingFloor.backlog || delay <= 2.0 / Double(f) + 0.0001,
+          "\(b / 1_000_000) Mbps at \(f) fps: a link that keeps up waits at most 2 frames (\(Int(delay * 1000)) ms)")
+}
+
+/// One remote device's queue at 1 ms steps: the encoder hands it frames of `plan`, the link takes
+/// `linkBps`, and a frame that would pass the backlog is withheld (paceRemote's rule, deltas only).
+/// Each second is closed into the governor, as the sweep does, with the carried rate measured once
+/// the link set the pace. Returns the seconds' withheld counts and the plan after each.
+func simulate(seconds: Int, linkBps: Double, pacingOf: (P, Int?) -> Q) -> (withheld: [Int], plans: [P]) {
+    var gov = RateGovernor(start: Int.max)
+    var pending = 0.0, sinceFrame = 0.0
+    var withheld: [Int] = [], plans: [P] = []
+    var plan = extreme
+    var carried: Int?
+    var takenWindow: [Double] = []
+    for _ in 0..<seconds {
+        var w = 0, sent = 0, taken = 0.0, waitedMost = 0.0
+        for _ in 0..<1000 {
+            let step = min(pending, linkBps / 8 / 1000)
+            pending -= step; taken += step
+            sinceFrame += 0.001
+            if sinceFrame >= 1 / Double(plan.fps) - 0.0001 {
+                sinceFrame = 0
+                let frame = Double(plan.bitrate) / 8 / Double(plan.fps)
+                if pending + frame > Double(pacingOf(plan, carried).backlog) { w += 1 } else { pending += frame; sent += 1 }
+            }
+            waitedMost = max(waitedMost, pending)
+        }
+        if pending >= 16 * 1024 { takenWindow.append(taken) }
+        takenWindow = Array(takenWindow.suffix(5))
+        carried = takenWindow.count >= 3 ? Int(takenWindow.reduce(0, +) / Double(takenWindow.count) * 8 / 1000) : nil
+        let isShort = w >= 3 && 10 * w >= sent + w
+        let age = Int(pending / (linkBps / 8) * 1000) + 40
+        gov.close(S(short: isShort, withheld: w, dead: false, carriedKbps: carried, frameAgeMs: age), cap: cap)
+        plan = RateGovernor.plan(target: gov.target, cap: cap, fps: 120, prioritizeSpeed: false)
+        withheld.append(w); plans.append(plan)
+    }
+    return (withheld, plans)
+}
+let good = simulate(seconds: 30, linkBps: 400_000_000, pacingOf: RateGovernor.pacing)
+eq(good.withheld.reduce(0, +), 0, "a 400 Mbps link at Extreme · 120 fps: no frame withheld")
+eq(good.plans.last, extreme, "…and the stream stays at the cap")
+let fixed = simulate(seconds: 30, linkBps: 400_000_000, pacingOf: { _, _ in RateGovernor.pacingFloor })
+check(fixed.withheld.reduce(0, +) > 0 && fixed.plans.last != extreme,
+      "the old fixed 256 KB on the same link: frames withheld, the stream held under the cap (\(fixed.plans.last!))")
+let narrow = simulate(seconds: 30, linkBps: 20_000_000, pacingOf: RateGovernor.pacing)
+let firstCut = narrow.plans.firstIndex { $0 != extreme }
+check(firstCut.map { $0 <= 2 } ?? false, "a 20 Mbps link: the larger queue still lets the governor cut within 3 s (second \(firstCut.map { $0 + 1 } ?? -1))")
+check(narrow.plans.suffix(10).allSatisfy { $0.bitrate <= 20_000_000 }, "…and the last 10 s fit the link: \(narrow.plans.last!)")
+check(narrow.withheld.suffix(10).reduce(0, +) <= 2, "…with at most 2 frames withheld in them: \(Array(narrow.withheld.suffix(10)))")
+
 // MARK: A model against random runs
 
 var rng = SystemRandomNumberGenerator()
@@ -229,7 +301,7 @@ for _ in 0..<20_000 {
         m.close(s, cap: runCap)
         let congested = s.short || s.dead
         var ok = m.target >= min(RateGovernor.floor, runCap) && m.target <= runCap
-        if m.target < beforeCap { ok = ok && (s.short || s.dead || s.frameAgeMs != nil) }
+        if m.target < beforeCap { ok = ok && (s.short || s.dead || s.frameAgeMs != nil || s.withheld > 0) }
         if m.target > beforeCap { ok = ok && !congested && m.target <= runCap }
         if !ok { modelFailures += 1; break }
     }

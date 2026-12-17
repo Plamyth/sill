@@ -80,6 +80,8 @@ struct RateGovernor {
     private var ageFloor: Int?
     /// The cap of the last second closed.
     private var lastCap: Int?
+    /// The last second closed withheld a frame.
+    private var withheldBefore = false
 
     /// Starts at `start`: the cap for a first device, the running target for one that joins it.
     init(start: Int) { target = start }
@@ -99,7 +101,13 @@ struct RateGovernor {
             aboveBest = age - (ageFloor ?? age)
         }
         let late = (aboveBest ?? 0) >= Self.ageOver
-        let congested = s.short || s.dead || late
+        // Frames withheld two seconds running, however few: a remote device's dropped delta costs
+        // it a keyframe wait, and a rate a few percent over the link drops one a second for good
+        // without ever making a short second (Tests/checks/rate-governor's 20 Mbps link). One
+        // second's drop alone stays noise, as LinkJudge.isShort has it.
+        let dropping = s.withheld > 0 && withheldBefore
+        withheldBefore = s.withheld > 0
+        let congested = s.short || s.dead || late || dropping
         sinceRaise = sinceRaise.map { $0 + 1 }
 
         if congested {
@@ -183,6 +191,51 @@ struct RateGovernor {
             lastPassAt = now
             return true
         }
+    }
+
+    // MARK: A remote device's queue, sized to the stream it carries (H8)
+
+    /// How much a remote device's connection may hold before its frames are dropped
+    /// (StreamServer.paceRemote): the backlog that never drops a frame, the growth over what a
+    /// keyframe left behind that still counts as noise, and what may queue behind a keyframe still
+    /// being taken.
+    struct Pacing: Equatable {
+        var backlog: Int
+        var slack: Int
+        var hold: Int
+    }
+
+    /// The fixed sizes before H8, tuned for Low (a quarter second at 8 Mbps; a thumbnail pass; a
+    /// second of Low's deltas). Kept as the floor, so no stream paces tighter than it did.
+    static let pacingFloor = Pacing(backlog: 256 * 1024, slack: 128 * 1024, hold: 512 * 1024)
+    /// The backlog holds 2 of the running frames, the slack one: at Extreme and 120 fps a frame is
+    /// up to 312 KB, more than the old 256 KB backlog, so a link that carried every byte still lost
+    /// every other frame and the governor settled far below the cap. Two frames on a link that
+    /// keeps up add at most 2 frame intervals (17 ms at 120 fps, 100 ms at 20).
+    static let backlogFrames = 2.0, slackFrames = 1.0
+    /// Behind a keyframe, a quarter second of the running rate may queue (the old 512 KB was about a
+    /// second of Low's deltas; a second of Extreme's is 37 MB, far too long a wait).
+    static let holdSeconds = 0.25
+    /// Once the link's carried rate is measured (it set the pace), the backlog is at most 100 ms of
+    /// it and the hold 250 ms (`ageOver`): a queue sized for the cap on a link that carries less
+    /// would hide congestion as delay instead of withheld frames, and delay that long counts as
+    /// congestion anyway, so both signals reach the governor within its 2 s.
+    static let backlogSecondsCarried = 0.1
+
+    /// The queue for a remote device while the encoder runs `plan`, and its link carried
+    /// `carriedKbps` (nil when not measured). Never below `pacingFloor`.
+    static func pacing(_ plan: Plan, carriedKbps: Int?) -> Pacing {
+        let bytesPerSecond = Double(plan.bitrate) / 8
+        let frame = bytesPerSecond / Double(max(plan.fps, 1))
+        var backlog = frame * backlogFrames
+        var hold = bytesPerSecond * holdSeconds
+        if let carried = carriedKbps {
+            let carriedBytes = Double(carried) * 1000 / 8
+            backlog = min(backlog, carriedBytes * backlogSecondsCarried)
+            hold = min(hold, carriedBytes * Double(ageOver) / 1000)
+        }
+        return Pacing(backlog: max(Int(backlog), pacingFloor.backlog), slack: max(Int(frame * slackFrames), pacingFloor.slack),
+                      hold: max(Int(hold), pacingFloor.hold))
     }
 
     /// The encoder's target across devices: the highest any device's link carries (one device's
