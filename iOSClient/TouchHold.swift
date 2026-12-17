@@ -273,6 +273,8 @@ enum CornerSwipe: Equatable {
         self == .screenshot ? SystemShortcuts.all.first { $0.name == "⌘⇧3" }! : SystemShortcuts.all.first { $0.name == "⌘⇧5" }!
     }
     var notice: String { self == .screenshot ? "Mac 스크린샷을 찍었습니다(Mac 데스크탑에 저장)." : "Mac 스크린샷 도구를 열었습니다." }
+    /// The left corner's notice on a Mac that takes the one-display screenshot (`MacParity.screenshot`, kind 52).
+    static let requestedNotice = "보고 있는 Mac 화면을 찍는 중입니다. Mac 데스크탑에 저장하고 이 iPad로도 보냅니다."
 }
 
 /// One finger swiping in from an edge of the picture, the MacBook Pro's edge swipes (rows 28 and 29), while the
@@ -284,15 +286,23 @@ enum CornerSwipe: Equatable {
 enum MacEdgeSwipe: Equatable {
     case menuBar
     case notificationCenter
+    /// The top edge's right quarter, down, on a Mac that takes the Globe key (`MacParity.globeKey`): 🌐C, the Mac's Control
+    /// Center (row 30). On a Mac that does not, that quarter is the menu bar's like the rest of the top edge.
+    case controlCenter
+
+    /// How wide the top edge's Control Center part is, from the right, as a fraction of the pane.
+    static let controlCenterFraction: CGFloat = 0.25
 
     /// How far in from an edge a finger may land and still swipe in from it, in points.
     static let band: CGFloat = 32
 
     /// The edge swipe a one-finger pan is, from where it landed (`start`) and how far it has gone (`travel`), in a
     /// pane of `size`; nil for a scroll. It goes away from the edge more than along it.
-    static func judge(start: CGPoint, travel: CGVector, in size: CGSize) -> MacEdgeSwipe? {
+    static func judge(start: CGPoint, travel: CGVector, in size: CGSize, controlCenter: Bool = false) -> MacEdgeSwipe? {
         guard size.width > 0, size.height > 0 else { return nil }
-        if start.y <= band, travel.dy > 0, travel.dy > abs(travel.dx) { return .menuBar }
+        if start.y <= band, travel.dy > 0, travel.dy > abs(travel.dx) {
+            return controlCenter && start.x >= size.width * (1 - controlCenterFraction) ? .controlCenter : .menuBar
+        }
         if start.x >= size.width - band, travel.dx < 0, -travel.dx > abs(travel.dy) { return .notificationCenter }
         return nil
     }

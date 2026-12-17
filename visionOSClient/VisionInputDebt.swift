@@ -133,7 +133,7 @@ final class VisionInputDebt {
             magnify = phase == .ended ? nil : input
         case .rotate(let phase, _, _, _):
             rotate = phase == .ended ? nil : input
-        case .scroll: break
+        case .scroll, .globe: break
         }
     }
 

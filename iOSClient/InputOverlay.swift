@@ -40,6 +40,14 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// where the layer draws it; nil, or a closure that says nil, where the picture is letterboxed.
     var fillPan: (() -> PicturePan?)?
     var send: (InputEvent) -> Void = { _ in }
+    /// Whether a finger landing at these frame fractions is on a window's title bar (`StreamClient.landsOnTitleBar`, row 38):
+    /// false from a Mac that sends no window frames, where only a long press drags a window (TouchHold).
+    var titleBarHit: (Double, Double) -> Bool = { _, _ in false }
+    /// Whether the Mac takes the Globe key (`StreamClient.macTakesGlobe`): the top edge's right quarter is Control Center.
+    var macTakesGlobe: () -> Bool = { false }
+    /// Asks the Mac for a screenshot of the display shown (`StreamClient.requestScreenshot`); false from a Mac that has
+    /// none, and ⌘⇧3 goes as before.
+    var requestScreenshot: () -> Bool = { false }
     var captureInputSender: (() -> (InputEvent) -> Void)?
     private var inputGeneration = 0
     private var recognizerInputs: [ObjectIdentifier: (InputEvent) -> Void] = [:]
@@ -265,6 +273,8 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// The one-finger pan in progress is an edge swipe in, not a scroll (MacEdgeSwipe, rows 28 and 29): it has done
     /// what it does and sends nothing more.
     private var edgeSwipe: MacEdgeSwipe?
+    /// The one-finger pan in progress is a window dragged by its title bar, from where the finger landed (TitleBarDrag).
+    private var titleDrag = false
     /// The ring under a held finger: it is grabbed, and moving it drags (TouchHold.ringShown).
     private lazy var grabRing: CAShapeLayer = {
         let ring = CAShapeLayer()
@@ -649,6 +659,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     @objc private func handlePan(_ gesture: UIPanGestureRecognizer) {
         let send = sender(for: gesture)
         if hold.isHeld { return }
+        if titleDrag { continueTitleDrag(gesture, send); return }
         guard !strokes.silent else { return }
         // The Pencil landed during this scroll, or the scroll is a palm's: it ends here, with no
         // coast, as a stroke that goes silent ends one.
@@ -656,6 +667,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         if gesture.state == .began {
             edgeSwipe = nil
             if swipedInFromEdge(gesture) { return }
+            if beganTitleDrag(gesture, send) { return }
             zoomStroke.panBegan()
             sendMacSteps()
             fingerScroll = zoomStroke.scrollsMac
@@ -694,7 +706,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         let held = window.flatMap { w in EdgeRecognizers.heldLanding(in: w).map { convert($0, from: w) } }
         let start = held ?? CGPoint(x: location.x - t.x, y: location.y - t.y)
         let travel = CGVector(dx: location.x - start.x, dy: location.y - start.y)
-        guard let swipe = MacEdgeSwipe.judge(start: start, travel: travel, in: bounds.size),
+        guard let swipe = MacEdgeSwipe.judge(start: start, travel: travel, in: bounds.size, controlCenter: macTakesGlobe()),
               let at = normalized(start, clamped: true) else { return false }
         edgeSwipe = swipe
         let send = sender(for: gesture)
@@ -703,6 +715,8 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         switch swipe {
         case .menuBar:
             send(.pointer(.move, x: at.x, y: 0))
+        case .controlCenter:
+            send(.globe(hidUsage: 0x06))        // 🌐C
         case .notificationCenter:
             guard let clock = MacEdgeSwipe.clock(videoSize: videoSize) else { return true }
             forgetTyped()
@@ -711,6 +725,36 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
             send(.pointer(.leftUp, x: clock.x, y: clock.y))
         }
         return true
+    }
+
+    /// One finger that lands on a window's title bar and moves drags that window at once (row 38): the left button goes down
+    /// where the finger landed and follows it, and comes up where it lifts. True when it was one. A tap never gets here, and a
+    /// Mac that sends no window frames never does (`titleBarHit`): its windows move by a long press (TouchHold).
+    private func beganTitleDrag(_ gesture: UIPanGestureRecognizer, _ send: @escaping (InputEvent) -> Void) -> Bool {
+        guard gesture.numberOfTouches == 1, zoom.scale <= 1 else { return false }
+        let location = gesture.location(in: self), t = gesture.translation(in: self)
+        let landing = CGPoint(x: location.x - t.x, y: location.y - t.y)
+        guard let at = normalized(landing, clamped: false), titleBarHit(at.x, at.y) else { return false }
+        titleDrag = true
+        momentum.stop()
+        setOwnPointer(nil, .none)
+        sendPointer(.move, at: landing, clamped: true, using: send)
+        sendPointer(.leftDown, at: landing, clamped: true, using: send)
+        sendPointer(.move, at: location, clamped: true, using: send)
+        return true
+    }
+
+    private func continueTitleDrag(_ gesture: UIPanGestureRecognizer, _ send: @escaping (InputEvent) -> Void) {
+        let location = gesture.location(in: self)
+        switch gesture.state {
+        case .changed:
+            sendPointer(.move, at: location, clamped: true, using: send)
+        case .ended, .cancelled, .failed:
+            titleDrag = false
+            recognizerInputs.removeValue(forKey: ObjectIdentifier(gesture))
+            sendPointer(.leftUp, at: location, clamped: true, using: send)
+        default: break
+        }
     }
 
     /// A finger's pan full screen's swipe in held while it judged a stroke at the left edge, the controls hidden
@@ -1571,6 +1615,9 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
             let now = d.touch.location(in: self)
             if let shot = CornerSwipe.judge(start: start, moved: CGVector(dx: now.x - start.x, dy: now.y - start.y), in: bounds.size) {
                 dockScrub = nil
+                // The left corner asks a Mac that takes it for the shown display alone (H7, kind 52); the rest, and an
+                // older Mac, press the shortcut as ever.
+                if shot == .screenshot, requestScreenshot() { showNotice(CornerSwipe.requestedNotice); return }
                 for e in SystemShortcuts.press(shot.shortcut) { d.send(.key(hidUsage: e.usage, down: e.down, modifiers: e.modifiers)) }
                 showNotice(shot.notice)
                 return
@@ -3394,6 +3441,10 @@ struct InputOverlay: UIViewRepresentable {
     /// `InputOverlayView.fillPan`: the landscape screen's, where the picture fills the pane.
     var fillPan: (() -> PicturePan?)? = nil
     var captureInputSender: (() -> (InputEvent) -> Void)? = nil
+    /// `InputOverlayView.titleBarHit`, `macTakesGlobe` and `requestScreenshot`: the Mac's parity parts (MacParity).
+    var titleBarHit: (Double, Double) -> Bool = { _, _ in false }
+    var macTakesGlobe: () -> Bool = { false }
+    var requestScreenshot: () -> Bool = { false }
     /// `InputOverlayView.magnifierOn`: the iPad's magnifier (`StreamClient.macMagnifier`).
     var magnifierOn: () -> Bool = { false }
     /// `InputOverlayView.onHeld`: `StreamClient.pictureHeld`, where the picture fills the pane.
@@ -3420,6 +3471,9 @@ struct InputOverlay: UIViewRepresentable {
         uiView.readZoom = readZoom
         uiView.writeZoom = writeZoom
         uiView.fillPan = fillPan
+        uiView.titleBarHit = titleBarHit
+        uiView.macTakesGlobe = macTakesGlobe
+        uiView.requestScreenshot = requestScreenshot
         uiView.macTakesPinch = macTakesPinch
         uiView.magnifierOn = magnifierOn
         uiView.onHeld = onHeld

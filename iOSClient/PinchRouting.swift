@@ -215,9 +215,24 @@ struct MacMagnifier: Equatable {
     static let toggle = SystemShortcuts.macZoomToggle
 
     private(set) var on = false
+    /// The Mac has said what its zoom is (`mac(zoomOn:)`, H6d): from then `on` is its word, never a guess.
+    private(set) var reported = false
 
-    /// The button: flips `on`, as ⌥⌘8 goes.
-    mutating func toggle() { on.toggle() }
+    /// The button: flips `on`, as ⌥⌘8 goes. Once the Mac reports, it only asks: the answer comes back as `zoomOn`, so a
+    /// Mac whose zoom shortcuts are off never shows a zoom that is not there.
+    mutating func toggle() { if !reported { on.toggle() } }
+
+    /// The Mac's `MacState.zoomOn`; nil (an older host, or a field it left out) changes nothing.
+    mutating func mac(zoomOn: Bool?) {
+        guard let zoomOn else { return }
+        reported = true
+        on = zoomOn
+    }
+
+    /// One short line, when the person asks for zoom of a Mac whose zoom shortcuts are off; else nil.
+    static func hotkeysOffLine(zoomHotkeys: Bool?) -> String? {
+        zoomHotkeys == false ? "Mac의 ‘키보드 단축키를 사용하여 확대/축소’가 꺼져 있어 돋보기가 켜지지 않습니다." : nil
+    }
 
     /// The indicator's tap or the toggle's off: off, as sent.
     mutating func turnOff() { on = false }

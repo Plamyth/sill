@@ -362,6 +362,8 @@ struct StreamScreen: View {
     @AppStorage(ModifierLock.switchKey) private var holdToLock = ModifierLock.defaultOn
     /// The bar's Keyboard button drives the overlay's first responder through this.
     @State private var overlay = InputOverlayProxy()
+    /// The Mac's text focus and this keyboard (TextFocusKeyboard, row 18).
+    @State private var textFocusKeyboard = TextFocusKeyboard()
     /// The trackpad or mouse while the pointer is locked (PointerLockPolicy, LockedMouse): held as `overlay` is.
     @State private var lockedMouse = LockedMouse()
     /// The system has locked the pointer to this scene (FullScreenEdges' report): GCMouse drives the Mac's pointer.
@@ -968,6 +970,7 @@ struct StreamScreen: View {
         .onChange(of: drawerOpen) { _, _ in client.noteAction() }
         .onChange(of: settingsOpen) { _, _ in client.noteAction() }
         .onChange(of: keyboardShown) { _, _ in client.noteAction() }
+        .onChange(of: client.macTextFocus) { _, focus in macTextFocusChanged(focus) }
         .onChange(of: textScale) { _, _ in client.noteAction() }
         .onChange(of: tourCard, initial: true) { _, card in tourCardChanged(card) }
         .onChange(of: tourVoiceOver) { _, _ in carryTour(reason: "VoiceOver") }
@@ -1480,6 +1483,17 @@ struct StreamScreen: View {
     /// fade under Reduce Motion). While it is open the arrangement under it keeps the Larger Picture it opened
     /// with (`largerPictureHeld`): a change of the switch, or of what streams, applies as it closes, so the
     /// layouts under the pane never change, and no viewport goes to the Mac, while it shows.
+    /// The Mac's keyboard focus entered or left a text field (`MacState.textFocus`): the keyboard comes up or goes down with
+    /// it, with no hardware keyboard attached (TextFocusKeyboard).
+    private func macTextFocusChanged(_ focus: Bool?) {
+        guard let focus else { textFocusKeyboard.reset(); return }
+        switch textFocusKeyboard.changed(focus: focus, hardwareKeyboard: overlay.policy.attached, keyboardShown: keyboardShown) {
+        case .show: overlay.setKeyboard(shown: true)
+        case .hide: overlay.setKeyboard(shown: false)
+        case .none: break
+        }
+    }
+
     private func openSettings() {
         guard !client.isSecondaryScene, !settingsOpen else { return }
         withAnimation(.easeOut(duration: 0.18)) { drawerOpen = false }
@@ -2432,6 +2446,9 @@ struct StreamScreen: View {
                              writeZoom: { [zoom] in zoom.set($0) },
                              fillPan: isPadDevice ? { [client] in client.pictureFillPan } : nil,
                              captureInputSender: { client.captureSurfaceSender() },
+                             titleBarHit: { [client] in client.landsOnTitleBar(x: $0, y: $1) },
+                             macTakesGlobe: { [client] in client.macTakesGlobe },
+                             requestScreenshot: { [client] in client.requestScreenshot() },
                              magnifierOn: { [client] in client.macMagnifier.on },
                              onHeld: isPadDevice ? { [client] in client.pictureHeld = $0 } : nil)
                 // Trackpad mode (TouchMode, #178): the whole picture is the Mac's trackpad, over the input view,

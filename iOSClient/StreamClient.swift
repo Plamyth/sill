@@ -2109,15 +2109,67 @@ final class StreamClient: ObservableObject {
     /// (`WindowList.pinch`: `InputEvent.magnify` and `.rotate`, PinchRouting); nil from a Mac before it,
     /// which is sent neither. Cleared with the session.
     @Published var hostPinch: Int?
-    /// Sill's magnifier (the iPad menu's 돋보기, MacMagnifier): whether Sill last turned the Mac's Accessibility
-    /// Zoom on. The Mac does not say; kept for the app's life, as the Mac's zoom outlives a session.
+    /// Sill's magnifier (the iPad menu's 돋보기, MacMagnifier): whether the Mac's Accessibility Zoom is on: as the Mac
+    /// says (`MacState.zoomOn`, H6d), else whether Sill last turned it on. Kept for the app's life, as the Mac's zoom
+    /// outlives a session.
     @Published private(set) var macMagnifier = MacMagnifier()
+    /// What this session's Mac names of `MacParity` (`WindowList.macParity`); nil from a Mac before it, which gets
+    /// what the device always sent. Cleared with the session.
+    @Published var hostMacParity: [String]?
+    /// The Mac's keyboard focus is in a text field (`MacState.textFocus`); nil until it says. Cleared with the session.
+    @Published private(set) var macTextFocus: Bool?
+    /// The Mac's "Use keyboard shortcuts to zoom" (`MacState.zoomHotkeys`); nil until it says. Cleared with the session.
+    @Published private(set) var macZoomHotkeys: Bool?
+    private var screenshotPending = ScreenshotPending()
 
-    /// The 돋보기 button and its indicator: ⌥⌘8 to the Mac, and the state flipped as sent. `off` only turns it off.
+    /// The 돋보기 button and its indicator: ⌥⌘8 to the Mac, and the state flipped as sent (once the Mac reports its zoom,
+    /// only as it says). `off` only turns it off.
     func toggleMacMagnifier(off: Bool = false) {
         if off && !macMagnifier.on { return }
         for e in SystemShortcuts.press(MacMagnifier.toggle) { sendInput(.key(hidUsage: e.usage, down: e.down, modifiers: e.modifiers)) }
         macMagnifier.toggle()
+        if !off, !macMagnifier.on, let line = MacMagnifier.hotkeysOffLine(zoomHotkeys: macZoomHotkeys) { notice = Notice(text: line) }
+    }
+
+    /// A finger landing at (`x`, `y`), fractions of the picture, is on a window's title bar (TitleBarDrag, row 38).
+    func landsOnTitleBar(x: Double, y: Double) -> Bool {
+        TitleBarDrag.lands(x: x, y: y, display: displays.first { $0.id == activeDisplayID }, windows: windows,
+                           capable: MacParity.has(MacParity.windowFrames, in: hostMacParity))
+    }
+
+    /// Whether this session's Mac takes the Globe key (`InputEvent.globe`).
+    var macTakesGlobe: Bool { MacParity.has(MacParity.globeKey, in: hostMacParity) }
+
+    /// H7: asks the Mac for one picture of the display shown, at its own pixels. False from a Mac that does not take it:
+    /// the caller sends ⌘⇧3 as it always did.
+    func requestScreenshot() -> Bool {
+        guard MacParity.has(MacParity.screenshot, in: hostMacParity) else { return false }
+        let id = UUID()
+        screenshotPending.request(id, at: Date())
+        send(.screenshotRequest, payload: Wire.encode(ScreenshotRequest(requestID: id, displayID: activeDisplayID)))
+        DispatchQueue.main.asyncAfter(deadline: .now() + ScreenshotPending.timeout + 0.5) { [weak self] in
+            guard let self, self.screenshotPending.expire(at: Date()) > 0 else { return }
+            self.notice = Notice(text: ScreenshotPending.timedOutNotice)
+        }
+        return true
+    }
+
+    private func receiveMacState(_ state: MacState) {
+        if let focus = state.textFocus, macTextFocus != focus { macTextFocus = focus }
+        if let hotkeys = state.zoomHotkeys, macZoomHotkeys != hotkeys { macZoomHotkeys = hotkeys }
+        if state.zoomOn != nil { var next = macMagnifier; next.mac(zoomOn: state.zoomOn); if next != macMagnifier { macMagnifier = next } }
+    }
+
+    private func receiveScreenshot(_ result: ScreenshotResult, _ file: Data) {
+        guard screenshotPending.settle(result.requestID, at: Date()) else { return }
+        if let words = ScreenshotPending.notice(for: result) { notice = Notice(text: words); return }
+        // The picture goes to the system share sheet (Save Image, Files, AirDrop, Markup): no library permission to ask.
+        let name = URL(fileURLWithPath: result.name ?? "").lastPathComponent
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name.isEmpty ? "Mac Screenshot.png" : name)
+        guard (try? file.write(to: url, options: .atomic)) != nil else { notice = Notice(text: "Mac 스크린샷을 이 iPad에 저장하지 못했습니다."); return }
+        #if os(iOS)
+        ScreenshotShare.present(url)
+        #endif
     }
     /// Whether this session's Mac repeats a key held down (`WindowList.keyRepeat`, KeyRepeat on the host):
     /// 1 from a Mac with key repeat, 2 from one that also has the ISO keyboards' two extra keys (ISOKeys),
@@ -6429,6 +6481,10 @@ final class StreamClient: ObservableObject {
         hostGestures = nil
         inputGeneration = nil
         hostPinch = nil
+        hostMacParity = nil
+        macTextFocus = nil
+        macZoomHotkeys = nil
+        screenshotPending.reset()
         hostPencil = nil
         hostKeyRepeat = nil
         hostRecordings = nil
@@ -7147,6 +7203,7 @@ final class StreamClient: ObservableObject {
         // (`pinch`, PinchRouting): an older Mac could not decode it. The surfaces ask first; this is the last word.
         switch event {
         case .magnify, .rotate: guard PinchRouting.macTakes(hostPinch) else { return }
+        case .globe: guard macTakesGlobe else { return }   // an older Mac cannot decode it
         default: break
         }
         guard let input = binding.capture(event) else { return }
@@ -7788,6 +7845,7 @@ final class StreamClient: ObservableObject {
         case .key(let usage, let down, _): pointerNote(.other, "key \(usage) \(down ? "down" : "up")")
         case .magnify(let phase, let x, let y, _): pointerNote(.scroll(CGPoint(x: x, y: y)), "a pinch's \(phase)")
         case .rotate(let phase, let x, let y, _): pointerNote(.scroll(CGPoint(x: x, y: y)), "a turn's \(phase)")
+        case .globe: pointerNote(.other, "the Globe key")
         }
     }
 
@@ -8112,6 +8170,7 @@ final class StreamClient: ObservableObject {
                 self.recordStartupCatalog(list)
                 #endif
                 if self.hostPinch != list.pinch { self.hostPinch = list.pinch }
+                if self.hostMacParity != list.macParity { self.hostMacParity = list.macParity }
                 self.hostKeyRepeat = list.keyRepeat
                 if self.hostRecordings != list.recordings { self.hostRecordings = list.recordings }
                 self.desktopStopsChanged(list)
@@ -8362,6 +8421,12 @@ final class StreamClient: ObservableObject {
             // A part of a file from the Mac (DeviceFiles writes it on its own queue, never this one or the main).
             guard connection === peer else { return }
             deviceFiles.receivedPart(data, from: peer)
+        case .macState:
+            guard connection === peer, let state = Wire.decode(MacState.self, from: data) else { return }
+            DispatchQueue.main.async { if self.connection === peer { self.receiveMacState(state) } }
+        case .screenshotResult:
+            guard connection === peer, let (result, file) = ScreenshotWire.decode(data) else { return }
+            DispatchQueue.main.async { if self.connection === peer { self.receiveScreenshot(result, file) } }
         case .macMenu:
             // The Mac's menus: a top level, or the answer to one of this connection's kind 27s or 25s
             // (MacMenuState). One that does not decode is dropped: its completion times out.
