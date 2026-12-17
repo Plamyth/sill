@@ -320,6 +320,25 @@ enum SillMenuChord {
     }
 }
 
+// MARK: - The swipe away
+
+/// The swipe that closes Sill's menu, the way back of the swipe in from the left edge: a drag to the left over the
+/// menu, no steeper than 45°, either `distance` long or a short quick flick (`flickDistance` and a coast that
+/// would carry it `flickReach`). It is judged at the lift, over the menu's own bar only: a finger on the picture
+/// scrolls the Mac, sideways too.
+enum MenuSwipeAway {
+    static let distance: Double = 40
+    static let flickDistance: Double = 16
+    static let flickReach: Double = 120
+
+    /// `dx`, `dy`: the finger's travel at the lift (leftward is negative); `predictedDx`: where SwiftUI's
+    /// prediction says the coast would end.
+    static func closes(dx: Double, dy: Double, predictedDx: Double) -> Bool {
+        guard dx < 0, abs(dy) <= abs(dx) else { return false }
+        return -dx >= distance || (-dx >= flickDistance && -predictedDx >= flickReach)
+    }
+}
+
 // MARK: - When, where, and the words
 
 enum FullScreenPolicy {
@@ -396,6 +415,31 @@ enum FullScreenPolicy {
 
     static func summon(_ level: ChromeLevel, hideAllowed: Bool) -> Summon? {
         level != .shown ? .show : (hideAllowed ? .hide : nil)
+    }
+
+    // MARK: Closing the menu by hand
+
+    /// Who touched the picture: a finger, or an iPad pointer (a trackpad's or a mouse's click; the Pencil is the
+    /// pointer's too).
+    enum CloseTouch: Equatable { case finger, pointer }
+
+    /// What a tap on the picture does: closes the menu, or goes to the Mac as a click, as it always did.
+    enum TapOutcome: Equatable { case closeMenu, sendToMac }
+
+    /// A tap on the Mac's picture while Sill's menu is open closes the menu and goes no further (an iPad's
+    /// finger only). A pointer's click stays the Mac's: someone with a trackpad or a mouse has ⌃⌥⌘S, and a click
+    /// the Mac never gets is a click lost in the middle of work. While something that would bring the menu
+    /// straight back is open (`hideAllowed` false: a panel, the drawer, a pull-down, the Mac's cover) nothing
+    /// closes, and with the menu hidden a tap is a click as before.
+    static func tap(_ level: ChromeLevel, hideAllowed: Bool, by touch: CloseTouch, onIPad: Bool) -> TapOutcome {
+        onIPad && touch == .finger && level == .shown && hideAllowed ? .closeMenu : .sendToMac
+    }
+
+    /// A swipe to the left over the menu closes it (the pair of the swipe in from the left edge), with the same
+    /// conditions as the tap.
+    static func swipeAwayCloses(_ level: ChromeLevel, hideAllowed: Bool, onIPad: Bool, dx: Double, dy: Double,
+                                predictedDx: Double) -> Bool {
+        onIPad && level == .shown && hideAllowed && MenuSwipeAway.closes(dx: dx, dy: dy, predictedDx: predictedDx)
     }
 
     // MARK: Put away again
@@ -525,6 +569,10 @@ enum FullScreenPolicy {
         /// Settings › This iPad › Shake to Show Controls, and the line under it.
         static let shakeTitle = "흔들어서 조작 버튼 표시"
         static func shakeFootnote(device: String) -> String { "\(device)를 흔들어도 조작 버튼이 다시 표시됩니다." }
+        /// The iPad's way to close the open menu: by hand, or ⌃⌥⌘S for a pointer's user.
+        static let closeLine = "열린 메뉴는 왼쪽으로 쓸어넘기거나 화면을 한 번 눌러 닫습니다. 트랙패드나 마우스로 누를 때는 Mac에 클릭으로 전달되므로 ⌃⌥⌘S로 닫으세요."
+        /// Settings' line under Full Screen: the iPad's adds how to close the menu.
+        static func settingsFootnote(onIPad: Bool) -> String { onIPad ? footnote + " " + closeLine : footnote }
         /// Under the row while Sill's window does not fill the screen.
         static let notOffered = "Sill이 화면 전체를 채울 때 전체 화면을 사용할 수 있습니다."
     }

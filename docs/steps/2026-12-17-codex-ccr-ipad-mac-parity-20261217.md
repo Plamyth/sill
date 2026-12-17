@@ -86,3 +86,29 @@ An independent review of 02023e48 found three important points and three nits. E
 
 **Known behavior, not changed.** On a reconnect the Apps drawer selection is overlaid by the extended desktop ("connect starts with the extended desktop",
 Noah's decision), as noted in the review.
+
+## Closing the menu by hand (build 111, same branch, PR #150)
+
+Noah's ask after trying 110: the open Sill menu had no touch way to close. Two are added, iPad main scene only (`StreamScreen.closesMenuByHand`);
+the iPhone and secondary scenes are untouched. Both are `FullScreenPolicy` rules, so they hold only while `hideAllowed` (nothing open over the stream:
+no Settings panel, drawer or pull-down, and nothing that would bring the menu straight back, as with `summon`).
+
+- **Swipe away** (`MenuSwipeAway`, `FullScreenPolicy.swipeAwayCloses`, `View.sillMenuSwipeAway` in `FullScreen.swift`). A drag to the left over the
+  menu's bar (landscape `TopBar`, portrait `windowBar`), judged at the lift: 40 pt or more, no steeper than 45 degrees, or a flick of 16 pt or more
+  whose predicted coast is 120 pt. It is a SwiftUI `DragGesture` on the bar beside its buttons, not a window recognizer like the swipe in
+  (`RevealEdgePan`): a one-finger drag over the picture is the Mac's scroll, sideways too, so a window-wide swipe-left would steal it. The pair is
+  therefore "the bar goes back the way it came", not "anywhere on the screen".
+- **Tap to close** (`FullScreenPolicy.tap`, `InputOverlayProxy.tapClosesMenu`). A finger's single tap on the picture closes the menu and goes no
+  further: `InputOverlayView.handleTap` (and, in Trackpad mode, `TrackpadSurface.handleTap` over the picture) asks the stream screen first and sends
+  the click only when it says no. A tap with the menu hidden is the Mac's click as before.
+- **Why a pointer's click is left out.** A trackpad or mouse click never reaches `handleTap` (it comes by `touchesBegan` as `.indirectPointer`) and
+  `FullScreenPolicy.tap(by: .pointer)` is `sendToMac`. Someone with a pointer has ⌃⌥⌘S, and a click the Mac never gets while the person is working
+  is worse than one more key chord. The Pencil is the pointer's too. Pointer users close the menu with ⌃⌥⌘S.
+- **Words.** Settings' Full Screen footnote on an iPad adds `Copy.closeLine` (`Copy.settingsFootnote(onIPad:)`; the iPhone's line is as it was);
+  the tour's iPad bar card has a "메뉴 닫기" row (VoiceOver: ⌃⌥⌘S again, since a touch tap is VoiceOver's focus move); `hintLine` is the hidden state's
+  line (how to bring the menu in) and is unchanged; `IPadReleaseNotes.json` has the 111 entry. iPad target `CURRENT_PROJECT_VERSION` 111, SillPhone stays 4.
+- **Checks.** `full-screen` pins the tap (finger closes, pointer goes to the Mac, a panel or a reason to show means nothing, a hidden menu is a plain
+  click, iPhone as before), the swipe's distance, direction, 45 degree limit and flick, and new mutants T1-T5, V1-V3, V5-V13, N1 (a swipe-right mutant is equivalent: the distance test already refuses it; `W1` of the shake's words was NOT APPLIED before this step). `tour-ipad` pins the
+  new row.
+- **Not measured.** On a device: that the bar's drag does not make a button's tap feel late, that a finger tap that closes the menu does not also
+  reach the Mac (the code returns before the click), and the tap in Trackpad mode (the same hook as the direct mode's, not exercised).

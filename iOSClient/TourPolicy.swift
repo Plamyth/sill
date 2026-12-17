@@ -692,7 +692,9 @@ enum TourPolicy {
             // The iPad has no strip of windows and no Sill bar of its own until asked for: the card says how to ask.
             if iPad {
                 let ask = voiceOver ? "‘\(FullScreenPolicy.Copy.action)’ 동작이나 ⌃⌥⌘S를 누르면 표시됩니다." : "외장 키보드의 ⌃⌥⌘S를 누르거나 왼쪽 가장자리에서 안쪽으로 쓸어넘기면 표시됩니다."
-                rows = [row("rectangle.lefthalf.inset.filled", [strong("Sill 메뉴"), plain("는 평소에 숨겨져 있습니다. " + ask)])]
+                let close = voiceOver ? "⌃⌥⌘S를 다시 누르면 됩니다." : "왼쪽으로 쓸어넘기거나 화면을 한 번 누르면 됩니다. 트랙패드나 마우스 클릭은 Mac으로 전달되므로 ⌃⌥⌘S로 닫으세요."
+                rows = [row("rectangle.lefthalf.inset.filled", [strong("Sill 메뉴"), plain("는 평소에 숨겨져 있습니다. " + ask)]),
+                        row("hand.tap", [strong("메뉴 닫기"), plain("는 " + close)])]
             } else if layout == .phone && !thumbnails {
                 // A phone with Larger Picture has no thumbnails: windows come from Apps, which shows an
                 // open app's next window when it is chosen again (AppDrawer).

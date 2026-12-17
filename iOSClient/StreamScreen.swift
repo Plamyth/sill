@@ -933,7 +933,10 @@ struct StreamScreen: View {
         .onChange(of: FullScreenPolicy.hideAllowed(fullScreenSituation), initial: true) { _, _ in autoHideInterface() }
         .onChange(of: fullScreenSituation.somethingOpen) { _, open in if open { autoHidePending = false; shownByItself = false } }
         .onChange(of: client.canSelectIPadExtendedDesktop, initial: true) { _, _ in askDefaultExtendedDesktop() }
-        .onAppear { overlay.onSillMenu = { summonSillMenu() } }
+        .onAppear {
+            overlay.onSillMenu = { summonSillMenu() }
+            overlay.tapClosesMenu = { closeMenuByTap() }
+        }
         // The stream rate follows the panel (`StreamClient.wantedFPS`): re-send when Low Power Mode
         // toggles or the screen's mode changes. Both notifications can arrive off the main thread.
         .onReceive(NotificationCenter.default.publisher(for: .NSProcessInfoPowerStateDidChange).receive(on: RunLoop.main)) { _ in
@@ -969,6 +972,7 @@ struct StreamScreen: View {
             tourWait = nil
             // The proxy holds this closure, and the closure this screen (and so the proxy): let it go.
             overlay.onSillMenu = nil
+            overlay.tapClosesMenu = nil
             // Shake to Undo back for the rest of the app, should this screen go while hidden.
             if shakeToUndoTurnedOff {
                 UIApplication.shared.applicationSupportsShakeToEdit = true
@@ -1742,6 +1746,27 @@ struct StreamScreen: View {
         }
     }
 
+    /// Whether the iPad's hand ways to close the menu apply: an iPad's main scene (the iPhone is as it was).
+    private var closesMenuByHand: Bool { isPadDevice && !client.isSecondaryScene }
+
+    /// A finger's tap on the picture (InputOverlayView, the trackpad over the picture): closes the open menu and goes
+    /// no further. False: the tap is the Mac's click (FullScreenPolicy.tap).
+    private func closeMenuByTap() -> Bool {
+        guard FullScreenPolicy.tap(chrome, hideAllowed: FullScreenPolicy.hideAllowed(fullScreenSituation), by: .finger,
+                                   onIPad: closesMenuByHand) == .closeMenu else { return false }
+        hideChrome(by: "a tap on the picture")
+        return true
+    }
+
+    /// A swipe to the left over the menu's bar (`sillMenuSwipeAway`): closes it, as the swipe in from the left edge
+    /// opened it.
+    private func closeMenuBySwipe(_ travel: CGSize, predictedDx: CGFloat) {
+        guard FullScreenPolicy.swipeAwayCloses(chrome, hideAllowed: FullScreenPolicy.hideAllowed(fullScreenSituation),
+                                               onIPad: closesMenuByHand, dx: Double(travel.width), dy: Double(travel.height),
+                                               predictedDx: Double(predictedDx)) else { return }
+        hideChrome(by: "a swipe to the left")
+    }
+
     /// The Mac's extended desktop sized to the iPad is the default screen of a connection (the 2026-11-03
     /// decision): asked once, the moment the Mac can make it and the first viewport is out, unless a person has
     /// picked another source or monitor in this launch (`StreamClient.defaultExtendedDesktopOpen`).
@@ -2286,6 +2311,7 @@ struct StreamScreen: View {
                        menusOpened: menusOpened, menusClosed: menusClosed,
                        displayMenuChanged: { displayMenuOpen = $0 },
                        workspaceMenuChanged: { workspaceMenuOpen = $0 })
+                    .sillMenuSwipeAway { closeMenuBySwipe($0, predictedDx: $1) }
                     .transition(chromeTransition)
             }
             contentArea(screen: screen, hidden: hidden, room: room, preview: preview)
@@ -2313,7 +2339,8 @@ struct StreamScreen: View {
                              zoom: zoom,
                              hidden: hidden, room: room, preview: preview,
                              chromeTransition: chromeTransition,
-                             showChrome: { showChrome(by: "an assistive technology") })
+                             showChrome: { showChrome(by: "an assistive technology") },
+                             swipeAwayMenu: { closeMenuBySwipe($0, predictedDx: $1) })
     }
 
     /// The stream panel's shape: rounded inside its margin, square while full screen.
@@ -2384,6 +2411,7 @@ struct StreamScreen: View {
                                  },
                                  overPicture: true,
                                  pointerTouch: { [overlay] in overlay.view?.takePointerTouch($0, $1, with: $2) },
+                                 tapClosesMenu: { closeMenuByTap() },
                                  // A palm resting here while the Pencil draws on the picture under it (PenStrokes.Palm, #175) says nothing.
                                  fingersSilent: { client.fingersSilent(strokeBeganAt: $0) },
                                  currentPermit: { client.trackpadPermit },

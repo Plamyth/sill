@@ -185,6 +185,27 @@ extension EnvironmentValues {
     }
 }
 
+// MARK: - The swipe away
+
+/// A drag over the menu's own bar, judged at the lift (`MenuSwipeAway`): `close` is told its travel and where the coast
+/// would end. Beside the bar's buttons, never in their way; the picture is not under it, so nothing of the Mac's
+/// scroll is taken.
+private struct SillMenuSwipeAway: ViewModifier {
+    let close: (_ travel: CGSize, _ predictedDx: CGFloat) -> Void
+
+    func body(content: Content) -> some View {
+        content.simultaneousGesture(
+            DragGesture(minimumDistance: 16).onEnded { close($0.translation, $0.predictedEndTranslation.width) })
+    }
+}
+
+extension View {
+    /// The swipe to the left that closes Sill's menu, on the menu's bar.
+    func sillMenuSwipeAway(_ close: @escaping (_ travel: CGSize, _ predictedDx: CGFloat) -> Void) -> some View {
+        modifier(SillMenuSwipeAway(close: close))
+    }
+}
+
 // MARK: - The system's own overlays
 
 /// While hidden: no status bar, the home indicator fades (`persistentSystemOverlays`, UIKit's

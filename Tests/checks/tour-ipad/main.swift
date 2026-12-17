@@ -25,6 +25,8 @@ for layout in [TourLayout.landscape, .portrait] {
             check(!w.contains("창을 길게") && !w.contains("창 목록") && !w.contains("각 창"), "\(tag): nothing about the window list or a window's hold: \(w)")
             check(w.contains("⌃⌥⌘S") && w.contains(voiceOver ? "조작 버튼 표시" : "왼쪽 가장자리"), "\(tag): how to bring Sill's menu in: \(w)")
             check(c.rows.count <= 4, "\(tag): at most four rows")
+            check(w.contains("메뉴 닫기") && w.contains("⌃⌥⌘S") && (voiceOver || (w.contains("쓸어넘기거나 화면을 한 번 누르면") && w.contains("트랙패드나 마우스"))),
+                  "\(tag): how to close the open menu: \(w)")
             check(c.hint.contains("데스크탑") && c.hint.contains("메뉴") == menus, "\(tag): the hint names what is lit: \(c.hint)")
         }
     }

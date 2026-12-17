@@ -127,6 +127,8 @@ struct TrackpadView: UIViewRepresentable {
     var fingersSilent: (TimeInterval) -> Bool = { _ in false }
     var currentPermit: () -> UUID? = { nil }
     var captureInputSender: (() -> (InputEvent) -> Void)? = nil
+    /// Over the picture: a finger's tap that closes the open Sill menu (FullScreenPolicy.tap) instead of clicking.
+    var tapClosesMenu: () -> Bool = { false }
 
     func makeUIView(context: Context) -> TrackpadSurface {
         let view = TrackpadSurface(frame: .zero, overPicture: overPicture)
@@ -154,6 +156,7 @@ struct TrackpadView: UIViewRepresentable {
         uiView.sendGesture = sendGesture
         uiView.pointerTouch = pointerTouch
         uiView.fingersSilent = fingersSilent
+        uiView.tapClosesMenu = tapClosesMenu
         // Called from a gesture callback, never from inside a SwiftUI update, so the binding write
         // it performs needs no hop to the next runloop turn.
         uiView.onModifiersConsumed = onModifiersConsumed
@@ -168,6 +171,8 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
     var picture = TrackpadFollow()
     var currentPermit: () -> UUID? = { nil }
     var captureInputSender: (() -> (InputEvent) -> Void)?
+    /// `TrackpadView.tapClosesMenu`; read only while `overPicture`.
+    var tapClosesMenu: () -> Bool = { false }
     private var recognizerInputs: [ObjectIdentifier: (InputEvent) -> Void] = [:]
     private var dragSender: ((InputEvent) -> Void)?
     private var previousTap: UUID?
@@ -824,6 +829,7 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
         }
         guard !strokes.silent, !palm, !dragging, !stroke.suppressTap, !tracker.sawSecondFinger else { return }
         let send = sender(for: gesture)
+        if overPicture, tapClosesMenu() { recognizerInputs.removeValue(forKey: ObjectIdentifier(gesture)); return }
         guard padCanPress else { previousTap = nil; return }
         previousTap = landingPermit
         recognizerInputs.removeValue(forKey: ObjectIdentifier(gesture))

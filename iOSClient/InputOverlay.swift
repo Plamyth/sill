@@ -401,6 +401,9 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         guard !strokes.silent, !palm else { return }
         let send = sender(for: gesture)
         recognizerInputs.removeValue(forKey: ObjectIdentifier(gesture))
+        // An iPad's open Sill menu closes on a finger's tap and the tap goes no further (a pointer's click comes by
+        // `touchesBegan`, never here, and stays the Mac's).
+        if keyboardProxy?.tapClosesMenu?() == true { return }
         tap(at: gesture.location(in: self), using: send)
     }
 
@@ -2271,6 +2274,9 @@ final class InputOverlayProxy {
     var onOwnChange: ((Bool) -> Void)?
     /// ⌃⌥⌘S pressed on a hardware keyboard (SillMenuChord): the stream screen brings its interface in or puts it away.
     var onSillMenu: (() -> Void)?
+    /// A finger's tap on the picture (FullScreenPolicy.tap): true when it closed the open Sill menu, so the tap is
+    /// not a click on the Mac.
+    var tapClosesMenu: (() -> Bool)?
 
     /// The Keyboard button (and the portrait key row's keyboard cap).
     func toggleKeyboard() { change("the Keyboard button") { $0.toggled() } }

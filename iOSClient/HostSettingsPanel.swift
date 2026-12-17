@@ -992,7 +992,9 @@ struct HostSettingsPanel: View {
                 .rowFrame()
             }
             .id(Self.fullScreenRowID)
-            Footnote(text: fullScreen.coversScreen ? FullScreenPolicy.Copy.footnote : FullScreenPolicy.Copy.notOffered)
+            Footnote(text: fullScreen.coversScreen
+                     ? FullScreenPolicy.Copy.settingsFootnote(onIPad: UIDevice.current.userInterfaceIdiom == .pad)
+                     : FullScreenPolicy.Copy.notOffered)
             Rows {
                 Toggle(isOn: $shakeShowsControls) {
                     Text(FullScreenPolicy.Copy.shakeTitle).foregroundStyle(Palette.text)
