@@ -107,6 +107,13 @@ enum PictureFit {
         return min(max(start / over, 0), 1)
     }
 
+    /// The span a trackpad laid over the picture measures its strokes against (Trackpad mode, build 113): the picture
+    /// as drawn in the pane, `rect`, which a filling picture makes larger than the pane on the axis it overflows; the
+    /// pane itself while there is no picture.
+    static func padSpan(pane: CGSize, picture: CGRect) -> CGSize {
+        picture.width > 0 && picture.height > 0 ? picture.size : pane
+    }
+
     private static func usable(_ s: CGSize) -> Bool { s.width.isFinite && s.height.isFinite && s.width > 0 && s.height > 0 }
 }
 

@@ -2109,6 +2109,18 @@ final class StreamClient: ObservableObject {
     /// (`WindowList.pinch`: `InputEvent.magnify` and `.rotate`, PinchRouting); nil from a Mac before it,
     /// which is sent neither. Cleared with the session.
     @Published var hostPinch: Int?
+    /// Sill's magnifier (the iPad menu's 돋보기, MacMagnifier): whether Sill last turned the Mac's Accessibility
+    /// Zoom on. The Mac does not say; kept for the app's life, as the Mac's zoom outlives a session.
+    @Published private(set) var macMagnifier = MacMagnifier()
+
+    /// The 돋보기 button and its indicator: ⌥⌘8 to the Mac, and the state flipped as sent. `off` only turns it off.
+    func toggleMacMagnifier(off: Bool = false) {
+        if off && !macMagnifier.on { return }
+        for e in SystemShortcuts.press(MacMagnifier.toggle) { sendInput(.key(hidUsage: e.usage, down: e.down, modifiers: e.modifiers)) }
+        let defaults = UserDefaults.standard
+        macMagnifier.toggle(guided: defaults.bool(forKey: MacMagnifier.guidedKey))
+        if macMagnifier.showsGuide { defaults.set(true, forKey: MacMagnifier.guidedKey) }
+    }
     /// Whether this session's Mac repeats a key held down (`WindowList.keyRepeat`, KeyRepeat on the host):
     /// 1 from a Mac with key repeat, 2 from one that also has the ISO keyboards' two extra keys (ISOKeys),
     /// nil from one before key repeat. The stream's input view sends a hardware keyboard's characters as

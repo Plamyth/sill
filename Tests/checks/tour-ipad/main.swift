@@ -29,6 +29,8 @@ for layout in [TourLayout.landscape, .portrait] {
                   "\(tag): how to close the open menu: \(w)")
             check(c.hint.contains("앱과 데스크탑") && c.hint.contains("Mac의 메뉴 막대"), "\(tag): the hint names the Apps and Desktop buttons and the Mac's own menu bar: \(c.hint)")
             check(!c.rows.contains { $0.text.contains("메뉴에서") }, "\(tag): no Menus button row on an iPad (build 112)")
+            check(w.contains("세 손가락은 편집, 네 손가락은 Mac 화면 전환") && w.contains("생산성 제스처") && w.contains("모서리에서 손가락으로 쓸어넘기기"),
+                  "\(tag): the fingers by count, and iPadOS's gestures off (build 113): \(w)")
         }
     }
     check(TourPolicy.targets(.bar, layout, iPad: true) == [.desktop], "iPad \(layout): Desktop lit, no strip, no Menus button")

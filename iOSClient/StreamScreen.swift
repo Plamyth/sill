@@ -495,7 +495,7 @@ struct StreamScreen: View {
     @AppStorage(FullScreenPolicy.shakeKey) private var shakeShowsControls = true
     /// Pinch (Settings › This iPad, PinchRouting, PR #261): Zoom Picture unless Zoom on ‹Mac› is chosen. Watched to
     /// undo the picture's zoom as fingers' pinch changes hands (`fingersPinch`), and for the tour's pinch row.
-    @AppStorage(PinchRouting.zoomOnMacKey) private var pinchZoomsMac = PinchRouting.zoomOnMacDefault
+    @AppStorage(PinchRouting.zoomOnMacKey) private var pinchZoomsMac = PinchRouting.zoomOnMacDefault(onIPad: UIDevice.current.userInterfaceIdiom == .pad)
     /// Rotate on ‹Mac› (PinchRouting): off unless turned on; for the tour's pinch row.
     @AppStorage(PinchRouting.rotateKey) private var rotateOnMac = PinchRouting.rotateDefault
     /// This screen turned iOS's Shake to Undo off for the app (FullScreenPolicy.shakeToUndoOff), so it is the
@@ -2425,7 +2425,8 @@ struct StreamScreen: View {
                              readZoom: { [zoom] in zoom.zoom },
                              writeZoom: { [zoom] in zoom.set($0) },
                              fillPan: isPadDevice ? { [client] in client.pictureFillPan } : nil,
-                             captureInputSender: { client.captureSurfaceSender() })
+                             captureInputSender: { client.captureSurfaceSender() },
+                             magnifierOn: { [client] in client.macMagnifier.on })
                 // Trackpad mode (TouchMode, #178): the whole picture is the Mac's trackpad, over the input view,
                 // which still takes the Pencil, iPadOS's pointer and the keyboard (`pointerTouch`). Its clicks carry
                 // the key row's latch and lock as the input view's touches do: none here, on the device's side (#268).
@@ -2448,7 +2449,15 @@ struct StreamScreen: View {
                                  fingersSilent: { client.fingersSilent(strokeBeganAt: $0) },
                                  currentPermit: { client.trackpadPermit },
                                  captureInputSender: { client.captureSurfaceSender() },
-                                 tapClosesMenu: { closeMenuByTap() })
+                                 tapClosesMenu: { closeMenuByTap() },
+                                 // An iPad's filling picture: the pad's strokes measured against what shows (build 113).
+                                 pictureRect: { [client] bounds in
+                                     guard isPadDevice else { return nil }
+                                     let rect = HEVCDisplayView.videoRect(in: bounds, videoSize: client.videoSize,
+                                                                          screenScale: client.displayView.window?.windowScene?.screen.scale,
+                                                                          pan: client.pictureFillPan)
+                                     return rect.isEmpty ? nil : rect
+                                 })
                         .environment(\.trackpadFollow, externalScreenID == nil ? TrackpadFollow() : TrackpadFollow(
                             zoom: { [zoom] in zoom.zoom },
                             follow: { [zoom, client] point in
@@ -2464,6 +2473,8 @@ struct StreamScreen: View {
             // A recording's count and light (#284), over the cover too: it records what the Mac sends.
             .overlay { RecordingLight(client: client, linkLineShown: streamLine != nil) }
             .overlay(alignment: .top) { LinkLineView(text: streamLine, lines: streamLineLines) }
+            // Sill's magnifier on (MacMagnifier): its indicator, a tap turns it off; the first time, where the Mac's switch is.
+            .overlay(alignment: .topTrailing) { MacMagnifierBadge(client: client) }
             // Full screen: the picture as one element for VoiceOver, Switch Control and Voice Control.
             .overlay { HiddenPictureElement(hidden: hidden, mac: client.macName.isEmpty ? "Mac" : client.macName,
                                             show: { showChrome(by: "an assistive technology") }) }
@@ -2731,6 +2742,8 @@ struct IPadWorkspaceMenu: View {
     let settingsOpen: Bool
     let openSettings: () -> Void
     let openCanvas: () -> Void
+    var magnifierOn = false
+    var toggleMagnifier: () -> Void = {}
 
     let onOpenChange: (Bool) -> Void
 
@@ -2749,6 +2762,7 @@ struct IPadWorkspaceMenu: View {
         .overlay {
             IPadWorkspaceMenuTrigger(settingsOpen: settingsOpen, openSettings: openSettings,
                 openCanvas: openCanvas,
+                magnifierOn: magnifierOn, toggleMagnifier: toggleMagnifier,
                 openAppUpdate: openAppUpdate,
                 onOpenChange: onOpenChange)
         }
@@ -2762,6 +2776,8 @@ private struct IPadWorkspaceMenuTrigger: UIViewRepresentable {
     let settingsOpen: Bool
     let openSettings: () -> Void
     let openCanvas: () -> Void
+    let magnifierOn: Bool
+    let toggleMagnifier: () -> Void
     let openAppUpdate: () -> Void
     let onOpenChange: (Bool) -> Void
 
@@ -2784,6 +2800,8 @@ private struct IPadWorkspaceMenuTrigger: UIViewRepresentable {
         var actions: [UIMenuElement] = [
             UIAction(title: title, image: UIImage(systemName: "gearshape"), attributes: attributes) { _ in openSettings() },
             UIAction(title: "그림판", image: UIImage(systemName: "pencil.tip.crop.circle"), attributes: attributes) { _ in openCanvas() },
+            UIAction(title: MacMagnifier.buttonTitle, image: UIImage(systemName: "plus.magnifyingglass"),
+                     state: magnifierOn ? .on : .off) { _ in toggleMagnifier() },
             UIAction(title: "업데이트", image: UIImage(systemName: "arrow.down.app"), attributes: attributes) { _ in openAppUpdate() }
         ]
         if let externalFit {
@@ -2795,7 +2813,7 @@ private struct IPadWorkspaceMenuTrigger: UIViewRepresentable {
             actions.append(action)
             actions.append(zoomMenu(externalFit))
         }
-        button.accessibilityLabel = externalFit == nil ? "더 보기. 설정, 그림판, 업데이트" : "더 보기. 설정, 그림판, 업데이트, 외장 맞춤, 영상 확대"
+        button.accessibilityLabel = externalFit == nil ? "더 보기. 설정, 그림판, 돋보기, 업데이트" : "더 보기. 설정, 그림판, 돋보기, 업데이트, 외장 맞춤, 영상 확대"
         if let workspaceControlWindow {
             actions.append(UIAction(title: "공유 제어 창 열기", image: UIImage(systemName: "rectangle.on.rectangle")) { _ in workspaceControlWindow() })
         }
@@ -2906,6 +2924,8 @@ private struct TopBar: View {
                                       spacing: metrics.buttonSpacing, settingsOpen: settingsOpen,
                                       openSettings: { setSettings(!settingsOpen, true) },
                                       openCanvas: openCanvas,
+                                      magnifierOn: client.macMagnifier.on,
+                                      toggleMagnifier: { client.toggleMacMagnifier() },
                                       onOpenChange: workspaceMenuChanged)
                 } else {
                     button(open: settingsOpen, symbol: "gearshape", label: "설정",
@@ -4045,6 +4065,39 @@ extension PhonePortraitLayout.Streaming {
         case .none: self = .nothing
         case .desktop: self = .desktop
         case .window: self = .window
+        }
+    }
+}
+
+/// Sill's magnifier on (MacMagnifier, build 113): a small "돋보기 켜짐 · 끄기" at the picture's top right whose tap turns
+/// the Mac's zoom off; the first time it is on, under it, where the Mac's keyboard shortcut for zoom is turned on.
+private struct MacMagnifierBadge: View {
+    @ObservedObject var client: StreamClient
+    @State private var guideDismissed = false
+
+    var body: some View {
+        if client.macMagnifier.on {
+            VStack(alignment: .trailing, spacing: 6) {
+                Button { client.toggleMacMagnifier(off: true) } label: {
+                    Label(MacMagnifier.indicator, systemImage: "plus.magnifyingglass")
+                        .font(.system(size: 13, weight: .semibold))
+                        .padding(.horizontal, 10).padding(.vertical, 6)
+                        .background(Capsule().fill(Color.black.opacity(0.72)))
+                        .foregroundStyle(.white)
+                }
+                .accessibilityLabel("돋보기 켜짐. 끄기")
+                if client.macMagnifier.showsGuide && !guideDismissed {
+                    Text(MacMagnifier.guide)
+                        .font(.system(size: 12))
+                        .foregroundStyle(.white)
+                        .padding(10)
+                        .frame(maxWidth: 320, alignment: .leading)
+                        .background(RoundedRectangle(cornerRadius: 10).fill(Color.black.opacity(0.72)))
+                        .onTapGesture { guideDismissed = true }
+                }
+            }
+            .padding(12)
+            .onChange(of: client.macMagnifier.on) { _, _ in guideDismissed = false }
         }
     }
 }

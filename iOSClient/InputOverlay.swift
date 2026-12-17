@@ -233,8 +233,69 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// A finger held on the picture: with Hold, Then Drag on (the default), a right click at its lift or a
     /// left drag once it moves; off, a right click at once (TouchHold).
     private var hold = TouchHold()
+    /// An iPad: macOS 27's touch rules (build 113, docs/macos27-touch-reference.md) apply on top of the old ones. An
+    /// iPhone keeps what it did.
+    private let onIPad = UIDevice.current.userInterfaceIdiom == .pad
+    /// Two taps the Mac should count as a double click go out at one place (TapSnap, row 3).
+    private var tapSnap = TapSnap()
+    /// An iPad's fingers by count (FingerMap): its double pinch's clock.
+    private var fingerMap = FingerMap()
+    /// A pinch going out as zoom keys (PadPinch): its steps so far, and whether its began went.
+    private var pinchKeys = PinchKeys()
+    private var pinchKeysOpen = false
+    /// Sill's magnifier is on (`StreamClient.macMagnifier`): an iPad's pinch is the Mac's Accessibility Zoom (PadPinch).
+    var magnifierOn: () -> Bool = { false }
+    /// Two fingers tapped twice: the trackpad's smart zoom (SmartZoom, row 21).
+    private var smartZoom = SmartZoom()
+    /// The one-finger pan in progress is an edge swipe in, not a scroll (MacEdgeSwipe, rows 28 and 29): it has done
+    /// what it does and sends nothing more.
+    private var edgeSwipe: MacEdgeSwipe?
+    /// The ring under a held finger: it is grabbed, and moving it drags (TouchHold.ringShown).
+    private lazy var grabRing: CAShapeLayer = {
+        let ring = CAShapeLayer()
+        let d = Self.grabRingDiameter
+        ring.path = UIBezierPath(ovalIn: CGRect(x: -d / 2, y: -d / 2, width: d, height: d)).cgPath
+        ring.fillColor = UIColor.white.withAlphaComponent(0.18).cgColor
+        ring.strokeColor = UIColor.white.withAlphaComponent(0.9).cgColor
+        ring.lineWidth = 2
+        ring.shadowColor = UIColor.black.cgColor
+        ring.shadowOpacity = 0.45
+        ring.shadowRadius = 3
+        ring.shadowOffset = .zero
+        ring.isHidden = true
+        layer.addSublayer(ring)
+        return ring
+    }()
+    /// About a fingertip: big enough to see round the finger, small enough not to hide what it drags.
+    private static let grabRingDiameter: CGFloat = 44
     /// A finger along the Mac's Dock (DockScrub): its touch, its stroke, and where its events go.
-    private var dockScrub: (touch: UITouch, stroke: DockScrub, send: (InputEvent) -> Void)?
+    private var dockScrub: (touch: UITouch, stroke: DockScrub, send: (InputEvent) -> Void, landedAt: TimeInterval, corner: CGPoint?)?
+    /// A moment's word over the picture (CornerSwipe's shot).
+    private lazy var noticeLabel: UILabel = {
+        let l = PaddedNoticeLabel()
+        l.font = .systemFont(ofSize: 14, weight: .semibold)
+        l.textColor = .white
+        l.backgroundColor = UIColor.black.withAlphaComponent(0.72)
+        l.layer.cornerRadius = 10
+        l.layer.masksToBounds = true
+        l.numberOfLines = 0
+        l.textAlignment = .center
+        l.isHidden = true
+        addSubview(l)
+        return l
+    }()
+    private func showNotice(_ text: String) {
+        noticeLabel.text = text
+        let size = noticeLabel.sizeThatFits(CGSize(width: min(bounds.width - 40, 420), height: .greatestFiniteMagnitude))
+        noticeLabel.frame = CGRect(x: (bounds.width - size.width) / 2, y: bounds.height - size.height - 80, width: size.width, height: size.height)
+        noticeLabel.isHidden = false
+        bringSubviewToFront(noticeLabel)
+        UIAccessibility.post(notification: .announcement, argument: text)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+            guard let self, self.noticeLabel.text == text else { return }
+            self.noticeLabel.isHidden = true
+        }
+    }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -264,8 +325,28 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         addGestureRecognizer(twoFingerTap)
         tap.require(toFail: twoFingerTap)
 
+        // An iPad: two fingers tapped twice are the trackpad's smart zoom (row 21). The single two-finger tap, the
+        // right click, waits for it to fail, as a Mac with Smart Zoom on waits.
+        if onIPad {
+            let twoFingerDoubleTap = UITapGestureRecognizer(target: self, action: #selector(handleTwoFingerDoubleTap))
+            twoFingerDoubleTap.numberOfTapsRequired = 2
+            twoFingerDoubleTap.numberOfTouchesRequired = 2
+            twoFingerDoubleTap.allowedTouchTypes = directOnly
+            twoFingerDoubleTap.delegate = self
+            addGestureRecognizer(twoFingerDoubleTap)
+            twoFingerTap.require(toFail: twoFingerDoubleTap)
+            // Three fingers tapped twice: undo, as iPadOS's productivity gesture (FingerMap).
+            let threeFingerDoubleTap = UITapGestureRecognizer(target: self, action: #selector(handleThreeFingerDoubleTap))
+            threeFingerDoubleTap.numberOfTapsRequired = 2
+            threeFingerDoubleTap.numberOfTouchesRequired = 3
+            threeFingerDoubleTap.allowedTouchTypes = directOnly
+            threeFingerDoubleTap.delegate = self
+            addGestureRecognizer(threeFingerDoubleTap)
+        }
+
         let longPress = UILongPressGestureRecognizer(target: self, action: #selector(handleLongPress))
         longPress.minimumPressDuration = TouchHold.press
+        longPress.allowableMovement = TouchHold.moveSlop
         longPress.numberOfTouchesRequired = 1
         longPress.allowedTouchTypes = directOnly
         longPress.delegate = self
@@ -331,6 +412,15 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         strokes.onSilenced = { [weak self] in self?.strokeSilenced() }
         strokes.onGesture = { [weak self] gesture, fingers in
             guard let self, !self.palm, self.allowsRemoteInput, self.strokeInputGeneration == self.inputGeneration else { return }
+            // An iPad: three fingers edit, four are the Mac's (FingerMap).
+            if self.onIPad {
+                switch self.fingerMap.action(for: gesture, fingers: fingers, at: ProcessInfo.processInfo.systemUptime) {
+                case .keys(let s)?: if StreamClient.gesturesOn { self.sendChord(s.usage, modifiers: s.modifiers) }
+                case .mac(let g)?: _ = self.sendGesture(g, fingers)
+                case nil: break
+                }
+                return
+            }
             _ = self.sendGesture(gesture, fingers)
         }
         strokes.onTouch = { [weak self] touch in self?.zoomTouch(touch) }
@@ -414,7 +504,41 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         // An iPad's open Sill menu closes on a finger's tap and the tap goes no further (a pointer's click comes by
         // `touchesBegan`, never here, and stays the Mac's).
         if keyboardProxy?.tapClosesMenu?() == true { return }
-        tap(at: gesture.location(in: self), using: send)
+        let point = gesture.location(in: self)
+        tap(at: onIPad ? tapSnap.place(point, at: ProcessInfo.processInfo.systemUptime) : point, using: send)
+    }
+
+    /// Two fingers tapped twice (an iPad): the trackpad's smart zoom where they are (SmartZoom). A Mac that takes
+    /// the pinch gets one; any other ⌘= or ⌘-.
+    @objc private func handleThreeFingerDoubleTap(_ gesture: UITapGestureRecognizer) {
+        guard gesture.state == .ended, allowsRemoteInput, !palm, let s = FingerMap.tap(count: 2) else { return }
+        sendChord(s.usage, modifiers: s.modifiers)
+    }
+
+    @objc private func handleTwoFingerDoubleTap(_ gesture: UITapGestureRecognizer) {
+        guard !strokes.silent, !palm, allowsRemoteInput else { return }
+        let send = sender(for: gesture)
+        recognizerInputs.removeValue(forKey: ObjectIdentifier(gesture))
+        guard !macPinch.isOpen, let p = normalized(gesture.location(in: self), clamped: false) else { return }
+        momentum.stop()
+        setOwnPointer(nil, .none)
+        guard macTakesPinch() else {
+            sendChord(smartZoom.key(), modifiers: SystemShortcuts.command)
+            return
+        }
+        send(.magnify(.began, x: p.x, y: p.y, amount: 0))
+        for amount in smartZoom.toggle() { send(.magnify(.changed, x: p.x, y: p.y, amount: amount)) }
+        send(.magnify(.ended, x: p.x, y: p.y, amount: 0))
+    }
+
+    /// A shortcut a touch makes (SmartZoom, PadPinch): its key down and up at once with its modifiers, so no key
+    /// is ever left held on the Mac.
+    private func sendChord(_ usage: UInt16, modifiers: UInt64) {
+        let send = capturedSender()
+        setOwnPointer(nil, .none)
+        forgetTyped()
+        send(.key(hidUsage: usage, down: true, modifiers: modifiers))
+        send(.key(hidUsage: usage, down: false, modifiers: modifiers))
     }
 
     @objc private func handleTwoFingerTap(_ gesture: UITapGestureRecognizer) {
@@ -460,12 +584,26 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
             forgetTyped()
             fingerDragInput = (send, at)
             sendHeld(hold.began(at: point, drags: StreamClient.holdThenDragOn))
-        case .changed: sendHeld(hold.moved(to: point))
+            showGrabRing(at: point)
+        case .changed:
+            sendHeld(hold.moved(to: point))
+            showGrabRing(at: point)
         case .ended, .cancelled, .failed:
             recognizerInputs.removeValue(forKey: ObjectIdentifier(gesture))
             sendHeld(gesture.state == .ended ? hold.ended(at: point) : hold.cancelled())
+            showGrabRing(at: point)
         default: break
         }
+    }
+
+    /// The ring under a held finger (an iPad), at `point`, while the hold says it shows; hidden otherwise.
+    private func showGrabRing(at point: CGPoint) {
+        guard onIPad else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        grabRing.position = point
+        grabRing.isHidden = !hold.ringShown
+        CATransaction.commit()
     }
 
     private func sendHeld(_ held: [TouchHold.Send]) {
@@ -504,9 +642,17 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         // coast, as a stroke that goes silent ends one.
         if palm { strokeSilenced(); return }
         if gesture.state == .began {
+            edgeSwipe = nil
+            if swipedInFromEdge(gesture) { return }
             zoomStroke.panBegan()
             sendMacSteps()
             fingerScroll = zoomStroke.scrollsMac
+        } else if edgeSwipe != nil {
+            if gesture.state == .ended || gesture.state == .cancelled || gesture.state == .failed {
+                edgeSwipe = nil
+                recognizerInputs.removeValue(forKey: ObjectIdentifier(gesture))
+            }
+            return
         } else if gesture.state == .ended, !fingerScroll, !scrollGestureOpen, EdgeRecognizers.releasedAtLift(in: window) {
             // UIKit let the pan go only at the lift (full screen's swipe in held it there,
             // EdgeRecognizers.releasedAtLift) and ended it without a begin: it begins here, so its end carries the
@@ -523,6 +669,36 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         if gesture.state == .ended || gesture.state == .cancelled { fingerScroll = false }
         scroll(gesture, .finger)
         if gesture.state == .began { carryHeldTravel(gesture) }
+    }
+
+    /// One finger swiping in from the top or the right edge while the Mac's own screen fills an iPad (MacEdgeSwipe):
+    /// the pointer to the top of the Mac's screen, or a click on its clock. True when it was one: the pan then sends
+    /// nothing more, to its end.
+    private func swipedInFromEdge(_ gesture: UIPanGestureRecognizer) -> Bool {
+        guard onIPad, gesture.numberOfTouches == 1, fillPan?() != nil, zoom.scale <= 1 else { return false }
+        // Where the finger landed: the swipe in's held landing when it held the stroke (the menu's band at the top,
+        // `carryHeldTravel`), else where the pan's translation counts from.
+        let location = gesture.location(in: self), t = gesture.translation(in: self)
+        let held = window.flatMap { w in EdgeRecognizers.heldLanding(in: w).map { convert($0, from: w) } }
+        let start = held ?? CGPoint(x: location.x - t.x, y: location.y - t.y)
+        let travel = CGVector(dx: location.x - start.x, dy: location.y - start.y)
+        guard let swipe = MacEdgeSwipe.judge(start: start, travel: travel, in: bounds.size),
+              let at = normalized(start, clamped: true) else { return false }
+        edgeSwipe = swipe
+        let send = sender(for: gesture)
+        momentum.stop()
+        setOwnPointer(nil, .none)
+        switch swipe {
+        case .menuBar:
+            send(.pointer(.move, x: at.x, y: 0))
+        case .notificationCenter:
+            guard let clock = MacEdgeSwipe.clock(videoSize: videoSize) else { return true }
+            forgetTyped()
+            send(.pointer(.move, x: clock.x, y: clock.y))
+            send(.pointer(.leftDown, x: clock.x, y: clock.y))
+            send(.pointer(.leftUp, x: clock.x, y: clock.y))
+        }
+        return true
     }
 
     /// A finger's pan full screen's swipe in held while it judged a stroke at the left edge, the controls hidden
@@ -582,7 +758,12 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// What a stroke's pinch is for, as its first finger lands: the picture's zoom, or under Zoom on ‹Mac› for a
     /// Mac that takes it, the Mac's own pinch, and its turn with Rotate on ‹Mac› (PinchRouting).
     private func fingerTarget() -> StreamZoom.Stroke.Target {
-        let zoomOnMac = PinchRouting.zoomOnMacStored, takes = macTakesPinch()
+        // An iPad: a pinch is always the Mac's (PadPinch); it turns only as the app's magnify with Rotate on ‹Mac›.
+        if onIPad {
+            let route = PadPinch.route(magnifierOn: magnifierOn(), macTakesPinch: macTakesPinch())
+            return .mac(turns: route == .appMagnify && PinchRouting.rotateStored)
+        }
+        let zoomOnMac = PinchRouting.zoomOnMacStored(onIPad: onIPad), takes = macTakesPinch()
         guard PinchRouting.owner(.fingers, zoomOnMac: zoomOnMac, macTakesPinch: takes) == .mac else { return .picture }
         return .mac(turns: PinchRouting.turns(.fingers, zoomOnMac: zoomOnMac, rotate: PinchRouting.rotateStored, macTakesPinch: takes))
     }
@@ -605,6 +786,14 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     /// The first to begin stops a coasting flick and hands this device the pointer, as a scroll does.
     private func sendMac(_ kind: MacPinchSent.Kind, _ phase: StreamZoom.Stroke.MacStep.Phase, _ value: Double,
                          from source: MacPinchSent.Source, at point: CGPoint? = nil) {
+        // An iPad with the magnifier on, or a Mac that takes no pinch: zoom keys instead (PadPinch).
+        if onIPad {
+            let route = PadPinch.route(magnifierOn: magnifierOn(), macTakesPinch: macTakesPinch())
+            if route != .appMagnify {
+                if kind == .magnify { pinchKeysStep(phase, value, route: route, from: source) }
+                return
+            }
+        }
         // Only to a Mac that takes the pinch (the window list's `pinch`): one that stopped taking it (another
         // session) is sent nothing more of what was open.
         guard macTakesPinch() else { macPinch.forget(); return }
@@ -623,6 +812,26 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         if phase == .began, !wasOpen { momentum.stop(); setOwnPointer(nil, .none) }
         (source == .stroke ? strokeSender : pointerPinchSender)?(event)
         if source == .pointer, macPinch.place(.pointer) == nil { pointerPinchSender = nil }
+    }
+
+    /// A pinch as zoom keys (PadPinch, PinchKeys): from its began, one key a step, the Mac's zoom with the magnifier on,
+    /// the app's otherwise. A began only from a stroke that may send; nothing for a change or an end of none.
+    private func pinchKeysStep(_ phase: StreamZoom.Stroke.MacStep.Phase, _ amount: Double, route: PadPinch,
+                               from source: MacPinchSent.Source) {
+        switch phase {
+        case .began:
+            guard allowsRemoteInput, source != .stroke || (!palm && strokeInputGeneration == inputGeneration) else { return }
+            momentum.stop()
+            pinchKeys.began()
+            pinchKeysOpen = true
+        case .changed:
+            guard pinchKeysOpen else { return }
+            for direction in pinchKeys.changed(amount) {
+                if let key = PadPinch.key(route, zoomIn: direction > 0) { sendChord(key.usage, modifiers: key.modifiers) }
+            }
+        case .ended:
+            pinchKeysOpen = false
+        }
     }
 
     /// The iPad's trackpad (two fingers) or a Magic Mouse over the picture: the finger pan's path, at
@@ -815,7 +1024,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         // Mac that takes them, and never while a scroll is open (a trackpad's two fingers scroll or pinch, as on a
         // Mac). Under Zoom Picture they go nowhere, as before (PinchRouting).
         if gestureRecognizer === pointerPinch || gestureRecognizer === pointerRotation {
-            let zoomOnMac = PinchRouting.zoomOnMacStored, takes = macTakesPinch()
+            let zoomOnMac = PinchRouting.zoomOnMacStored(onIPad: onIPad), takes = macTakesPinch()
             let mine = gestureRecognizer === pointerPinch
                 ? PinchRouting.owner(.pointer, zoomOnMac: zoomOnMac, macTakesPinch: takes) == .mac
                 : PinchRouting.turns(.pointer, zoomOnMac: zoomOnMac, rotate: PinchRouting.rotateStored, macTakesPinch: takes)
@@ -861,6 +1070,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         lastPanTranslation = .zero
         fingerScroll = false
         sendHeld(hold.cancelled())
+        if onIPad { grabRing.isHidden = true }
         var z = zoom
         if zoomStroke.silenced(zoom: &z) { zoom = z }
         sendMacSteps()
@@ -1253,6 +1463,8 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
             case .move(let x, let y): send(.pointer(.move, x: x, y: y))
             case .leftDown(let x, let y): forgetTyped(); send(.pointer(.leftDown, x: x, y: y))
             case .leftUp(let x, let y): send(.pointer(.leftUp, x: x, y: y))
+            case .rightDown(let x, let y): forgetTyped(); send(.pointer(.rightDown, x: x, y: y))
+            case .rightUp(let x, let y): send(.pointer(.rightUp, x: x, y: y))
             }
         }
     }
@@ -1275,7 +1487,8 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
               let (stroke, events) = DockScrub.begin(applies: true, x: p.x, y: p.y) else { return }
         let send = capturedSender()
         setOwnPointer(nil, .none)
-        dockScrub = (touch, stroke, send)
+        let landed = touch.location(in: self)
+        dockScrub = (touch, stroke, send, touch.timestamp, onIPad && CornerSwipe.inCorner(landed, in: bounds.size) ? landed : nil)
         #if DEBUG
         print(String(format: "dock: a finger at %.3f, %.3f: the pointer there", p.x, p.y))
         #endif
@@ -1284,6 +1497,17 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
 
     private func dockMoved(_ touches: Set<UITouch>) {
         guard var d = dockScrub, touches.contains(d.touch), let p = normalized(d.touch.location(in: self), clamped: true) else { return }
+        // From a bottom corner, the diagonal: the Mac's screenshot, and the Dock's stroke given up (CornerSwipe).
+        if let start = d.corner {
+            let now = d.touch.location(in: self)
+            if let shot = CornerSwipe.judge(start: start, moved: CGVector(dx: now.x - start.x, dy: now.y - start.y), in: bounds.size) {
+                dockScrub = nil
+                for e in SystemShortcuts.press(shot.shortcut) { d.send(.key(hidUsage: e.usage, down: e.down, modifiers: e.modifiers)) }
+                showNotice(shot.notice)
+                return
+            }
+            if hypot(now.x - start.x, now.y - start.y) >= CornerSwipe.travel { d.corner = nil }
+        }
         let events = d.stroke.moved(x: p.x, y: p.y)
         dockScrub = d
         dockSend(events, d.send)
@@ -1295,7 +1519,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         #if DEBUG
         print("dock: lifted " + (cancelled ? "(cancelled): no click" : d.stroke.givenUp ? "far above the Dock: no click" : "on the Dock: a click"))
         #endif
-        if !cancelled { dockSend(d.stroke.ended(), d.send) }
+        if !cancelled { dockSend(d.stroke.ended(held: d.touch.timestamp - d.landedAt), d.send) }
     }
 
     override func touchesMoved(_ touches: Set<UITouch>, with event: UIEvent?) {
@@ -3071,6 +3295,8 @@ struct InputOverlay: UIViewRepresentable {
     /// `InputOverlayView.fillPan`: the landscape screen's, where the picture fills the pane.
     var fillPan: (() -> PicturePan?)? = nil
     var captureInputSender: (() -> (InputEvent) -> Void)? = nil
+    /// `InputOverlayView.magnifierOn`: the iPad's magnifier (`StreamClient.macMagnifier`).
+    var magnifierOn: () -> Bool = { false }
 
     func makeUIView(context: Context) -> InputOverlayView {
         let view = InputOverlayView(frame: .zero)
@@ -3094,6 +3320,7 @@ struct InputOverlay: UIViewRepresentable {
         uiView.writeZoom = writeZoom
         uiView.fillPan = fillPan
         uiView.macTakesPinch = macTakesPinch
+        uiView.magnifierOn = magnifierOn
         // Called straight from a UIKit text-input callback, never from inside a SwiftUI update,
         // so writing the binding here needs no hop.
         uiView.onModifiersConsumed = onModifiersConsumed
@@ -3279,11 +3506,14 @@ final class ScrollMomentum: NSObject {
     /// The rate the decay is defined at, and the rate the link is pinned to: a 120 Hz display
     /// would otherwise double the message rate for no visible gain on a 60 fps stream.
     private static let tickRate: Double = 60
-    /// Velocity kept per 1/60 s tick. At 0.96 a coast travels ≈ 0.42 s × lift-off speed, and a
+    /// Velocity kept per 1/60 s tick. An iPad (build 113): iOS's normal deceleration, 0.998 a millisecond
+    /// (TouchHold.momentumDecayPerMillisecond, the touch reference's row 9), ≈ 0.967 a tick. An iPhone, as before:
+    /// At 0.96 a coast travels ≈ 0.42 s × lift-off speed, and a
     /// typical 1000–3000 pt/s flick coasts for ~1.6–2.1 s before `stopBelow` (a gentle 300 pt/s
     /// one for ~1.1 s), inside the 1.5–2.5 s tail of a Mac trackpad. By the same arithmetic 0.95
     /// gives ~1.3–1.7 s, short of it, and 0.97 ~2.2–2.8 s, past it. Tune here after trying it.
-    private static let decayPerTick: Double = 0.96
+    private static let decayPerTick: Double = UIDevice.current.userInterfaceIdiom == .pad
+        ? TouchHold.decayPerTick(rate: tickRate) : 0.96
     /// Stop once a tick would move less than this many points: past here the tail is invisible,
     /// and still sending it would only hold the Mac's gesture open.
     private static let stopBelow: Double = 0.3
@@ -3347,5 +3577,15 @@ final class ScrollMomentum: NSObject {
             return
         }
         onStep?(CGPoint(x: velocity.x * dt, y: velocity.y * dt))
+    }
+}
+
+/// The notice's label, with room around its words.
+private final class PaddedNoticeLabel: UILabel {
+    private let inset = UIEdgeInsets(top: 8, left: 14, bottom: 8, right: 14)
+    override func drawText(in rect: CGRect) { super.drawText(in: rect.inset(by: inset)) }
+    override func sizeThatFits(_ size: CGSize) -> CGSize {
+        let s = super.sizeThatFits(CGSize(width: size.width - inset.left - inset.right, height: size.height))
+        return CGSize(width: s.width + inset.left + inset.right, height: s.height + inset.top + inset.bottom)
     }
 }

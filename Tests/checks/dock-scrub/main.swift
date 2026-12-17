@@ -63,12 +63,27 @@ for _ in 0..<20_000 {
     if (lift.count == 2) != shouldClick { bad += 1 }
     for e in events + lift {
         switch e {
-        case .move(let x, let y), .leftDown(let x, let y), .leftUp(let x, let y):
+        case .move(let x, let y), .leftDown(let x, let y), .leftUp(let x, let y), .rightDown(let x, let y), .rightUp(let x, let y):
             if !(0...1).contains(x) || !(0...1).contains(y) { bad += 1 }
         }
     }
 }
 check(bad == 0, "20,000 random strokes: a click exactly when the finger stayed near the Dock, every event on the screen (\(bad) bad)")
+
+// Held on an icon (build 113, the reference's row 35): its menu at the lift, a right click; wandering off, a click.
+do {
+    let (s0, _) = DockScrub.begin(applies: true, x: 0.5, y: 0.96)!
+    var s = s0
+    check(s.ended(held: 0.6) == [.rightDown(x: 0.5, y: 0.96), .rightUp(x: 0.5, y: 0.96)], "held 0.5 s in place: the icon's menu")
+    check(s.ended(held: 0.3) == [.leftDown(x: 0.5, y: 0.96), .leftUp(x: 0.5, y: 0.96)], "lifted sooner: a click")
+    _ = s.moved(x: 0.505, y: 0.962)
+    check(s.ended(held: 0.9) == [.rightDown(x: 0.505, y: 0.962), .rightUp(x: 0.505, y: 0.962)], "a wobble within the slop is still held")
+    _ = s.moved(x: 0.6, y: 0.96)
+    check(s.wandered && s.ended(held: 0.9) == [.leftDown(x: 0.6, y: 0.96), .leftUp(x: 0.6, y: 0.96)], "slid along: a click where it lifted, no menu")
+    _ = s.moved(x: 0.6, y: 0.5)
+    check(s.ended(held: 0.9).isEmpty, "given up: nothing, held or not")
+    check(DockScrub.holdPress == 0.5, "the picture's own hold")
+}
 
 print(failures == 0 ? "dock-scrub: \(checks) checks, 0 failed" : "dock-scrub: \(failures) of \(checks) failed")
 exit(failures == 0 ? 0 : 1)

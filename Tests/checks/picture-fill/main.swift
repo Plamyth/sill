@@ -162,5 +162,10 @@ do {
     check(walks == 100_000, "walks")
 }
 
+// The trackpad's pad over a filling picture (build 113): its strokes measured against what shows, not the pane.
+check(PictureFit.padSpan(pane: CGSize(width: 1180, height: 820), picture: CGRect(x: -80, y: 0, width: 1340, height: 820)) == CGSize(width: 1340, height: 820), "the pad spans the shown picture")
+check(PictureFit.padSpan(pane: CGSize(width: 1180, height: 820), picture: CGRect(x: 0, y: 40, width: 1180, height: 740)) == CGSize(width: 1180, height: 740), "a letterboxed picture's own height")
+check(PictureFit.padSpan(pane: CGSize(width: 1180, height: 820), picture: .zero) == CGSize(width: 1180, height: 820), "no picture yet: the pane")
+
 if failures == 0 { print("PASS picture fill: \(checks) checks (rects, round trip, both ends reach the edges, band, same shape, letterbox without a pan, random walks)") }
 else { print("\(failures) of \(checks) FAILED"); exit(1) }

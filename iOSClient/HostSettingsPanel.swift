@@ -94,7 +94,7 @@ struct HostSettingsPanel: View {
     /// This device's choice of what a two-finger pinch on the picture does, Zoom Stream (false, the
     /// picture) or Zoom App (true, the Mac's own pinch): Zoom Stream unless chosen, read by the input
     /// view at each touch, never sent.
-    @AppStorage(PinchRouting.zoomOnMacKey) private var pinchZoomsMac = PinchRouting.zoomOnMacDefault
+    @AppStorage(PinchRouting.zoomOnMacKey) private var pinchZoomsMac = PinchRouting.zoomOnMacDefault(onIPad: UIDevice.current.userInterfaceIdiom == .pad)
     /// This device's Rotate on ‹Mac› (PinchRouting): off unless turned on, read as each stroke begins and as a
     /// trackpad's turn begins, never sent.
     @AppStorage(PinchRouting.rotateKey) private var rotateOnMac = PinchRouting.rotateDefault
@@ -1452,32 +1452,47 @@ struct HostSettingsPanel: View {
         // take the pinch shows Zoom Picture, dimmed, whatever is stored (the picture zooms there), and says to update
         // Sill on it. Here, after the gestures and before the Keys group (set-070-b: the whole-screen pane, #393, has
         // no Touch and Zoom group, so the touch rows stay together under This ‹device›).
-        Rows {
-            AdaptiveRow(title: "두 손가락 확대", since: nil) {
-                Picker("두 손가락 확대", selection: Binding(
-                    get: { PinchRouting.shownZoomOnMac(stored: pinchZoomsMac, macTakesPinch: macTakesPinch) },
-                    set: { pinchZoomsMac = $0 })) {
-                    Text("화면 확대").tag(false)
-                    Text("\(mac.count <= PinchRouting.segmentNameLimit ? mac : "Mac")에서 확대").tag(true)
+        // An iPad's pinch is always the Mac's (PadPinch, build 113): no Zoom Picture to pick, only the turn.
+        if device == "iPad" {
+            if macTakesPinch {
+                Rows {
+                    Toggle(isOn: $rotateOnMac) {
+                        Text("\(mac)에서 회전").foregroundStyle(Palette.text)
+                    }
+                    .padding(.vertical, 6)
+                    .rowFrame()
                 }
-                .pickerStyle(.segmented)
-                .fixedSize()
-                .disabled(!PinchRouting.enabled(macTakesPinch: macTakesPinch))
+                .id(Self.pinchRowID)
             }
-            if PinchRouting.rotateRowShown(zoomOnMac: pinchZoomsMac, macTakesPinch: macTakesPinch) {
-                RowDivider()
-                Toggle(isOn: $rotateOnMac) {
-                    Text("\(mac)에서 회전").foregroundStyle(Palette.text)
+            Footnote(text: MacMagnifier.footnote)
+        } else {
+            Rows {
+                AdaptiveRow(title: "두 손가락 확대", since: nil) {
+                    Picker("두 손가락 확대", selection: Binding(
+                        get: { PinchRouting.shownZoomOnMac(stored: pinchZoomsMac, macTakesPinch: macTakesPinch) },
+                        set: { pinchZoomsMac = $0 })) {
+                        Text("화면 확대").tag(false)
+                        Text("\(mac.count <= PinchRouting.segmentNameLimit ? mac : "Mac")에서 확대").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .fixedSize()
+                    .disabled(!PinchRouting.enabled(macTakesPinch: macTakesPinch))
                 }
-                .padding(.vertical, 6)          // a long Mac name takes two lines
-                .rowFrame()
+                if PinchRouting.rotateRowShown(zoomOnMac: pinchZoomsMac, macTakesPinch: macTakesPinch) {
+                    RowDivider()
+                    Toggle(isOn: $rotateOnMac) {
+                        Text("\(mac)에서 회전").foregroundStyle(Palette.text)
+                    }
+                    .padding(.vertical, 6)          // a long Mac name takes two lines
+                    .rowFrame()
+                }
             }
+            .id(Self.pinchRowID)
+            Footnote(text: (macTakesPinch
+                ? "화면 확대는 이 \(device)에서만 최대 5배까지 확대합니다. \(mac)에서 확대하면 손가락 아래 앱의 내용이 확대됩니다. 트랙패드에서는 포인터 위치에 적용됩니다."
+                : "\(mac)의 앱에 확대 동작을 보내려면 Sill을 업데이트하세요.")
+                     + (PinchRouting.rotateRowShown(zoomOnMac: pinchZoomsMac, macTakesPinch: macTakesPinch) ? " 두 손가락을 돌리면 미리보기, 사진, 지도 등에서 내용을 회전합니다." : ""))
         }
-        .id(Self.pinchRowID)
-        Footnote(text: (macTakesPinch
-            ? "화면 확대는 이 \(device)에서만 최대 5배까지 확대합니다. \(mac)에서 확대하면 손가락 아래 앱의 내용이 확대됩니다. 트랙패드에서는 포인터 위치에 적용됩니다."
-            : "\(mac)의 앱에 확대 동작을 보내려면 Sill을 업데이트하세요.")
-                 + (PinchRouting.rotateRowShown(zoomOnMac: pinchZoomsMac, macTakesPinch: macTakesPinch) ? " 두 손가락을 돌리면 미리보기, 사진, 지도 등에서 내용을 회전합니다." : ""))
         // The Apple Pencil's switches (an iPad's, #175): after the touch rows, before the Keys group, so they read as
         // the picture's touch and not as keys.
         pencil
@@ -1712,7 +1727,7 @@ struct HostSettingsPanel: View {
         var text = voiceOver ? "VoiceOver에서 세 손가락 제스처를 사용하므로, 위 항목을 선택하면 \(mac)에서 해당 동작을 실행합니다."
             : "트랙패드나 스트리밍 화면에서 세 손가락을 사용하세요."
         text += " 창을 스트리밍하는 동안 제스처를 사용하면 먼저 데스크탑이 표시됩니다. 반대 제스처는 열린 화면을 닫습니다. \(mac)의 키보드 단축키로 실행하므로, Mac 키보드 설정에서 꺼진 단축키는 작동하지 않습니다."
-        if device == "iPad" { text += " 네 손가락 쓸어넘기기와 Magic Keyboard 트랙패드 제스처는 iPadOS에서 처리합니다." }
+        if device == "iPad" { text += " " + FingerMap.line + " " + FingerMap.iPadSettings }
         return text
     }
 

@@ -694,7 +694,9 @@ enum TourPolicy {
                 let ask = voiceOver ? "‘\(FullScreenPolicy.Copy.action)’ 동작이나 ⌃⌥⌘S를 누르면 표시됩니다." : "외장 키보드의 ⌃⌥⌘S를 누르거나 두 손가락으로 화면 위쪽 가장자리에서 아래로 쓸어내리면 표시됩니다."
                 let close = voiceOver ? "⌃⌥⌘S를 다시 누르면 됩니다." : "두 손가락으로 위로 쓸어올리거나 화면을 한 번 누르면 됩니다. 트랙패드나 마우스 클릭은 Mac으로 전달되므로 ⌃⌥⌘S로 닫으세요."
                 rows = [row("rectangle.lefthalf.inset.filled", [strong("Sill 메뉴"), plain("는 평소에 숨겨져 있습니다. " + ask)]),
-                        row("hand.tap", [strong("메뉴 닫기"), plain("는 " + close)])]
+                        row("hand.tap", [strong("메뉴 닫기"), plain("는 " + close)]),
+                        // Fingers by count (FingerMap, build 113): and where iPadOS's own are turned off.
+                        row("hand.raised.fingers.spread", [strong("세 손가락은 편집, 네 손가락은 Mac 화면 전환"), plain("입니다. iPad 설정 › 멀티태스킹 및 제스처에서 멀티태스킹 제스처, 생산성 제스처, ‘모서리에서 손가락으로 쓸어넘기기’를 끄세요.")])]
             } else if layout == .phone && !thumbnails {
                 // A phone with Larger Picture has no thumbnails: windows come from Apps, which shows an
                 // open app's next window when it is chosen again (AppDrawer).

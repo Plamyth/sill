@@ -37,7 +37,17 @@ enum SystemShortcuts {
         Shortcut(input: "3", modifiers: command | shift, usage: 0x20, name: "⌘⇧3"),
         Shortcut(input: "4", modifiers: command | shift, usage: 0x21, name: "⌘⇧4"),
         Shortcut(input: "5", modifiers: command | shift, usage: 0x22, name: "⌘⇧5"),
+        // The Mac's Accessibility Zoom (build 113, Noah: "맥단축키로 해줘 아이패드 그 단축키도"), which iPadOS's own Zoom
+        // would take: on and off, in, out, and smooth images. Sill's 돋보기 and its pinch send the same (MacMagnifier, PadPinch).
+        macZoomToggle, macZoomIn, macZoomOut,
+        Shortcut(input: "\\", modifiers: command | option, usage: 0x31, name: "⌥⌘\\"),
     ]
+    static let macZoomToggle = Shortcut(input: "8", modifiers: command | option, usage: 0x25, name: "⌥⌘8")
+    static let macZoomIn = Shortcut(input: "=", modifiers: command | option, usage: 0x2E, name: "⌥⌘=")
+    static let macZoomOut = Shortcut(input: "-", modifiers: command | option, usage: 0x2D, name: "⌥⌘-")
+    /// An app's own zoom, which iPadOS leaves to the app: for a Mac that takes no pinch (PadPinch), not asked for.
+    static let appZoomIn = Shortcut(input: "=", modifiers: command, usage: 0x2E, name: "⌘=")
+    static let appZoomOut = Shortcut(input: "-", modifiers: command, usage: 0x2D, name: "⌘-")
 
     /// The shortcut a key command fired for, by its input and modifiers.
     static func shortcut(input: String?, modifiers: UInt64) -> Shortcut? {

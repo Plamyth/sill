@@ -22,6 +22,13 @@ check(S.shortcut(usage: 0x2C, modifiers: cmd)?.name == "⌘Space" && S.shortcut(
 check(S.all.allSatisfy { $0.modifiers & cmd != 0 }, "every one is a ⌘ chord")
 check(!S.all.contains { $0.input == "q" }, "never ⌘Q")
 check(Set(S.all.map(\.name)).count == S.all.count, "no shortcut twice")
+// The Mac's Accessibility Zoom (build 113): asked for over iPadOS's own Zoom, by both channels.
+check(S.shortcut(input: "8", modifiers: cmd | opt)?.usage == 0x25 && S.shortcut(usage: 0x25, modifiers: cmd | opt)?.name == "⌥⌘8", "⌥⌘8, zoom on and off")
+check(S.shortcut(input: "=", modifiers: cmd | opt)?.usage == 0x2E && S.shortcut(usage: 0x2E, modifiers: cmd | opt)?.name == "⌥⌘=", "⌥⌘=, zoom in")
+check(S.shortcut(input: "-", modifiers: cmd | opt)?.usage == 0x2D && S.shortcut(usage: 0x2D, modifiers: cmd | opt)?.name == "⌥⌘-", "⌥⌘-, zoom out")
+check(S.shortcut(input: "\\", modifiers: cmd | opt)?.usage == 0x31, "⌥⌘\\, smooth images")
+check(S.shortcut(input: "=", modifiers: cmd) == nil && S.shortcut(input: "-", modifiers: cmd) == nil, "an app's ⌘= and ⌘- stay the app's own, not claimed")
+check(S.all.contains(S.macZoomToggle) && S.all.contains(S.macZoomIn) && S.all.contains(S.macZoomOut), "the magnifier's and the pinch's keys are the keyboard's")
 
 // No stuck key: each press is its key down and up, together, with the same modifiers.
 for s in S.all {
