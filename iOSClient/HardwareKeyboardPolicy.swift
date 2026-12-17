@@ -81,6 +81,15 @@ struct HardwareKeyboardPolicy: Equatable {
         override ?? (coalesced || isiOSAppOnMac)
     }
 
+    /// Whether the software keyboard should come up by itself, with no Keyboard button (build 112, Noah: "블루투스
+    /// 키보드가 해제되면 알아서 가상 키보드가 올라오고"): never with a hardware keyboard attached (its keys reach the Mac
+    /// through `automatic`), and without one only while a text field on the Mac has the focus. `macTextFocus` nil:
+    /// the Mac has not said, which no Sill for Mac does yet (StreamProtocol has no such message), so the keyboard
+    /// stays down and the Keyboard button stays on the bar.
+    static func softwareKeyboardWanted(attached: Bool, macTextFocus: Bool?) -> Bool {
+        !attached && macTextFocus == true
+    }
+
     /// The hardware keyboard's hold is wanted: a session's input view in a window, a keyboard attached,
     /// nothing open that takes the keyboard.
     var wantsAutomatic: Bool { onScreen && attached && takers.isEmpty }

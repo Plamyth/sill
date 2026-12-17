@@ -640,5 +640,24 @@ do {
     check("10,000 random scrolls (\(events) later events): at the pointer, UIKit's own total, each reading sent as it came", bad == 0)
 }
 
+// The software keyboard by itself (build 112): only with no hardware keyboard and a Mac text field focused.
+check("하드웨어 키보드 연결: 가상 키보드 없음", !HardwareKeyboardPolicy.softwareKeyboardWanted(attached: true, macTextFocus: true)
+      && !HardwareKeyboardPolicy.softwareKeyboardWanted(attached: true, macTextFocus: false)
+      && !HardwareKeyboardPolicy.softwareKeyboardWanted(attached: true, macTextFocus: nil))
+check("키보드 없음 + Mac 입력란 포커스: 가상 키보드 표시", HardwareKeyboardPolicy.softwareKeyboardWanted(attached: false, macTextFocus: true))
+check("키보드 없음 + 포커스 없음: 표시 안 함", !HardwareKeyboardPolicy.softwareKeyboardWanted(attached: false, macTextFocus: false))
+check("키보드 없음 + Mac이 포커스를 알리지 않음: 표시 안 함", !HardwareKeyboardPolicy.softwareKeyboardWanted(attached: false, macTextFocus: nil))
+do {
+    // Detaching the keyboard lets the automatic hold go at once, and attaching takes it at once.
+    var p = HardwareKeyboardPolicy(attached: true)
+    _ = p.joined()
+    _ = p.became(automatic: true)
+    let gone = p.keyboard(attached: false)
+    var q = HardwareKeyboardPolicy(attached: false)
+    _ = q.joined()
+    let came = q.keyboard(attached: true)
+    check("연결 해제 즉시 자동 보유 해제, 연결 즉시 다시 보유", gone == [.letGo] && came == [.take(automatic: true)])
+}
+
 print(fails == 0 ? "통과: \(passes)개 검사 (키보드 20,000세션·스크롤 10,000회 포함)" : "실패: 전체 \(passes + fails)개 중 \(fails)개")
 exit(fails == 0 ? 0 : 1)

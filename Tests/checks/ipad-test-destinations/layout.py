@@ -82,8 +82,8 @@ func checkToolbarBounds() {
         for hasMenus in [false, true] {
             let layout = IPadToolbarLayout(width: available, baseButtons: base,
                                           buttonWidth: button, gap: gap, thumbWidth: thumb, isPad: true, hasMenus: hasMenus)
-            precondition(layout.workspaceInline == (workspace || !hasMenus && menus), "Wrong workspace placement at \(width) pt")
-            precondition(layout.menusInline == menus, "Wrong menu placement at \(width) pt")
+            precondition(layout.workspaceInline == (workspace || menus), "Wrong workspace placement at \(width) pt")
+            precondition(!layout.menusInline, "The iPad's bar has no Menus button (build 112) at \(width) pt")
             let count = base + (layout.workspaceInline ? 1 : 0) + (hasMenus && layout.menusInline ? 1 : 0)
             let controls = CGFloat(count) * (layout.buttonWidth + gap)
             precondition(controls <= available, "Controls overflow at \(width) pt")
@@ -110,7 +110,7 @@ func checkToolbarBounds() {
            workspace: true, menus: true)
     for base in [3, 4] {
         for hasMenus in [false, true] {
-            let count = base + (hasMenus ? 2 : 1)
+            let count = base + 1
             let threshold = CGFloat(count) * (l.buttonWidth + l.gap) + l.thumbWidth + 16
             for delta: CGFloat in [-1, 0, 1] {
                 let layout = IPadToolbarLayout(width: threshold + delta, baseButtons: base,
@@ -123,6 +123,7 @@ func checkToolbarBounds() {
                                      gap: l.gap, thumbWidth: l.thumbWidth, isPad: false, hasMenus: false)
         precondition(!phone.workspaceInline, "iPad workspace leaked into phone toolbar")
         precondition(phone.buttonWidth == l.buttonWidth, "Phone button width changed")
+        precondition(phone.menusInline, "The phone's bar keeps its Menus button")
     }
     print("Toolbar bounds passed for 320/400/500 pt portrait, 500 pt landscape, regular widths and fit boundaries")
 }

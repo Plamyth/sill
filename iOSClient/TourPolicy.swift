@@ -271,7 +271,7 @@ enum TourPolicy {
     static func targets(_ topic: TourTopic, _ layout: TourLayout, thumbnails: Bool = true, iPad: Bool = false) -> [TourTarget] {
         switch topic {
         case .touch: return [.stream]
-        case .bar where iPad: return [.menus, .desktop]
+        case .bar where iPad: return [.desktop]
         case .bar where layout == .phone && !thumbnails: return [.apps, .menus, .desktop]
         case .bar: return [.strip, .menus, .desktop]
         case .settings, .whatsNew: return [.settings]
@@ -706,8 +706,8 @@ enum TourPolicy {
             } else {
                 rows = [row("hand.point.up.left", [strong("창을 길게 누르면"), plain(" 창을 닫거나 최소화하거나 이동할 수 있습니다.")])]
             }
-            // The Menus button (MacMenuButton): only while it is on screen.
-            if features.menus {
+            // The Menus button (MacMenuButton): only while it is on screen; never on an iPad's bar (build 112).
+            if features.menus && !iPad {
                 rows.append(row("filemenu.and.selection", [strong("메뉴"), plain("에서 사용 중인 앱의 메뉴 막대를 봅니다.")]))
             }
             // The Desktop button (DesktopDisplays, PR #355): with two stops or more, a tap while the Desktop
@@ -724,7 +724,7 @@ enum TourPolicy {
             switch layout {
             case _ where iPad:
                 let place = layout == .landscape ? "상단" : "화면 아래"
-                hint = features.menus ? "\(place) 도구 막대에 메뉴와 데스크탑이 있습니다." : "\(place) 도구 막대에 데스크탑이 있습니다."
+                hint = "\(place) 도구 막대에 앱과 데스크탑이 있습니다. 메뉴는 화면 속 Mac의 메뉴 막대를 사용하세요."
             case .landscape: hint = "상단 도구 막대에서 창 목록부터 데스크탑까지입니다."
             case .portrait: hint = "화면 아래 도구 막대에서 창 목록부터 데스크탑까지입니다."
             case .phone where !thumbnails: hint = features.menus ? "화면 아래 버튼 줄에 앱, 메뉴, 데스크탑이 있습니다."

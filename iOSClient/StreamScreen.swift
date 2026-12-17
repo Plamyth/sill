@@ -2710,10 +2710,12 @@ struct IPadToolbarLayout {
         self.buttonWidth = isPad
             ? min(buttonWidth, max(44, (width - CGFloat(baseButtons) * gap - thumbWidth - 16) / CGFloat(baseButtons)))
             : buttonWidth
-        workspaceInline = isPad && MacMenuButton.fits(width: width, buttons: baseButtons + (hasMenus ? 2 : 1),
+        // The iPad's bar has no Menus button (build 112, Noah: "상단바에 앱, 메뉴 이건 없어도될거같고", the Apps
+        // button kept): the Mac's own menu bar is in the picture, and the pointer reaches it. Its room is the Canvas's.
+        workspaceInline = isPad && MacMenuButton.fits(width: width, buttons: baseButtons + 1,
                                                      buttonWidth: self.buttonWidth, gap: gap, thumbWidth: thumbWidth)
-        menusInline = MacMenuButton.fits(width: width, buttons: baseButtons + 1,
-                                        buttonWidth: self.buttonWidth, gap: gap, thumbWidth: thumbWidth)
+        menusInline = !isPad && MacMenuButton.fits(width: width, buttons: baseButtons + 1,
+                                                  buttonWidth: self.buttonWidth, gap: gap, thumbWidth: thumbWidth)
     }
 }
 
