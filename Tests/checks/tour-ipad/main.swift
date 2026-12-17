@@ -25,7 +25,7 @@ for layout in [TourLayout.landscape, .portrait] {
             check(!w.contains("창을 길게") && !w.contains("창 목록") && !w.contains("각 창"), "\(tag): nothing about the window list or a window's hold: \(w)")
             check(w.contains("⌃⌥⌘S") && w.contains(voiceOver ? "조작 버튼 표시" : "두 손가락으로 화면 위쪽 가장자리에서 아래로") && !w.contains("왼쪽 가장자리"), "\(tag): how to bring Sill's menu in: \(w)")
             check(c.rows.count <= 4, "\(tag): at most four rows")
-            check(w.contains("메뉴 닫기") && w.contains("⌃⌥⌘S") && (voiceOver || (w.contains("두 손가락으로 위로 쓸어올리거나 화면을 한 번 누르면") && w.contains("트랙패드나 마우스"))),
+            check(w.contains("메뉴 닫기") && w.contains("⌃⌥⌘S") && (voiceOver || (w.contains("두 손가락으로 위로 쓸어올리거나 ⌃⌥⌘S, 메뉴의 닫기 버튼") && w.contains("화면을 눌러도 메뉴는 닫히지 않고"))),
                   "\(tag): how to close the open menu: \(w)")
             check(c.hint.contains("앱과 데스크탑") && c.hint.contains("Mac의 메뉴 막대"), "\(tag): the hint names the Apps and Desktop buttons and the Mac's own menu bar: \(c.hint)")
             check(!c.rows.contains { $0.text.contains("메뉴에서") }, "\(tag): no Menus button row on an iPad (build 112)")

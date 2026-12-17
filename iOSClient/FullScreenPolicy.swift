@@ -483,26 +483,19 @@ enum FullScreenPolicy {
 
     // MARK: Closing the menu by hand
 
-    /// Who touched the picture: a finger, or an iPad pointer (a trackpad's or a mouse's click; the Pencil is the
-    /// pointer's too).
-    enum CloseTouch: Equatable { case finger, pointer }
+    // MARK: On and off (build 114)
 
-    /// What a tap on the picture does: closes the menu, or goes to the Mac as a click, as it always did.
-    enum TapOutcome: Equatable { case closeMenu, sendToMac }
-
-    /// A tap on the Mac's picture while Sill's menu is open closes the menu and goes no further (an iPad's
-    /// finger only). A pointer's click stays the Mac's: someone with a trackpad or a mouse has ⌃⌥⌘S, and a click
-    /// the Mac never gets is a click lost in the middle of work. While something that would bring the menu
-    /// straight back is open (`hideAllowed` false: a panel, the drawer, a pull-down, the Mac's cover) nothing
-    /// closes, and with the menu hidden a tap is a click as before.
-    static func tap(_ level: ChromeLevel, hideAllowed: Bool, by touch: CloseTouch, onIPad: Bool) -> TapOutcome {
-        onIPad && touch == .finger && level == .shown && hideAllowed ? .closeMenu : .sendToMac
-    }
+    /// The iPad's menu is a switch: what a person brings in stays until they put it away (two fingers up, ⌃⌥⌘S,
+    /// the bar's close button). A tap on the picture is always the Mac's click (build 111's tap to close is gone),
+    /// and no input to the Mac puts it away. The connection's one hide (`autoHidePending`) waits only while no
+    /// person has shown the menu: a person's showing ends it, as their opening anything does.
+    static func connectionHidePending(_ pending: Bool, shownByPerson: Bool) -> Bool { pending && !shownByPerson }
 
     // MARK: Put away again
 
     /// An iPad's interface that came in by itself (`mustShow`: the Mac's cover, a window that does not fill the
-    /// screen, nothing streaming) goes away again the moment nothing needs it. One a person brought in (the
+    /// screen, nothing streaming) goes away again the moment nothing needs it: the switch was off, nobody turned
+    /// it on, so it goes back to off (kept in build 114's on and off). One a person brought in (the
     /// swipe, ⌃⌥⌘S, Settings) stays until they put it away; `shownByItself` is false for it, and for anything
     /// they opened over an interface that came by itself.
     static func putAwayAgain(_ level: ChromeLevel, shownByItself: Bool, _ s: Situation) -> Bool {
@@ -631,7 +624,10 @@ enum FullScreenPolicy {
         static let shakeTitle = "흔들어서 조작 버튼 표시"
         static func shakeFootnote(device: String) -> String { "\(device)를 흔들어도 조작 버튼이 다시 표시됩니다." }
         /// The iPad's way to close the open menu: by hand, or ⌃⌥⌘S for a pointer's user.
-        static let closeLine = "열린 메뉴는 두 손가락으로 위로 쓸어올리거나 화면을 한 번 눌러 닫습니다. 트랙패드나 마우스로 누를 때는 Mac에 클릭으로 전달되므로 ⌃⌥⌘S로 닫으세요."
+        static let closeLine = "열린 메뉴는 닫을 때까지 그대로 있습니다. 두 손가락으로 위로 쓸어올리거나 ⌃⌥⌘S를 누르거나 메뉴의 닫기 버튼으로 닫습니다."
+        /// The iPad bar's close button (build 114).
+        static let closeButton = "닫기"
+        static let closeButtonLabel = "Sill 메뉴 닫기"
         /// Settings' line under Full Screen: the iPad's says how to open and close the menu.
         static func settingsFootnote(onIPad: Bool) -> String { onIPad ? iPadFootnote + " " + closeLine : footnote }
         /// Under the row while Sill's window does not fill the screen.

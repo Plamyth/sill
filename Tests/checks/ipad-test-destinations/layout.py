@@ -17,7 +17,13 @@ screen = (root / "iOSClient/StreamScreen.swift").read_text()
 portrait = (root / "iOSClient/PortraitStreamScreen.swift").read_text()
 menus = (root / "iOSClient/MacMenuButton.swift").read_text()
 assert "IPadToolbarLayout(width: width - 2 * bar.padding, baseButtons: 4," in screen
-assert "IPadToolbarLayout(width: width, baseButtons: 3," in portrait
+assert "IPadToolbarLayout(width: width, baseButtons: closeMenu == nil ? 3 : 4," in portrait
+# Build 114: the iPad's bars hold the menu's close button, and no Keyboard button (it is in More).
+top = block(screen, "private struct TopBar: View")
+assert "if UIDevice.current.userInterfaceIdiom != .pad {" in top and "FullScreenPolicy.Copy.closeButtonLabel" in top
+assert "toggleKeyboard: { setSettings(false, false); toggleKeyboard() }" in top
+assert "FullScreenPolicy.Copy.closeButtonLabel" in block(portrait, "private func windowBar(")
+assert 'keyboardShown ? "키보드 숨기기" : "키보드 표시"' in block(screen, "private struct IPadWorkspaceMenuTrigger:")
 assert "menusFit: layout.menusInline, workspaceInline: layout.workspaceInline" in screen
 assert "if workspaceInline {" in screen and "if layout.workspaceInline {" in portrait
 assert "if UIDevice.current.userInterfaceIdiom == .pad {" in block(screen, "private struct TopBar: View")
@@ -104,6 +110,11 @@ func checkToolbarBounds() {
     let regularPortrait = PortraitMetrics.regular
     verify(width: 710, padding: regularPortrait.padSide, base: 3, button: regularPortrait.buttonWidth,
            height: regularPortrait.buttonHeight, gap: 12, thumb: regularPortrait.thumbWidth, workspace: true, menus: true)
+    // The iPad mini upright and up, with the close button (build 114): the canvas still fits inline.
+    for width: CGFloat in [744, 820, 1032] {
+        verify(width: width, padding: regularPortrait.padSide, base: 4, button: regularPortrait.buttonWidth,
+               height: regularPortrait.buttonHeight, gap: 12, thumb: regularPortrait.thumbWidth, workspace: true, menus: true)
+    }
     let regularLandscape = BarMetrics.regular
     verify(width: 1024, padding: regularLandscape.padding, base: 4, button: regularLandscape.buttonWidth,
            height: regularLandscape.buttonHeight, gap: regularLandscape.gap, thumb: regularLandscape.thumbWidth,

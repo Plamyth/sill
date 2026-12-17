@@ -226,3 +226,25 @@ desktop is the first screen" and 110's automatic request for it. The plan's "기
 - **Not proven, for the real iPad.** That iPadOS 27 Stage Manager honours min = max = screen (the header says it may not); whether an already
   shrunken window grows back at once on connect; that the corner handle no longer shrinks Sill and the corner swipes and Dock scrub then reach the
   Mac; the turn (TN3192 and the forum report of a stale stretched frame after rotation with a large minimum, thread 819282); release on disconnect.
+
+## Build 114: Sill's menu as a switch, and no Keyboard button on the iPad's bar
+
+- **Why.** The user (2026-12-17): "화면 입력되면 상단메뉴바 바로 자동숨김 처리되는거 빼자. on/off처럼 동작해야할거같애." And the Keyboard button
+  off the bar.
+- **On and off.** Build 111's tap to close (`FullScreenPolicy.tap`, `CloseTouch`, `TapOutcome`, `closeMenuByTap`, the `tapClosesMenu` hooks in
+  InputOverlay, TrackpadView, PortraitStreamScreen) is deleted: a tap on the picture is always the Mac's click. A person's showing now ends the
+  connection's one hide (`FullScreenPolicy.connectionHidePending`): before, two fingers down while `autoHidePending` still waited (nothing
+  streaming yet) left that hide armed, and the menu went away by itself the moment the picture came. The three ways to close: two fingers up,
+  ⌃⌥⌘S, and the bar's new close button (`BarCloseMenu`, in the Keyboard button's place landscape, before Desktop upright; dimmed while a hide
+  could not start).
+- **Kept, and why.** `putAwayAgain` (`shownByItself`): a menu that came in only because something needed it (the Mac's cover, nothing streaming,
+  the window not filling the screen) goes back when that need is gone. Nobody turned the switch on, so it returns to the off it was at; a person's
+  showing, or anything they open over it, makes it theirs (`shownByItself` false) and it stays.
+- **The keyboard.** Off the iPad's landscape bar (the upright bar never had it; the key row keeps its cap). More (`IPadWorkspaceMenu`) gains
+  ‘키보드 표시 / 키보드 숨기기’ at its top, both bars. A hardware keyboard still types to the Mac at once (HardwareKeyboardPolicy, unchanged).
+  The plan to raise the software keyboard by itself on the Mac's text focus (host contract, build 112 C) stands.
+- **The iPhone.** Unchanged: its bar keeps the Keyboard button, no close button (`barCloseMenu` nil off an iPad's main scene).
+- **Words.** `FullScreenPolicy.Copy.closeLine`, `closeButton`, `closeButtonLabel`; the tour's iPad close row. AwayCopy's iPad line says how to
+  open, not close: unchanged. Release notes 114.
+- **Checks.** `full-screen` (the switch, mutants T1–T2 replacing build 111's T1–T5), `tour-ipad`, `ipad-test-destinations` (the bars' close
+  button, the keyboard in More, the upright bar's widths with four buttons).

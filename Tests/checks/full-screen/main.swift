@@ -440,30 +440,19 @@ do {
     check(FullScreenPolicy.summon(.shown, hideAllowed: false) == nil, "nothing while something that would bring it back is open")
 }
 
-// MARK: - Closing the menu by hand (build 111)
+// MARK: - The menu as a switch (build 114; build 111's tap to close is gone)
 
 do {
-    // A finger's tap on the picture while the menu is open closes it; the tap is not a click.
-    check(FullScreenPolicy.tap(.shown, hideAllowed: true, by: .finger, onIPad: true) == .closeMenu, "a finger's tap closes the open menu")
-    // A pointer's click is the Mac's, whatever the menu does.
-    check(FullScreenPolicy.tap(.shown, hideAllowed: true, by: .pointer, onIPad: true) == .sendToMac, "a trackpad's or mouse's click goes to the Mac")
-    // Something open that would bring the menu back (a panel, the drawer, a pull-down, the cover): nothing closes.
-    check(FullScreenPolicy.tap(.shown, hideAllowed: false, by: .finger, onIPad: true) == .sendToMac, "with a panel open the tap closes nothing")
-    for (s, reason) in reasons {
-        let allowed = FullScreenPolicy.hideAllowed(s)
-        check(FullScreenPolicy.tap(.shown, hideAllowed: allowed, by: .finger, onIPad: true) == .sendToMac, "while \(reason.rawValue) needs the menu a tap closes nothing")
-    }
-    check(FullScreenPolicy.tap(.shown, hideAllowed: FullScreenPolicy.hideAllowed(S(somethingOpen: true)), by: .finger, onIPad: true) == .sendToMac,
-          "Settings, the drawer or a pull-down open: the tap closes nothing")
-    check(FullScreenPolicy.tap(.shown, hideAllowed: FullScreenPolicy.hideAllowed(S()), by: .finger, onIPad: true) == .closeMenu, "nothing open, nothing needed: it closes")
-    // The menu hidden: a tap is a click, as always.
-    for touch in [FullScreenPolicy.CloseTouch.finger, .pointer] {
-        for allowed in [true, false] {
-            check(FullScreenPolicy.tap(.hidden, hideAllowed: allowed, by: touch, onIPad: true) == .sendToMac, "a hidden menu: the \(touch) is the Mac's")
-        }
-    }
-    // The iPhone is as it was.
-    check(FullScreenPolicy.tap(.shown, hideAllowed: true, by: .finger, onIPad: false) == .sendToMac, "an iPhone's tap is the Mac's")
+    // The connection's one hide waits only while nobody has turned the menu on.
+    check(FullScreenPolicy.connectionHidePending(true, shownByPerson: false), "shown by itself: the connection's hide still waits")
+    check(!FullScreenPolicy.connectionHidePending(true, shownByPerson: true), "a person turned it on: the connection's hide no longer comes")
+    check(!FullScreenPolicy.connectionHidePending(false, shownByPerson: false) && !FullScreenPolicy.connectionHidePending(false, shownByPerson: true),
+          "done once: never again")
+    // Only what came by itself goes by itself (putAwayAgain): a person's menu stays whatever the Mac gets.
+    check(!FullScreenPolicy.putAwayAgain(.shown, shownByItself: false, S()), "a menu a person opened stays open")
+    check(FullScreenPolicy.putAwayAgain(.shown, shownByItself: true, S()), "a menu that came by itself goes when nothing needs it")
+    // ⌃⌥⌘S closes it (one of the three ways).
+    check(FullScreenPolicy.summon(.shown, hideAllowed: true) == .hide, "⌃⌥⌘S closes the open menu")
 }
 
 // MARK: - Two fingers from the top (build 112, the iPad)
@@ -594,8 +583,8 @@ check(FullScreenPolicy.Copy.footnote == "Sill의 조작 버튼을 숨기고 화�
 check(FullScreenPolicy.Copy.settingsFootnote(onIPad: false) == FullScreenPolicy.Copy.footnote, "the iPhone's Settings line as it was")
 check(FullScreenPolicy.Copy.settingsFootnote(onIPad: true).hasPrefix(FullScreenPolicy.Copy.iPadFootnote + " ")
       && FullScreenPolicy.Copy.iPadFootnote.contains("두 손가락으로 화면 위쪽 가장자리에서 아래로") && !FullScreenPolicy.Copy.iPadFootnote.contains("왼쪽")
-      && FullScreenPolicy.Copy.closeLine.contains("두 손가락으로 위로 쓸어올리거나 화면을 한 번 눌러") && FullScreenPolicy.Copy.closeLine.contains("⌃⌥⌘S"),
-      "the iPad's Settings line: two fingers down to open, two up or a tap to close, ⌃⌥⌘S for a pointer")
+      && FullScreenPolicy.Copy.closeLine.contains("두 손가락으로 위로 쓸어올리거나 ⌃⌥⌘S를 누르거나 메뉴의 닫기 버튼") && !FullScreenPolicy.Copy.closeLine.contains("한 번 눌러"),
+      "the iPad's Settings line: two fingers down to open; two up, ⌃⌥⌘S or the close button to close; no tap")
 check(FullScreenPolicy.Copy.hint(onIPad: false) == FullScreenPolicy.Copy.hintLine && FullScreenPolicy.Copy.hint(onIPad: true) == FullScreenPolicy.Copy.iPadHintLine
       && !FullScreenPolicy.Copy.iPadHintLine.contains("왼쪽"), "the hint: the iPhone's left edge, the iPad's two fingers")
 check(FullScreenPolicy.Copy.shakeTitle == "흔들어서 조작 버튼 표시", "the switch's title")

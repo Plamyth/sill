@@ -501,9 +501,6 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         guard !strokes.silent, !palm else { return }
         let send = sender(for: gesture)
         recognizerInputs.removeValue(forKey: ObjectIdentifier(gesture))
-        // An iPad's open Sill menu closes on a finger's tap and the tap goes no further (a pointer's click comes by
-        // `touchesBegan`, never here, and stays the Mac's).
-        if keyboardProxy?.tapClosesMenu?() == true { return }
         let point = gesture.location(in: self)
         tap(at: onIPad ? tapSnap.place(point, at: ProcessInfo.processInfo.systemUptime) : point, using: send)
     }
@@ -2656,9 +2653,6 @@ final class InputOverlayProxy {
     var onOwnChange: ((Bool) -> Void)?
     /// ⌃⌥⌘S pressed on a hardware keyboard (SillMenuChord): the stream screen brings its interface in or puts it away.
     var onSillMenu: (() -> Void)?
-    /// A finger's tap on the picture (FullScreenPolicy.tap): true when it closed the open Sill menu, so the tap is
-    /// not a click on the Mac.
-    var tapClosesMenu: (() -> Bool)?
     /// The pointer is locked to the scene (PointerLockPolicy): the trackpad or mouse reaches the Mac through GCMouse
     /// (LockedMouse), and the input view leaves iPadOS's pointer touches, hover and scroll events alone, so nothing
     /// goes twice.

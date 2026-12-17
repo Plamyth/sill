@@ -127,8 +127,6 @@ struct TrackpadView: UIViewRepresentable {
     var fingersSilent: (TimeInterval) -> Bool = { _ in false }
     var currentPermit: () -> UUID? = { nil }
     var captureInputSender: (() -> (InputEvent) -> Void)? = nil
-    /// Over the picture: a finger's tap that closes the open Sill menu (FullScreenPolicy.tap) instead of clicking.
-    var tapClosesMenu: () -> Bool = { false }
     /// Over the picture: where the picture is drawn in a pane of the given bounds (PictureFit.rect, with the fill's
     /// pan), so the pad's strokes are measured against what shows (`TrackpadSurface.pictureSpan`). Nil: the pad's own.
     var pictureRect: (CGRect) -> CGRect? = { _ in nil }
@@ -159,7 +157,6 @@ struct TrackpadView: UIViewRepresentable {
         uiView.sendGesture = sendGesture
         uiView.pointerTouch = pointerTouch
         uiView.fingersSilent = fingersSilent
-        uiView.tapClosesMenu = tapClosesMenu
         uiView.pictureRect = pictureRect
         // Called from a gesture callback, never from inside a SwiftUI update, so the binding write
         // it performs needs no hop to the next runloop turn.
@@ -175,8 +172,6 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
     var picture = TrackpadFollow()
     var currentPermit: () -> UUID? = { nil }
     var captureInputSender: (() -> (InputEvent) -> Void)?
-    /// `TrackpadView.tapClosesMenu`; read only while `overPicture`.
-    var tapClosesMenu: () -> Bool = { false }
     private var recognizerInputs: [ObjectIdentifier: (InputEvent) -> Void] = [:]
     private var dragSender: ((InputEvent) -> Void)?
     private var previousTap: UUID?
@@ -853,7 +848,6 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
         }
         guard !strokes.silent, !palm, !dragging, !stroke.suppressTap, !tracker.sawSecondFinger else { return }
         let send = sender(for: gesture)
-        if overPicture, tapClosesMenu() { recognizerInputs.removeValue(forKey: ObjectIdentifier(gesture)); return }
         guard padCanPress else { previousTap = nil; return }
         previousTap = landingPermit
         recognizerInputs.removeValue(forKey: ObjectIdentifier(gesture))

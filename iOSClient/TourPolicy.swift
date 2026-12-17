@@ -692,7 +692,7 @@ enum TourPolicy {
             // The iPad has no strip of windows and no Sill bar of its own until asked for: the card says how to ask.
             if iPad {
                 let ask = voiceOver ? "‘\(FullScreenPolicy.Copy.action)’ 동작이나 ⌃⌥⌘S를 누르면 표시됩니다." : "외장 키보드의 ⌃⌥⌘S를 누르거나 두 손가락으로 화면 위쪽 가장자리에서 아래로 쓸어내리면 표시됩니다."
-                let close = voiceOver ? "⌃⌥⌘S를 다시 누르면 됩니다." : "두 손가락으로 위로 쓸어올리거나 화면을 한 번 누르면 됩니다. 트랙패드나 마우스 클릭은 Mac으로 전달되므로 ⌃⌥⌘S로 닫으세요."
+                let close = voiceOver ? "⌃⌥⌘S를 다시 누르면 됩니다." : "두 손가락으로 위로 쓸어올리거나 ⌃⌥⌘S, 메뉴의 닫기 버튼을 누르면 됩니다. 열어 둔 동안 화면을 눌러도 메뉴는 닫히지 않고 Mac을 클릭합니다."
                 rows = [row("rectangle.lefthalf.inset.filled", [strong("Sill 메뉴"), plain("는 평소에 숨겨져 있습니다. " + ask)]),
                         row("hand.tap", [strong("메뉴 닫기"), plain("는 " + close)]),
                         // Fingers by count (FingerMap, build 113): and where iPadOS's own are turned off.

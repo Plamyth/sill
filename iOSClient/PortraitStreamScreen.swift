@@ -199,6 +199,8 @@ struct PortraitStreamScreen: View {
     var chromeTransition: AnyTransition = .identity
     /// The hidden picture's Show Controls (HiddenPictureElement).
     var showChrome: () -> Void = {}
+    /// The iPad bar's close button for Sill's menu (build 114); nil on an iPhone and a second window.
+    var closeMenu: BarCloseMenu? = nil
 
     private var streamShape: RoundedRectangle { RoundedRectangle(cornerRadius: hidden ? 0 : 12, style: .continuous) }
     /// The Duo's fold across this screen (StreamScreen, iOS 27.1): where the halves split.
@@ -426,7 +428,7 @@ struct PortraitStreamScreen: View {
     /// Keyboard button (it is in the key row). `width`: the bar's row.
     private func windowBar(width: CGFloat) -> some View {
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
-        let layout = IPadToolbarLayout(width: width, baseButtons: 3, buttonWidth: metrics.buttonWidth,
+        let layout = IPadToolbarLayout(width: width, baseButtons: closeMenu == nil ? 3 : 4, buttonWidth: metrics.buttonWidth,
                                       gap: 12, thumbWidth: metrics.thumbWidth,
                                       isPad: isPad, hasMenus: client.menus.hasMenus)
         return HStack(spacing: 12) {
@@ -459,6 +461,19 @@ struct PortraitStreamScreen: View {
             }
 
 
+            if isPad, let closeMenu {
+                BarButton(open: false, width: layout.buttonWidth, height: metrics.buttonHeight,
+                          radius: metrics.buttonRadius, accessibilityLabel: FullScreenPolicy.Copy.closeButtonLabel,
+                          action: closeMenu.close) {
+                    VStack(spacing: metrics.buttonSpacing) {
+                        Image(systemName: BarCloseMenu.symbol)
+                            .font(.system(size: metrics.buttonIcon))
+                        Text(FullScreenPolicy.Copy.closeButton).font(.system(size: 11, weight: .medium))
+                    }
+                }
+                .disabled(!closeMenu.enabled)
+            }
+
             desktopButton(width: layout.buttonWidth)
 
             Group {
@@ -468,6 +483,8 @@ struct PortraitStreamScreen: View {
                                       spacing: metrics.buttonSpacing, settingsOpen: settingsOpen,
                                       openSettings: { setSettings(!settingsOpen, true) },
                                       openCanvas: openCanvas,
+                                      keyboardShown: keyboardShown,
+                                      toggleKeyboard: { setSettings(false, false); overlay.toggleKeyboard() },
                                       onOpenChange: workspaceMenuChanged)
                         .tourTarget(.settings)
                 } else {
@@ -704,8 +721,7 @@ struct PortraitStreamScreen: View {
                              // A palm resting here while the Pencil draws on the picture under it (PenStrokes.Palm, #175) says nothing.
                              fingersSilent: { client.fingersSilent(strokeBeganAt: $0) },
                              currentPermit: { client.trackpadPermit },
-                             captureInputSender: { client.captureSurfaceSender() },
-                             tapClosesMenu: { [overlay] in overlay.tapClosesMenu?() == true })
+                             captureInputSender: { client.captureSurfaceSender() })
             }
         }
         // Full screen's letterbox is black, as a film's; the panel's own grey otherwise.

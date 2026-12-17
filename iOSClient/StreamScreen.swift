@@ -941,7 +941,6 @@ struct StreamScreen: View {
         .onChange(of: fullScreenSituation.somethingOpen) { _, open in if open { autoHidePending = false; shownByItself = false } }
         .onAppear {
             overlay.onSillMenu = { summonSillMenu() }
-            overlay.tapClosesMenu = { closeMenuByTap() }
             overlay.dockScrubs = { PointerLockPolicy.wants(pointerLockSituation) }
         }
         // The stream rate follows the panel (`StreamClient.wantedFPS`): re-send when Low Power Mode
@@ -979,7 +978,6 @@ struct StreamScreen: View {
             tourWait = nil
             // The proxy holds this closure, and the closure this screen (and so the proxy): let it go.
             overlay.onSillMenu = nil
-            overlay.tapClosesMenu = nil
             overlay.dockScrubs = nil
             lockedMouse.setActive(false)
             overlay.pointerLocked = false
@@ -1764,6 +1762,8 @@ struct StreamScreen: View {
         }
         guard chrome != .shown else { return }
         shownByItself = !person && isPadDevice && !client.isSecondaryScene
+        // A person turned the menu on: the connection's one hide no longer waits for it (build 114).
+        autoHidePending = FullScreenPolicy.connectionHidePending(autoHidePending, shownByPerson: person)
         hintFade?.cancel()
         hintFade = nil
         withAnimation(chromeMotion) {
@@ -1805,13 +1805,11 @@ struct StreamScreen: View {
     /// Whether the iPad's hand ways to close the menu apply: an iPad's main scene (the iPhone is as it was).
     private var closesMenuByHand: Bool { isPadDevice && !client.isSecondaryScene }
 
-    /// A finger's tap on the picture (InputOverlayView, the trackpad over the picture): closes the open menu and goes
-    /// no further. False: the tap is the Mac's click (FullScreenPolicy.tap).
-    private func closeMenuByTap() -> Bool {
-        guard FullScreenPolicy.tap(chrome, hideAllowed: FullScreenPolicy.hideAllowed(fullScreenSituation), by: .finger,
-                                   onIPad: closesMenuByHand) == .closeMenu else { return false }
-        hideChrome(by: "a tap on the picture")
-        return true
+    /// The iPad bar's close button (build 114, the menu as a switch): nil where it has none (an iPhone, a second
+    /// window); dimmed while a hide could not start.
+    private var barCloseMenu: BarCloseMenu? {
+        guard closesMenuByHand else { return nil }
+        return BarCloseMenu(enabled: FullScreenPolicy.hideAllowed(fullScreenSituation)) { hideChrome(by: "the bar's close button") }
     }
 
     /// iOS's Shake to Undo for the app: off only while the interface is hidden and a shake is Sill's
@@ -2344,6 +2342,7 @@ struct StreamScreen: View {
                        buttonWidth: layout.buttonWidth,
                        openCanvas: openCanvasWorkspace,
                        toggleKeyboard: { overlay.toggleKeyboard() },
+                       closeMenu: barCloseMenu,
                        setSettings: { setSettings($0, restoreKeyboard: $1) },
                        menusOpened: menusOpened, menusClosed: menusClosed,
                        displayMenuChanged: { displayMenuOpen = $0 },
@@ -2375,7 +2374,8 @@ struct StreamScreen: View {
                              zoom: zoom,
                              hidden: hidden, room: room, preview: preview,
                              chromeTransition: chromeTransition,
-                             showChrome: { showChrome(by: "an assistive technology") })
+                             showChrome: { showChrome(by: "an assistive technology") },
+                             closeMenu: barCloseMenu)
     }
 
     /// The stream panel's shape: rounded inside its margin, square while full screen.
@@ -2453,7 +2453,6 @@ struct StreamScreen: View {
                                  fingersSilent: { client.fingersSilent(strokeBeganAt: $0) },
                                  currentPermit: { client.trackpadPermit },
                                  captureInputSender: { client.captureSurfaceSender() },
-                                 tapClosesMenu: { closeMenuByTap() },
                                  // An iPad's filling picture: the pad's strokes measured against what shows (build 113).
                                  pictureRect: { [client] bounds in
                                      guard isPadDevice else { return nil }
@@ -2736,6 +2735,14 @@ struct IPadToolbarLayout {
     }
 }
 
+/// The iPad bar's close button for Sill's menu (build 114): one of the three ways to put it away, with two fingers
+/// up and ⌃⌥⌘S.
+struct BarCloseMenu {
+    static let symbol = "chevron.up.square"
+    let enabled: Bool
+    let close: () -> Void
+}
+
 struct IPadWorkspaceMenu: View {
     @Environment(\.openIPadAppUpdate) private var openAppUpdate
     let width: CGFloat
@@ -2748,6 +2755,9 @@ struct IPadWorkspaceMenu: View {
     let openCanvas: () -> Void
     var magnifierOn = false
     var toggleMagnifier: () -> Void = {}
+    /// The software keyboard (build 114: off the iPad's bar, here until the Mac reports a text field's focus).
+    var keyboardShown = false
+    var toggleKeyboard: (() -> Void)? = nil
 
     let onOpenChange: (Bool) -> Void
 
@@ -2767,6 +2777,7 @@ struct IPadWorkspaceMenu: View {
             IPadWorkspaceMenuTrigger(settingsOpen: settingsOpen, openSettings: openSettings,
                 openCanvas: openCanvas,
                 magnifierOn: magnifierOn, toggleMagnifier: toggleMagnifier,
+                keyboardShown: keyboardShown, toggleKeyboard: toggleKeyboard,
                 openAppUpdate: openAppUpdate,
                 onOpenChange: onOpenChange)
         }
@@ -2782,6 +2793,8 @@ private struct IPadWorkspaceMenuTrigger: UIViewRepresentable {
     let openCanvas: () -> Void
     let magnifierOn: Bool
     let toggleMagnifier: () -> Void
+    let keyboardShown: Bool
+    let toggleKeyboard: (() -> Void)?
     let openAppUpdate: () -> Void
     let onOpenChange: (Bool) -> Void
 
@@ -2808,6 +2821,10 @@ private struct IPadWorkspaceMenuTrigger: UIViewRepresentable {
                      state: magnifierOn ? .on : .off) { _ in toggleMagnifier() },
             UIAction(title: "업데이트", image: UIImage(systemName: "arrow.down.app"), attributes: attributes) { _ in openAppUpdate() }
         ]
+        if let toggleKeyboard {
+            actions.insert(UIAction(title: keyboardShown ? "키보드 숨기기" : "키보드 표시", image: UIImage(systemName: "keyboard"),
+                                    state: keyboardShown ? .on : .off) { _ in toggleKeyboard() }, at: 0)
+        }
         if let externalFit {
             let action = UIAction(title: externalFit.mode == .screen ? "외장 화면 맞춤" : "외장 창에 맞춤",
                                   image: UIImage(systemName: "arrow.up.left.and.arrow.down.right")) { _ in
@@ -2817,7 +2834,8 @@ private struct IPadWorkspaceMenuTrigger: UIViewRepresentable {
             actions.append(action)
             actions.append(zoomMenu(externalFit))
         }
-        button.accessibilityLabel = externalFit == nil ? "더 보기. 설정, 그림판, 돋보기, 업데이트" : "더 보기. 설정, 그림판, 돋보기, 업데이트, 외장 맞춤, 영상 확대"
+        let keyboard = toggleKeyboard == nil ? "" : "키보드, "
+        button.accessibilityLabel = externalFit == nil ? "더 보기. \(keyboard)설정, 그림판, 돋보기, 업데이트" : "더 보기. \(keyboard)설정, 그림판, 돋보기, 업데이트, 외장 맞춤, 영상 확대"
         if let workspaceControlWindow {
             actions.append(UIAction(title: "공유 제어 창 열기", image: UIImage(systemName: "rectangle.on.rectangle")) { _ in workspaceControlWindow() })
         }
@@ -2866,6 +2884,8 @@ private struct TopBar: View {
     let buttonWidth: CGFloat
     let openCanvas: () -> Void
     let toggleKeyboard: () -> Void
+    /// The iPad's close button in place of the Keyboard button (build 114); the keyboard is in More.
+    let closeMenu: BarCloseMenu?
     /// Opens or closes the Settings panel; the second argument says whether closing puts the
     /// keyboard back (see `StreamScreen.setSettings`).
     let setSettings: (_ open: Bool, _ restoreKeyboard: Bool) -> Void
@@ -2914,9 +2934,17 @@ private struct TopBar: View {
                 .accessibilityIdentifier("openCanvasBridge")
             }
 
-            button(open: keyboardShown, symbol: "keyboard", label: "키보드",
-                   accessibilityLabel: keyboardShown ? "키보드 숨기기" : "키보드 표시",
-                   action: { setSettings(false, false); toggleKeyboard() })
+            // The iPad (build 114): no Keyboard button (a hardware keyboard types to the Mac by itself; the software
+            // one is in More until the Mac says a text field has the focus); the menu's close button in its place.
+            if UIDevice.current.userInterfaceIdiom != .pad {
+                button(open: keyboardShown, symbol: "keyboard", label: "키보드",
+                       accessibilityLabel: keyboardShown ? "키보드 숨기기" : "키보드 표시",
+                       action: { setSettings(false, false); toggleKeyboard() })
+            } else if let closeMenu {
+                button(open: false, symbol: BarCloseMenu.symbol, label: FullScreenPolicy.Copy.closeButton,
+                       accessibilityLabel: FullScreenPolicy.Copy.closeButtonLabel, action: closeMenu.close)
+                    .disabled(!closeMenu.enabled)
+            }
 
             MacDisplayChooser(client: client, width: buttonWidth, height: metrics.buttonHeight,
                               spacing: metrics.buttonSpacing, onOpenChange: displayMenuChanged)
@@ -2930,6 +2958,8 @@ private struct TopBar: View {
                                       openCanvas: openCanvas,
                                       magnifierOn: client.macMagnifier.on,
                                       toggleMagnifier: { client.toggleMacMagnifier() },
+                                      keyboardShown: keyboardShown,
+                                      toggleKeyboard: { setSettings(false, false); toggleKeyboard() },
                                       onOpenChange: workspaceMenuChanged)
                 } else {
                     button(open: settingsOpen, symbol: "gearshape", label: "설정",
