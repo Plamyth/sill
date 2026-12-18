@@ -208,6 +208,17 @@ eq(P.pauseEnds(pip: S(active: false, paused: true), pausedAt: 100, now: 5_000), 
 eq(P.pauseEnds(pip: paused, pausedAt: nil, now: 5_000), false, "no pause time: never")
 eq(P.pauseEnds(pip: paused, pausedAt: 700, now: 100), false, "a clock gone back: never")
 
+// MARK: The handoff as Sill leaves: all 16 inputs of keepsLayer
+
+eq(P.handoffGrace, 2, "the layer waits 2 s after the background for iOS's automatic start")
+for pipActive in [false, true] { for offered in [false, true] { for bg in [false, true] { for grace in [false, true] {
+    // Picture in Picture showing keeps it; offered keeps it in the foreground and, once in the background, only
+    // while the grace runs; not offered, nothing keeps it.
+    let want = pipActive || (offered && (!bg || grace))
+    eq(P.keepsLayer(pipActive: pipActive, offered: offered, appBackgrounded: bg, graceOpen: grace), want,
+       "keepsLayer active \(pipActive) offered \(offered) background \(bg) grace \(grace)")
+}}}}
+
 // MARK: The words
 
 let footnote = P.Copy.footnote(mac: "Mac mini")

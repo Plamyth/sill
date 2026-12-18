@@ -437,3 +437,21 @@ in both Info plists) stays; this change adds two things.
   connect, and `backgroundReturnPicture` shows the last picture meanwhile, so foreground to first frame is the
   silence grace (at most 2 s when the socket said nothing) plus a connect (about 40 ms on the same network in
   the #69 pass) plus the Mac's keyframe.
+
+## 2026-12-18: the automatic start never came (build 118)
+
+On the iPad Pro 12.9 with build 118, iOS's Start PiP Automatically on and Sill's switch on, leaving Sill
+started nothing. Cause, inferred from the code (no device log yet): the CCR merge (#132, #136, #138) tears the
+display layer down when the app enters the background (`HEVCDisplayView.prepareForAppBackground`, the
+return's keyframe wait), and the scene's background phase stops feeding it (`canRenderNativeMedia`). AVKit's
+controller holds that layer, so the layer's change takes the controller with it (`displayLayerChanged`) at the
+moment iOS decides its automatic start. Upstream Sill kept one layer for good, and the same `.playback` +
+`.mixWithOthers` session started PiP on an iPad mini (the results above), so mixing is not the suspect.
+
+The fix: while the picture is offered, the layer stays in place and fed through the scene's leaving and for
+`PictureInPicturePolicy.handoffGrace` (2 s) after the background (`keepsLayer`, checked in
+`Tests/checks/picture-in-picture`); a start in that time keeps it as before, and without one the background's
+teardown runs as it did. Release builds now log to `me.saffer.sill` / `PictureInPicture`: each window's gates,
+the offer, the controller made or let go, `isPictureInPicturePossible`, the audio session (category, options,
+other audio), a snapshot at resign-active and at the background, the handoff, and every AVKit callback with a
+failed start's `localizedFailureReason`.

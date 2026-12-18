@@ -35,7 +35,22 @@ final class HEVCDisplayView: UIView {
     private var backgroundReturnExpiry: DispatchWorkItem?
 
     private var canRenderNativeMedia: Bool {
-        (presentationVisible && window != nil) || rendersInPictureInPicture
+        (presentationVisible && window != nil) || keepsLayerForPictureInPicture
+    }
+
+    /// 이 창의 영상이 PiP로 제안된 상태(PictureInPicture.setOffered). iOS의 자동 시작은 Sill이 떠나는 순간
+    /// AVKit controller가 잡은 이 layer가 그대로 재생 중이어야 하므로, 제안 중에는 layer를 유지한다.
+    private var pictureInPictureOffered = false
+    /// 백그라운드 진입 뒤 iOS의 자동 시작을 기다리는 유예(PictureInPicturePolicy.handoffGrace). 끝나면 종전의
+    /// 백그라운드 정리(키프레임 대기, layer 교체)를 그대로 수행한다.
+    private var pictureInPictureHandoff: DispatchWorkItem?
+
+    private var keepsLayerForPictureInPicture: Bool {
+        guard case .epoch = nativeBinding else { return false }
+        return PictureInPicturePolicy.keepsLayer(pipActive: rendersInPictureInPicture,
+                                                 offered: pictureInPictureOffered && window != nil,
+                                                 appBackgrounded: appIsBackgrounded,
+                                                 graceOpen: pictureInPictureHandoff != nil)
     }
 
     private var rendersInPictureInPicture: Bool {
@@ -832,13 +847,46 @@ final class HEVCDisplayView: UIView {
             clearBackgroundReturnPicture()
             return
         }
+        if pictureInPictureOffered, window != nil {
+            // iOS가 자동 PiP를 시작할 controller와 layer를 남겨 둔다. 유예가 끝날 때까지 시작하지 않으면 정리한다.
+            pictureInPictureHandoff?.cancel()
+            let handoff = DispatchWorkItem { [weak self] in self?.endPictureInPictureHandoff(teardown: true) }
+            pictureInPictureHandoff = handoff
+            DispatchQueue.main.asyncAfter(deadline: .now() + PictureInPicturePolicy.handoffGrace, execute: handoff)
+            PictureInPicture.log.notice("display: Sill left with the picture offered: layer kept \(PictureInPicturePolicy.handoffGrace, privacy: .public) s for iOS's automatic start")
+            return
+        }
+        leaveForBackground()
+    }
+
+    /// The background's teardown: the layer waits for a live keyframe on the return.
+    private func leaveForBackground() {
         awaitLiveKeyframe()
         // A scene animation can make Sill visible before the active notification. It may show a
         // neutral cover during that interval, but only an active scene may reveal the saved image.
         showBackgroundReturnPicture(nil, neutral: hasActiveBackgroundReturn)
     }
 
+    /// The handoff ends: PiP started (no teardown), Sill came back, or the grace or the offer ended without a
+    /// start (the background's teardown, if Sill is still away).
+    private func endPictureInPictureHandoff(teardown: Bool) {
+        guard let handoff = pictureInPictureHandoff else { return }
+        handoff.cancel()
+        pictureInPictureHandoff = nil
+        guard teardown, appIsBackgrounded, case .epoch = nativeBinding, !rendersInPictureInPicture else { return }
+        PictureInPicture.log.notice("display: iOS did not start Picture in Picture within the handoff: the background's teardown runs")
+        leaveForBackground()
+    }
+
+    /// PictureInPicture's offer for this window's picture (main thread).
+    func setPictureInPictureOffered(_ offered: Bool) {
+        guard pictureInPictureOffered != offered else { return }
+        pictureInPictureOffered = offered
+        if !offered { endPictureInPictureHandoff(teardown: true) }
+    }
+
     func resumeFromAppBackground() {
+        endPictureInPictureHandoff(teardown: false)
         appIsBackgrounded = false
         if presentationForeground && canRenderNativeMedia { showActiveBackgroundReturn() }
         requestForegroundIDRIfReady()
@@ -901,6 +949,7 @@ final class HEVCDisplayView: UIView {
             guard pictureInPictureBinding == nil,
                   case .epoch = nativeBinding, presentation.admitted != nil else { return }
             pictureInPictureBinding = nativeBinding
+            endPictureInPictureHandoff(teardown: false)
             clearBackgroundReturnPicture()
         } else {
             guard pictureInPictureBinding != nil else { return }
@@ -927,7 +976,7 @@ final class HEVCDisplayView: UIView {
 
     func receiveFrame(_ data: Data, keyframe: Bool, epoch: UUID, peer: ObjectIdentifier) {
         guard case .epoch(let binding, let expected) = nativeBinding, binding.id == epoch, expected == peer,
-              !appIsBackgrounded || rendersInPictureInPicture, let ps = pendingNativePS else { return }
+              !appIsBackgrounded || keepsLayerForPictureInPicture, let ps = pendingNativePS else { return }
         guard data.count <= StreamMessage.maxFramePayload,
               PresentationMedia.validFrame(data, nalLength: ps.nalUnitHeaderLength, keyframe: keyframe) else {
             pendingLiveIDR = nil

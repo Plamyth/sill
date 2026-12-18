@@ -196,6 +196,23 @@ enum PictureInPicturePolicy {
     /// long as the look at a start with the window in front (PictureInPicture's `settle`).
     static let endSettle: Double = 0.5
 
+    // MARK: - The handoff as Sill leaves
+
+    /// How long after Sill goes to the background its offered picture's layer stays as it was, still fed the
+    /// Mac's frames, while iOS has not started Picture in Picture yet (`keepsLayer`). iOS starts it during the
+    /// leaving animation; the background task Sill holds then runs longer than this.
+    static let handoffGrace: Double = 2
+
+    /// Whether this window's display layer stays in place and fed as its scene leaves the screen. AVKit's
+    /// controller holds that layer, and iOS starts Picture in Picture automatically only from a controller whose
+    /// layer is there and playing as Sill leaves: a layer torn down for the background (the return's keyframe
+    /// wait) takes the controller with it, and nothing starts. So the layer stays while Picture in Picture shows,
+    /// and while the picture is offered until `handoffGrace` after the background; past that, iOS did not start
+    /// it, and the background's teardown runs as without the offer.
+    static func keepsLayer(pipActive: Bool, offered: Bool, appBackgrounded: Bool, graceOpen: Bool) -> Bool {
+        pipActive || (offered && (!appBackgrounded || graceOpen))
+    }
+
     // MARK: - One window's Picture in Picture over time
 
     /// One window's Picture in Picture across AVKit's callbacks and Sill's own endings: its state, when it

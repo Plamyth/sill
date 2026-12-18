@@ -74,8 +74,14 @@ MUTANTS = [
         "\"기기 설정에서 ‘화면 속 화면 자동 시작’을 켜야 합니다.\"", "\"\""),
     ("M43 the footnote promises a reconnect on the way back", "다시 연결하지 않고 Sill로 돌아옵니다", "Sill로 돌아와 다시 연결합니다"),
     ("M44 the switch's title back to the old name", "다른 앱으로 갈 때 작은 화면(PiP)으로 연결 유지", "화면 속 화면"),
-]
-# The check must pass on the rule as it is first: a check that fails anyway catches every mutant for nothing.
+    # The handoff as Sill leaves.
+    ("M50 no grace after the background", "static let handoffGrace: Double = 2", "static let handoffGrace: Double = 0"),
+    ("M51 the layer torn down at the background even while offered", "pipActive || (offered && (!appBackgrounded || graceOpen))", "pipActive || (offered && !appBackgrounded)"),
+    ("M52 an offered layer kept in the background for good", "pipActive || (offered && (!appBackgrounded || graceOpen))", "pipActive || offered"),
+    ("M53 a layer kept without an offer", "pipActive || (offered && (!appBackgrounded || graceOpen))", "pipActive || !appBackgrounded || graceOpen"),
+    ("M54 Picture in Picture showing does not keep its layer", "pipActive || (offered && (!appBackgrounded || graceOpen))", "offered && (!appBackgrounded || graceOpen)"),
+    ("M55 the offer alone keeps nothing in the foreground", "pipActive || (offered && (!appBackgrounded || graceOpen))", "pipActive || (offered && graceOpen)"),
+]# The check must pass on the rule as it is first: a check that fails anyway catches every mutant for nothing.
 base = os.path.join(OUT, "unmutated")
 c = subprocess.run(["swiftc", "-O", SRC, os.path.join(SP, "main.swift"), "-o", base], capture_output=True, text=True)
 if c.returncode != 0 or subprocess.run([base], capture_output=True, text=True, timeout=600).returncode != 0:
