@@ -75,6 +75,12 @@ do {
     check(!lands(300, 110, [a, body]), "a window's body in front of another's title bar takes the finger")
     check(!lands(300, 110, [win(5, 100, 100, 400, 300, z: 0, on: 6)]), "a window on another display is not under the finger")
     check(!TitleBarDrag.lands(x: 0.3, y: 0.14, display: DisplayInfo(id: 5, name: "", width: 0, height: 0, isMain: true), windows: [a], capable: true), "an empty display: none")
+    // The work screen (build 117 field report): 1366×1024 pt, a window filling it under the 24 pt menu bar. A finger in
+    // the middle of the picture is on its body, never its title bar, so a scroll there is never taken for a drag.
+    let work = DisplayInfo(id: 9, name: "w", width: 1366, height: 1024, isMain: true, role: "ipadExtendedDesktop")
+    let full = win(7, 0, 24, 1366, 1000, z: 0, on: 9)
+    check(!TitleBarDrag.lands(x: 0.5, y: 0.5, display: work, windows: [full], capable: true), "the work screen's middle: the window's body")
+    check(TitleBarDrag.lands(x: 0.5, y: 30.0 / 1024, display: work, windows: [full], capable: true), "the work screen's title bar: 24 to 52 pt down")
 }
 
 // MARK: The keyboard follows the Mac's text focus by its edges

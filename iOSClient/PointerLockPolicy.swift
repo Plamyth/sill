@@ -101,6 +101,15 @@ enum PointerLockPolicy {
             return factor(speed: speed) * (low + (top - low) * ramp)
         }
     }
+
+    /// Where a scroll on the picture goes, a frame fraction. A finger's goes under the finger, locked or not, as a
+    /// touch does anywhere on the glass (reference rows 8 and 10). A trackpad's, a wheel's and GCMouse's go at the Mac's
+    /// pointer (`pointer`) while the pointer is locked, where iPadOS draws none and their own location means nothing
+    /// (build 116). `under`: the place under the finger, or the scroll's own location; nil, nothing goes.
+    static func scrollPlace(under: CGPoint?, pointer: CGPoint?, locked: Bool, finger: Bool) -> CGPoint? {
+        if locked, !finger, let pointer { return pointer }
+        return under
+    }
 }
 
 /// GCMouse's scroll while the pointer is locked, as one gesture (build 116): GCMouse hands bare deltas, with no phases

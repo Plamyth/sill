@@ -950,11 +950,14 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         }
     }
 
-    /// Where a scroll goes, as a frame fraction: the Mac's pointer while the pointer is locked (iPadOS draws none, and
-    /// a locked scroll's location means nothing), else `location` on the picture.
-    private func scrollPlace(_ location: CGPoint) -> (x: Double, y: Double)? {
-        if pointerLocked, let p = keyboardProxy?.lockedPlace?() { return (Double(p.x), Double(p.y)) }
-        return normalized(location, clamped: true)
+    /// Where a scroll from `source` goes, as a frame fraction (PointerLockPolicy.scrollPlace): a finger's under the
+    /// finger; a trackpad's, a wheel's and GCMouse's at the Mac's pointer while the pointer is locked.
+    private func scrollPlace(_ location: CGPoint, from source: ScrollSource) -> (x: Double, y: Double)? {
+        let under = normalized(location, clamped: true).map { CGPoint(x: $0.x, y: $0.y) }
+        let pointer = pointerLocked ? keyboardProxy?.lockedPlace?() : nil
+        guard let p = PointerLockPolicy.scrollPlace(under: under, pointer: pointer, locked: pointerLocked,
+                                                    finger: source == .finger) else { return nil }
+        return (Double(p.x), Double(p.y))
     }
 
     /// Where a scroll on the picture comes from: a finger, the iPad's trackpad, or a wheel.
@@ -1032,7 +1035,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
             // A trackpad's and a wheel's UIKit scroll take Scroll Speed's factor (build 116); GCMouse's has it already.
             let speed = source == .trackpad || source == .wheel ? PointerLockPolicy.ScrollSpeed.factor(speed: PointerLockPolicy.ScrollSpeed.stored) : 1
             scrollFactor = ScrollDirection.factor(source.direction, reversed: StreamClient.reverseScrollOn) * speed
-            guard let p = scrollPlace(location) else { return }
+            guard let p = scrollPlace(location, from: source) else { return }
             if source.phased {
                 send(.scrollGesture(.began, x: p.x, y: p.y))
                 scrollGestureOpen = true
@@ -1041,22 +1044,22 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
             // translation, and a wheel's single notch has no change after it (measured in the iOS 27
             // simulator: began at 3 pt, ended 0.2 s later at 3 pt): sent here. A finger's pan begins
             // once it has moved, and its first change carries that, as always.
-            if source != .finger { scrolled(to: translation, at: location, using: send) }
+            if source != .finger { scrolled(to: translation, at: location, from: source, using: send) }
         case .changed:
             scrollChanged = true
-            scrolled(to: translation, at: location, using: send)
+            scrolled(to: translation, at: location, from: source, using: send)
         case .ended, .cancelled:
             // What a trackpad's or a wheel's last event moved, if its change never came; and a finger's whole
             // travel when its pan began only at the lift (`scrollChanged`).
-            if source != .finger, state == .ended { scrolled(to: translation, at: location, using: send) }
+            if source != .finger, state == .ended { scrolled(to: translation, at: location, from: source, using: send) }
             if source == .finger, state == .ended, !scrollChanged, scrollGestureOpen, EdgeRecognizers.releasedAtLift(in: window) {
-                scrolled(to: translation, at: location, using: send)
+                scrolled(to: translation, at: location, from: source, using: send)
             }
             lastPanTranslation = .zero
             // A wheel never opened a gesture: nothing to close, and no coast.
             guard scrollGestureOpen else { return }
             scrollGestureOpen = false
-            let p = scrollPlace(location) ?? (x: 0.5, y: 0.5)
+            let p = scrollPlace(location, from: source) ?? (x: 0.5, y: 0.5)
             send(.scrollGesture(.ended, x: p.x, y: p.y))
             // Only a real lift coasts. A cancel means the system took the touch (an alert, a
             // system gesture), and flinging the Mac's content then would be a surprise.
@@ -1069,7 +1072,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
 
     /// The scroll from the last translation sent to `translation`, as fractions of the picture, at
     /// `location`: nothing when it has not moved, or before there is a picture.
-    private func scrolled(to translation: CGPoint, at location: CGPoint, using send: (InputEvent) -> Void) {
+    private func scrolled(to translation: CGPoint, at location: CGPoint, from source: ScrollSource, using send: (InputEvent) -> Void) {
         let rect = videoRect
         guard rect.width > 0, rect.height > 0 else { return }
         let rawDelta = CGPoint(x: translation.x - lastPanTranslation.x, y: translation.y - lastPanTranslation.y)
@@ -1077,7 +1080,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         let dx = scaled.x / rect.width
         let dy = scaled.y / rect.height
         lastPanTranslation = translation
-        guard dx != 0 || dy != 0, let p = scrollPlace(location) else { return }
+        guard dx != 0 || dy != 0, let p = scrollPlace(location, from: source) else { return }
         send(.scroll(x: p.x, y: p.y, dx: Double(dx) * scrollFactor, dy: Double(dy) * scrollFactor))
     }
 

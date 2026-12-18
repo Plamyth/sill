@@ -15,7 +15,7 @@ MUTANTS = {
     "A4 slow moves sped up too": ("let ramp = min(max((velocity - slow) / (fast - slow), 0), 1)", "let ramp = min(max(velocity / fast, 0), 1)"),
     "A5 a lower top": ("        static let top = 4.0\n", "        static let top = 2.0\n"),
     "A6 no precision when slow": ("        static let low = 0.8\n", "        static let low = 1.0\n"),
-    "A7 the slider ignored": ("return factor(speed: speed) * (low + (top - low) * ramp)\n        }\n    }\n\n", "return (low + (top - low) * ramp)\n        }\n    }\n\n"),
+    "A7 the slider ignored": ("return factor(speed: speed) * (low + (top - low) * ramp)\n        }\n    }\n\n    /// Settings", "return (low + (top - low) * ramp)\n        }\n    }\n\n    /// Settings"),
     "A8 the slider unclamped": ("pow(2, (min(max(speed, 0), 1) - defaultSpeed) * 2)", "pow(2, (speed - defaultSpeed) * 2)"),
     "A9 the slider backwards": ("pow(2, (min(max(speed, 0), 1) - defaultSpeed) * 2)", "pow(2, (defaultSpeed - min(max(speed, 0), 1)) * 2)"),
     "A10 a pause counted fast": ("guard let dt, dt > 0, dt <= longestGap else { return 0 }", "guard let dt, dt > 0 else { return 0 }"),
@@ -23,7 +23,7 @@ MUTANTS = {
     "A12 speed by x alone": ("(dx * dx + dy * dy).squareRoot()", "abs(dx)"),
     "A13 the speed never used": ("let g = Acceleration.gain(velocity: Acceleration.velocity(dx: dx, dy: dy, dt: dt), speed: speed)",
                                 "let g = Acceleration.gain(velocity: 0, speed: speed)"),
-    "S1 no scroll acceleration": ("return factor(speed: speed) * (low + (top - low) * ramp)\n        }\n    }\n}", "return factor(speed: speed) * low\n        }\n    }\n}"),
+    "S1 no scroll acceleration": ("return factor(speed: speed) * (low + (top - low) * ramp)\n        }\n    }\n\n    /// Where", "return factor(speed: speed) * low\n        }\n    }\n\n    /// Where"),
     "S2 the scroll slider ignored": ("static func factor(speed: Double) -> Double { Acceleration.factor(speed: speed) }", "static func factor(speed: Double) -> Double { 1 }"),
     "S3 a slow scroll as slow as before": ("        static let low = 1.5\n", "        static let low = 1.0\n"),
     "S4 Scroll Speed stored as Pointer Speed": ('static let key = "Sill.scrollSpeed"', 'static let key = "Sill.pointerSpeed"'),
@@ -36,6 +36,9 @@ MUTANTS = {
     "S11 GCMouse after UIKit": ("var takesGCMouse: Bool { !uikitDelivers }", "var takesGCMouse: Bool { true }"),
     "S12 logged every gesture": ("guard logged != path else { return false }", ""),
     "S13 zero report begins": ("guard x != 0 || y != 0, x.isFinite, y.isFinite else { return [] }", "guard x.isFinite, y.isFinite else { return [] }"),
+    "L1 a finger's scroll at the locked pointer (builds 116 and 117)": ("if locked, !finger, let pointer { return pointer }", "if locked, let pointer { return pointer }"),
+    "L2 the trackpad's at the pointer unlocked too": ("if locked, !finger, let pointer { return pointer }", "if !finger, let pointer { return pointer }"),
+    "L3 the trackpad's under its own location while locked": ("if locked, !finger, let pointer { return pointer }", "if locked, finger, let pointer { return pointer }"),
     "W1 locked with the menu shown": ("s.onIPad && s.mainScene && s.streaming && s.menuHidden && !s.somethingOpen", "s.onIPad && s.mainScene && s.streaming && !s.somethingOpen"),
 }
 caught = 0

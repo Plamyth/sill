@@ -183,6 +183,23 @@ do {
     }
 }
 
+// MARK: - Where a scroll goes while locked (build 117 field report)
+
+do {
+    // The work screen: a 2732×2048 picture one for one on a 1366×1024 pt pane, so a point is a fraction by the pane.
+    let pane = CGSize(width: 1366, height: 1024)
+    func fraction(_ x: Double, _ y: Double) -> CGPoint { CGPoint(x: x / Double(pane.width), y: y / Double(pane.height)) }
+    // The locked pad cursor, left by the trackpad on the menu bar; two fingers drag in the middle of the picture.
+    let pointer = fraction(40, 10), middle = fraction(683, 512)
+    let p = PointerLockPolicy.scrollPlace
+    check(p(middle, pointer, true, true) == middle, "locked: a finger's scroll goes under the finger, not at the trackpad's pointer")
+    check(p(middle, pointer, false, true) == middle, "unlocked: a finger's scroll under the finger")
+    check(p(middle, pointer, true, false) == pointer, "locked: the trackpad's, a wheel's and GCMouse's at the Mac's pointer")
+    check(p(middle, pointer, false, false) == middle, "unlocked: the trackpad's at iPadOS's own pointer, its location")
+    check(p(middle, nil, true, false) == middle, "locked with no pointer known: its own location, as before")
+    check(p(nil, pointer, true, true) == nil, "no picture under the finger: nothing goes")
+}
+
 // MARK: - The buttons
 
 do {
