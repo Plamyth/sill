@@ -280,9 +280,8 @@ enum CornerSwipe: Equatable {
 /// One finger swiping in from an edge of the picture, the MacBook Pro's edge swipes (rows 28 and 29), while the
 /// Mac's own screen fills the iPad: from the top edge down, the pointer goes to the top of the Mac's screen, where
 /// a hidden menu bar shows; from the right edge in, a click on the menu bar's clock, which opens Notification
-/// Center. The bottom edge is the Mac's Dock (DockScrub, row 27); the left edge is Stage Manager's. iPadOS's own
-/// top swipe (Control Center, notifications) comes first within its status bar's height, so the band reaches
-/// past it. Pure.
+/// Center. The bottom edge is the Mac's Dock (DockScrub, row 27); the left edge is Stage Manager's. With the menu
+/// away the top edge is deferred (FullScreenPolicy.deferredEdges), so these come before iPadOS's own top swipes. Pure.
 enum MacEdgeSwipe: Equatable {
     case menuBar
     case notificationCenter

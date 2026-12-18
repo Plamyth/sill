@@ -97,7 +97,7 @@
 - **영역 판별**: `AXUIElementCopyElementAtPosition`으로 손가락 아래 역할(제목 막대, 스크롤 영역, 텍스트, Dock, 메뉴 막대)을 확인해 #8/#14/#38을 고른다(추정).
 - **좌표**: 모든 down 앞에 `mouseMoved`(또는 `kCGEventMouseMoved`)로 커서를 옮긴다(S4가 게임에 쓰는 순서와 같다).
 - **스크롤**: 반드시 continuous + phase(Began/Changed/Ended) + momentum(Begin/Continue/End)을 쓴다. phase가 없는 줄 단위 휠 이벤트는 관성, 고무줄 효과, 당겨서 새로고침, swipe 내비게이션을 일으키지 않는다(추정, 실기 확인 필요).
-- **iPad 쪽 충돌**: Sill은 iPad 앱이라 iPadOS 시스템 제스처(아래 가장자리 홈, 오른쪽 위 제어 센터)가 먼저 가져간다. `preferredScreenEdgesDeferringSystemGestures`로 미루지 않으면 #27~#30의 가장자리 쓸기는 맥에 전달되지 않는다(추정).
+- **iPad 쪽 충돌**: Sill은 iPad 앱이라 iPadOS 시스템 제스처(아래 가장자리 홈, 오른쪽 위 제어 센터)가 먼저 가져간다. `preferredScreenEdgesDeferringSystemGestures`로 미루지 않으면 #27~#30의 가장자리 쓸기는 맥에 전달되지 않는다(추정). 그래서 Sill 메뉴가 숨어 있는 동안 iPad는 아래 가장자리(빌드 112)와 위 가장자리(빌드 117 이후)를 미룬다(`FullScreenPolicy.deferredEdges`). iPadOS의 홈·Dock·알림 센터·제어 센터는 두 번째 쓸기에 나온다.
 
 ## 4. 집계
 

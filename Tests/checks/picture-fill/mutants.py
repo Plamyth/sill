@@ -1,4 +1,4 @@
-"""Mutants of EdgeFit and the fit-aware fill rect (iOSClient/PictureFit.swift, build 115): each must compile and fail the
+"""Mutants of EdgeFit, the fit-aware fill rect (build 115) and which screens fill (build 117; iOSClient/PictureFit.swift): each must compile and fail the
 picture-fill check (main.swift).
 usage: mutants.py"""
 import os, subprocess, sys
@@ -18,6 +18,11 @@ MUTANTS = [
     ("E7 a reset that keeps the fit", "mutating func reset() { wantsFit = false; amount = 0 }", "mutating func reset() { wantsFit = false }"),
     ("E8 fit 1 still fills", "guard t > 0 else { return fill }", "guard t > 0, t < 0 else { return fill }"),
     ("E9 fitted at the top, not the middle", "y: bounds.minY + (bounds.height - videoSize.height * scale) / 2,", "y: bounds.minY,"),
+    ("F1 nothing fills", "onIPad && mainScene && desktop && !onExternalDisplay\n", "onIPad && mainScene && desktop && !onExternalDisplay && false\n"),
+    ("F2 an iPhone fills", "onIPad && mainScene && desktop && !onExternalDisplay\n", "mainScene && desktop && !onExternalDisplay\n"),
+    ("F3 the second scene fills", "onIPad && mainScene && desktop && !onExternalDisplay\n", "onIPad && desktop && !onExternalDisplay\n"),
+    ("F4 a window fills", "onIPad && mainScene && desktop && !onExternalDisplay\n", "onIPad && mainScene && !onExternalDisplay\n"),
+    ("F5 an external display fills", "onIPad && mainScene && desktop && !onExternalDisplay\n", "onIPad && mainScene && desktop\n"),
     ("E10 the shape lost on the way", "width: mix(fill.width, fitted.width), height: mix(fill.height, fitted.height))", "width: mix(fill.width, fitted.width), height: fill.height)"),
 ]
 caught = 0

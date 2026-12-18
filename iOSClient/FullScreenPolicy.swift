@@ -459,12 +459,14 @@ enum FullScreenPolicy {
     /// and nothing open over the stream (the row closes the panel first).
     /// The screen edges whose system gestures wait for a second swipe while the menu is away (`defersSystemGestures`).
     /// An iPhone: the left edge, its swipe in. An iPad (build 112): the bottom edge, where the Mac's Dock is: a
-    /// finger along it is the Mac's (DockScrub), and iPadOS's own Dock and home swipe come at the second swipe. The
-    /// top stays the system's: Control Center and the notifications come at once, and two fingers bring the menu in.
+    /// finger along it is the Mac's (DockScrub), and iPadOS's own Dock and home swipe come at the second swipe. And
+    /// the top (after build 117): two fingers bring Sill's menu in from there, and one finger is the Mac's menu bar,
+    /// Control Center and Notification Center (MacEdgeSwipe); left to iPadOS, its own Notification Center and Control
+    /// Center took or held those strokes first. iPadOS's come at the second swipe, as a MacBook's own top is the Mac's.
     enum SystemEdge: Hashable { case leading, top, bottom }
     static func deferredEdges(hidden: Bool, onIPad: Bool) -> Set<SystemEdge> {
         guard hidden else { return [] }
-        return onIPad ? [.bottom] : [.leading]
+        return onIPad ? [.top, .bottom] : [.leading]
     }
 
     static func hideAllowed(_ s: Situation) -> Bool {

@@ -7715,15 +7715,12 @@ final class StreamClient: ObservableObject {
 
     /// How the picture is drawn where its screen fills the pane (`StreamView.fills`: the iPad's main scene, landscape),
     /// or nil for the picture letterboxed as it was. Noah, 2026-12-17: connecting shows the Mac's own screen filling
-    /// the iPad, with no letterbox. Only a real monitor fills: the iPad's own extended desktop already has the pane's
-    /// shape, a window or a phone's picture is another matter, and a screen on an external display is left as it was.
-    /// Main thread.
+    /// the iPad, with no letterbox. A monitor and the work screen fill (PictureFit.fills); a window or a phone's picture
+    /// is another matter, and a screen on an external display is left as it was. Main thread.
     var pictureFillPan: PicturePan? {
         #if os(iOS)
-        let role = activeDisplayID.flatMap { id in displays.first { $0.id == id } }?.role
         guard PictureFit.fills(onIPad: UIDevice.current.userInterfaceIdiom == .pad, mainScene: !isSecondaryScene,
-                               desktop: active == .desktop, onExternalDisplay: displayView.externalScreenID != nil,
-                               role: role) else { return nil }
+                               desktop: active == .desktop, onExternalDisplay: displayView.externalScreenID != nil) else { return nil }
         var pan = picturePan
         pan.fit = edgeFit.amount
         return pan

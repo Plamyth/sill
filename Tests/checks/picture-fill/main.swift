@@ -233,15 +233,15 @@ do {
 // iPad's main scene as a monitor does. The fill is what the one-finger edge swipes (MacEdgeSwipe: the menu bar, Control
 // Center, Notification Center) hang on (InputOverlay's `fillPan`), so a work screen that did not fill had none of them.
 do {
-    func fills(onIPad: Bool = true, mainScene: Bool = true, desktop: Bool = true, external: Bool = false, role: String? = nil) -> Bool {
-        PictureFit.fills(onIPad: onIPad, mainScene: mainScene, desktop: desktop, onExternalDisplay: external, role: role)
+    // The display's role is no input: a monitor and the work screen are the same situation here.
+    func fills(onIPad: Bool = true, mainScene: Bool = true, desktop: Bool = true, external: Bool = false) -> Bool {
+        PictureFit.fills(onIPad: onIPad, mainScene: mainScene, desktop: desktop, onExternalDisplay: external)
     }
-    check(fills(), "a monitor fills the iPad's main scene")
-    check(fills(role: "ipadExtendedDesktop"), "the work screen fills the iPad's main scene too: its edge swipes are on")
-    check(!fills(onIPad: false) && !fills(onIPad: false, role: "ipadExtendedDesktop"), "an iPhone's picture is letterboxed")
-    check(!fills(mainScene: false) && !fills(mainScene: false, role: "ipadExtendedDesktop"), "the second scene's picture is letterboxed")
-    check(!fills(desktop: false) && !fills(desktop: false, role: "ipadExtendedDesktop"), "a window's picture is letterboxed")
-    check(!fills(external: true) && !fills(external: true, role: "ipadExtendedDesktop"), "a screen on an external display is letterboxed")
+    check(fills(), "a monitor and the work screen fill the iPad's main scene: their edge swipes are on")
+    check(!fills(onIPad: false), "an iPhone's picture is letterboxed")
+    check(!fills(mainScene: false), "the second scene's picture is letterboxed")
+    check(!fills(desktop: false), "a window's picture is letterboxed")
+    check(!fills(external: true), "a screen on an external display is letterboxed")
     // Filling changes nothing of how the work screen is drawn: its 2732 × 2048 pixels are the 1366 × 1024 pt pane at 2x.
     let work = CGSize(width: 2732, height: 2048)
     let letterbox = PictureFit.rect(in: ipad, videoSize: work, screenScale: 2)

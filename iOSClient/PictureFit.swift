@@ -62,9 +62,11 @@ enum PictureFit {
     // MARK: Filling the pane
 
     /// Whether the picture fills its pane (`StreamClient.pictureFillPan`): the iPad's main scene, a Mac screen, on the
-    /// iPad's own screen. `role` is the Mac's display's role (the work screen's `ipadExtendedDesktop`), nil for a monitor.
-    static func fills(onIPad: Bool, mainScene: Bool, desktop: Bool, onExternalDisplay: Bool, role: String?) -> Bool {
-        onIPad && mainScene && desktop && !onExternalDisplay && role == nil
+    /// iPad's own screen. A monitor and the work screen alike (the Mac's iPad-shaped display, build 117): the work
+    /// screen has the pane's shape, so filling draws it as before, and the Mac's edge swipes, which ride on the fill
+    /// (InputOverlay's `fillPan`), are on for it too.
+    static func fills(onIPad: Bool, mainScene: Bool, desktop: Bool, onExternalDisplay: Bool) -> Bool {
+        onIPad && mainScene && desktop && !onExternalDisplay
     }
 
     /// How much of the pane's length the pointer must come within, at an edge of what shows, before the pan follows it
