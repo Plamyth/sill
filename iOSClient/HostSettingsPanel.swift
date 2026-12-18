@@ -110,6 +110,7 @@ struct HostSettingsPanel: View {
     /// Shake to Show Controls (full screen, docs/full-screen-plan.md): on unless turned off, never sent.
     @AppStorage(FullScreenPolicy.shakeKey) private var shakeShowsControls = true
     /// The locked trackpad's or mouse's speed (PointerLockPolicy.Acceleration, build 114): one for both.
+    @AppStorage(StreamClient.workScreenKey) private var workScreen = true
     @AppStorage(PointerLockPolicy.Acceleration.key) private var pointerSpeed = PointerLockPolicy.Acceleration.defaultSpeed
     /// The connected trackpad's or mouse's scroll (PointerLockPolicy.ScrollSpeed, build 116), apart from the pointer's.
     @AppStorage(PointerLockPolicy.ScrollSpeed.key) private var scrollSpeed = PointerLockPolicy.ScrollSpeed.defaultSpeed
@@ -1469,6 +1470,16 @@ struct HostSettingsPanel: View {
                 .id(Self.pinchRowID)
             }
             Footnote(text: MacMagnifier.footnote)
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                Rows {
+                    Toggle(isOn: $workScreen) {
+                        Text("iPad 크기의 Mac 화면").foregroundStyle(Palette.text)
+                    }
+                    .padding(.vertical, 6)
+                    .rowFrame()
+                }
+                Footnote(text: "켜 두면 연결하는 동안 Mac이 iPad와 같은 크기의 화면에서 작업해 화면이 여백이나 잘림 없이 가득 찹니다. 끄면 Mac 본래 화면을 보냅니다. 다음 연결부터 적용됩니다.")
+            }
             // Pointer Speed (build 114): the connected trackpad's and mouse's, while the pointer is locked.
             Rows {
                 VStack(alignment: .leading, spacing: 4) {

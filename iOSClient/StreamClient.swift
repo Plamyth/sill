@@ -2115,7 +2115,34 @@ final class StreamClient: ObservableObject {
     @Published private(set) var macMagnifier = MacMagnifier()
     /// What this session's Mac names of `MacParity` (`WindowList.macParity`); nil from a Mac before it, which gets
     /// what the device always sent. Cleared with the session.
-    @Published var hostMacParity: [String]?
+    @Published var hostMacParity: [String]? {
+        didSet {
+            // The Mac names the work screen after the first viewport went out: say we want it, once, in place.
+            if !MacParity.has(MacParity.workScreen, in: oldValue), workScreenWanted, let v = lastViewport { sendViewport(v) }
+        }
+    }
+
+    /// 2026-12-18: the iPad shows the Mac as a screen of its own size, so the picture fills it with no letterbox, no
+    /// crop and no pan. The Mac makes that screen at this iPad's pixel size and, while the iPad is connected, works on
+    /// it (the Mac's `WorkScreen`). A switch in the Mac screen settings turns it off from the next connection (default
+    /// on); a Mac that does not name `MacParity.workScreen` (Host 256 and before) gets what it always did.
+    static let workScreenKey = "Sill.workScreen"
+    static var workScreenSwitchOn: Bool { UserDefaults.standard.object(forKey: workScreenKey) as? Bool ?? true }
+    /// Whether this connection asks for the work screen: an iPad, the switch on, and a Mac that names it.
+    var workScreenWanted: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad && !isSecondaryScene && Self.workScreenSwitchOn
+            && MacParity.has(MacParity.workScreen, in: hostMacParity)
+        #else
+        false
+        #endif
+    }
+
+    /// The iPad's own screen is the first screen of a connection (`StreamScreen.askDefaultExtendedDesktop`) while the
+    /// Mac offers the work screen. A person's pick of another monitor ends it for the rest of this launch
+    /// (`MacDisplayChooser`); only a new launch opens it again: nothing is stored.
+    static var defaultExtendedDesktopOpen = true
+    var defaultExtendedDesktopOpen: Bool { Self.defaultExtendedDesktopOpen }
     /// The Mac's keyboard focus is in a text field (`MacState.textFocus`); nil until it says. Cleared with the session.
     @Published private(set) var macTextFocus: Bool?
     /// The Mac's "Use keyboard shortcuts to zoom" (`MacState.zoomHotkeys`); nil until it says. Cleared with the session.
