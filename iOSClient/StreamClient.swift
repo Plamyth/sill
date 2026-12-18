@@ -2164,6 +2164,17 @@ final class StreamClient: ObservableObject {
                            capable: MacParity.has(MacParity.windowFrames, in: hostMacParity))
     }
 
+    /// Whether this session's Mac places windows into a preset's cells (`MacParity.windowPresets`, kind 54); the "창 배치" menu
+    /// is there only then (Host 256 and the hosts before this one do not).
+    var macOffersWindowPresets: Bool { MacParity.has(MacParity.windowPresets, in: hostMacParity) }
+
+    /// A preset's word (`WindowPreset.rawValue`) or `ArrangeWindows.undo`, for the display shown. Nothing goes to a Mac that
+    /// does not take it.
+    func arrangeWindows(_ action: String) {
+        guard macOffersWindowPresets else { return }
+        send(.arrangeWindows, payload: Wire.encode(ArrangeWindows(action: action, displayID: activeDisplayID)))
+    }
+
     /// Whether this session's Mac takes the Globe key (`InputEvent.globe`).
     var macTakesGlobe: Bool { MacParity.has(MacParity.globeKey, in: hostMacParity) }
 

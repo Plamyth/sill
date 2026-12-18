@@ -485,6 +485,7 @@ struct PortraitStreamScreen: View {
                                       openCanvas: openCanvas,
                                       keyboardShown: keyboardShown,
                                       toggleKeyboard: { setSettings(false, false); overlay.toggleKeyboard() },
+                                      arrangeWindows: client.macOffersWindowPresets ? { client.arrangeWindows($0) } : nil,
                                       onOpenChange: workspaceMenuChanged)
                         .tourTarget(.settings)
                 } else {

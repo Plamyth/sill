@@ -2794,6 +2794,8 @@ struct IPadWorkspaceMenu: View {
     /// The software keyboard (build 114: off the iPad's bar, here until the Mac reports a text field's focus).
     var keyboardShown = false
     var toggleKeyboard: (() -> Void)? = nil
+    /// Applies a window preset on the Mac (`StreamClient.arrangeWindows`); nil while the Mac does not offer them.
+    var arrangeWindows: ((String) -> Void)? = nil
 
     let onOpenChange: (Bool) -> Void
 
@@ -2814,6 +2816,7 @@ struct IPadWorkspaceMenu: View {
                 openCanvas: openCanvas,
                 magnifierOn: magnifierOn, toggleMagnifier: toggleMagnifier,
                 keyboardShown: keyboardShown, toggleKeyboard: toggleKeyboard,
+                arrangeWindows: arrangeWindows,
                 openAppUpdate: openAppUpdate,
                 onOpenChange: onOpenChange)
         }
@@ -2831,6 +2834,7 @@ private struct IPadWorkspaceMenuTrigger: UIViewRepresentable {
     let toggleMagnifier: () -> Void
     let keyboardShown: Bool
     let toggleKeyboard: (() -> Void)?
+    let arrangeWindows: ((String) -> Void)?
     let openAppUpdate: () -> Void
     let onOpenChange: (Bool) -> Void
 
@@ -2870,12 +2874,31 @@ private struct IPadWorkspaceMenuTrigger: UIViewRepresentable {
             actions.append(action)
             actions.append(zoomMenu(externalFit))
         }
+        if let arrangeWindows { actions.insert(presetMenu(arrangeWindows), at: 3) }
         let keyboard = toggleKeyboard == nil ? "" : "키보드, "
-        button.accessibilityLabel = externalFit == nil ? "더 보기. \(keyboard)설정, 그림판, 돋보기, 업데이트" : "더 보기. \(keyboard)설정, 그림판, 돋보기, 업데이트, 외장 맞춤, 영상 확대"
+        let arrange = arrangeWindows == nil ? "" : "창 배치, "
+        button.accessibilityLabel = externalFit == nil ? "더 보기. \(keyboard)설정, 그림판, 돋보기, \(arrange)업데이트" : "더 보기. \(keyboard)설정, 그림판, 돋보기, \(arrange)업데이트, 외장 맞춤, 영상 확대"
         if let workspaceControlWindow {
             actions.append(UIAction(title: "공유 제어 창 열기", image: UIImage(systemName: "rectangle.on.rectangle")) { _ in workspaceControlWindow() })
         }
         button.menu = UIMenu(children: actions)
+    }
+
+    /// "창 배치": the five presets as a grid of thumbnails (the host's own cells, `WindowPreset.thumbnailCells`), one tap applies, and
+    /// "되돌리기" under them. No guide or confirmation: the Mac's windows move and the picture shows it.
+    private func presetMenu(_ apply: @escaping (String) -> Void) -> UIMenu {
+        let size = CGSize(width: 44, height: 32)
+        let thumbnails = WindowPreset.allCases.map { preset in
+            let image = UIGraphicsImageRenderer(size: size).image { _ in
+                UIColor.black.setFill()
+                for cell in preset.thumbnailCells(in: size, gap: 3) { UIBezierPath(roundedRect: cell, cornerRadius: 2.5).fill() }
+            }.withRenderingMode(.alwaysTemplate)
+            return UIAction(title: preset.title, image: image) { _ in apply(preset.rawValue) }
+        }
+        let grid = UIMenu(options: .displayInline, children: thumbnails)
+        grid.preferredElementSize = .medium
+        let undo = UIAction(title: "되돌리기", image: UIImage(systemName: "arrow.uturn.backward")) { _ in apply(ArrangeWindows.undo) }
+        return UIMenu(title: "창 배치", image: UIImage(systemName: "rectangle.split.2x2"), children: [grid, undo])
     }
 
     private func zoomMenu(_ fit: ExternalFitAction) -> UIMenu {
@@ -2996,6 +3019,7 @@ private struct TopBar: View {
                                       toggleMagnifier: { client.toggleMacMagnifier() },
                                       keyboardShown: keyboardShown,
                                       toggleKeyboard: { setSettings(false, false); toggleKeyboard() },
+                                      arrangeWindows: client.macOffersWindowPresets ? { client.arrangeWindows($0) } : nil,
                                       onOpenChange: workspaceMenuChanged)
                 } else {
                     button(open: settingsOpen, symbol: "gearshape", label: "설정",
