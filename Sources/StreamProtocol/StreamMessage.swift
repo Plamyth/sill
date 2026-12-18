@@ -244,12 +244,9 @@ public struct StreamMessage {
         case .microphoneControl, .microphoneFrame: return 0
         case .audioRoutes: return AudioRoutingPolicy.maxStatePayload
         case .changeAudioRoute, .fetchAudioRoutes: return -1
-        default: return kind == .frame || kind == .epochFrame ? maxFramePayload : maxOtherHostPayload
-        case .changeAudioRoute, .fetchAudioRoutes, .fetchCatalog: return -1
-        case .epochFrame: return maxFramePayload
         case .screenshotResult: return ScreenshotWire.maxPayload
         case .screenshotRequest: return -1
-        default: return maxHostPayload(for: kind)
+        default: return kind == .frame || kind == .epochFrame ? maxFramePayload : maxOtherHostPayload
         }
     }
 

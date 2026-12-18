@@ -558,14 +558,14 @@ final class WindowCatalog {
         // Where each window is, on its own display, and in front of which (MacParity.windowFrames): a device that
         // shows the display knows which title bar its finger is on. A window moving changes its info and so the
         // list, at most once a poll; its thumbnail does not (`refreshThumbnails` compares `withoutFrame`).
-        let frames = WindowFrames.frames(of: ordered.map { WindowFrames.Place(id: $0.windowID, rect: $0.frame) },
+        let placed = WindowFrames.frames(of: ordered.map { WindowFrames.Place(id: $0.windowID, rect: $0.frame) },
                                          displays: displays.map { ($0.displayID, $0.frame) }, front: Self.frontToBack())
         let newInfos = ordered.map { w in
             WindowInfo(id: w.windowID,
                        title: w.title ?? "",
                        appName: w.owningApplication?.applicationName ?? "",
                        bundleID: w.owningApplication?.bundleIdentifier ?? "",
-                       width: Int(w.frame.width), height: Int(w.frame.height), frame: frames[w.windowID])
+                       width: Int(w.frame.width), height: Int(w.frame.height), frame: placed[w.windowID])
         }
         let frames = activationDisplayFrames(inventoryID: displayInventory.revision)
         var owners: [UInt32: UInt32]? = frames == nil ? nil : [:]

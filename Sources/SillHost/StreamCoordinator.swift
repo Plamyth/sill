@@ -5407,6 +5407,12 @@ package final class StreamCoordinator {
         }
     }
 
+    /// The main display is the iPad's work screen (WorkScreen), which is where the lock screen and the Mac's desktop are
+    /// while an iPad that asked is connected: it stands in for the Mac's own screen wherever a main display is looked for.
+    private func isWorkScreen(_ info: DisplayInfo) -> Bool {
+        info.role == "ipadExtendedDesktop" && info.isMain && !extendedDesktop.workRequesters.isEmpty
+    }
+
     private func updateExtendedDesktopViewport(_ viewport: Viewport, from connection: NWConnection) {
         let id = ObjectIdentifier(connection)
         guard !shuttingDown, connections[id] === connection, connection.state == .ready,
@@ -8150,7 +8156,7 @@ extension StreamCoordinator {
             let captureRevision = self.lockGate.captureRevision
             let display = lane.state.pending?.display?.displayID
             let main = self.catalog.displayInventory.infos.first { $0.id == display && $0.isMain &&
-                ($0.role == nil || $0.role == "sillHeadless") }
+                ($0.role == nil || $0.role == "sillHeadless" || self.isWorkScreen($0)) }
             let picture: LockPolicy.Picture? = epoch.source == .desktop
                 ? (main != nil || !self.lockReading.locked || self.lockGate.offConsoleView ? .display : nil) : .window
             server?.preparePeerVideo(epoch, for: connection, admission: admission, picture: picture, revision: captureRevision)
@@ -8200,7 +8206,7 @@ extension StreamCoordinator {
                                       display.flatMap { snapshot.identity(of: $0.displayID) })
             }
             if lockReading == .screenLocked, lockAllowed.display, let revision = snapshot.revision,
-               let main = snapshot.infos.first(where: { $0.isMain && ($0.role == nil || $0.role == "sillHeadless") }) {
+               let main = snapshot.infos.first(where: { $0.isMain && ($0.role == nil || $0.role == "sillHeadless" || isWorkScreen($0)) }) {
                 if lane.epoch != nil, lane.currentDisplayID == main.id { lane.configurationChanged() }
                 else { lane.selectDisplay(DisplaySelection(displayID: main.id, inventoryID: revision, origin: .human)) }
             } else {
