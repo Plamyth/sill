@@ -54,7 +54,7 @@ struct Rng {
 
 // MARK: The constants
 
-eq(P.defaultOn, false, "off by default (the plan's open question 1)")
+eq(P.defaultOn, true, "on by default (the user's decision of 2026-12-18)")
 eq(P.pausedLimit, 600, "a pause stops it after 10 minutes, DeviceIdlePolicy.idleLimit's")
 eq(S.off, S(active: false, paused: false), "off: not active, not paused")
 
@@ -76,7 +76,7 @@ for bits in 0..<64 {
 eq(qualifyingCount, 1, "exactly one of the 64 qualifies: everything on, no cover")
 let all = P.Session(switchOn: true, supported: true, connected: true, streaming: true, pictureCame: true, covered: false)
 eq(P.qualifies(all), true, "the switch on, supported, connected, streaming, its picture come, no cover: it qualifies")
-var s1 = all; s1.switchOn = false; eq(P.qualifies(s1), false, "the switch off (the default): never")
+var s1 = all; s1.switchOn = false; eq(P.qualifies(s1), false, "the switch turned off: never")
 s1 = all; s1.supported = false; eq(P.qualifies(s1), false, "a device without Picture in Picture: never")
 s1 = all; s1.connected = false; eq(P.qualifies(s1), false, "the connect screen: never")
 s1 = all; s1.streaming = false; eq(P.qualifies(s1), false, "connected, nothing streaming: never")
@@ -211,12 +211,14 @@ eq(P.pauseEnds(pip: paused, pausedAt: 700, now: 100), false, "a clock gone back:
 // MARK: The words
 
 let footnote = P.Copy.footnote(mac: "Mac mini")
-eq(P.Copy.title, "Picture in Picture", "the switch's title, iOS's own name for it")
-check("the footnote names the Mac: \(footnote)", footnote.hasPrefix("Leave Sill while Mac mini’s picture shows"))
-check("the footnote says the sound comes with Send Audio", footnote.contains("with its sound when Send Audio is on"))
-check("the footnote says nothing goes to the Mac from it", footnote.contains("only shows the picture"))
+eq(P.Copy.title, "다른 앱으로 갈 때 작은 화면(PiP)으로 연결 유지", "the switch's title is the user's wording")
+check("the footnote names the Mac: \(footnote)", footnote.hasPrefix("다른 앱으로 이동해도 Mac mini 화면이"))
+check("the footnote says the connection stays", footnote.contains("연결이 유지됩니다"))
+check("the footnote says the sound comes with Send Audio", footnote.contains("Mac 소리 전송이 켜져 있으면 소리도 들립니다"))
+check("the footnote says the window only shows the picture", footnote.contains("화면만 볼 수 있습니다"))
+check("the footnote says the way back does not reconnect", footnote.contains("다시 연결하지 않고 Sill로 돌아옵니다"))
 check("the footnote names iOS's own switch, and no path to it (an iPhone's and an iPad's differ)",
-      footnote.contains("its own Start PiP Automatically setting is on") && !footnote.contains("Settings ›"))
+      footnote.contains("‘화면 속 화면 자동 시작’") && !footnote.contains("Settings ›") && !footnote.contains("설정 ›"))
 check("the footnote has no straight apostrophe", !footnote.contains("'"))
 
 // MARK: The Lifecycle by cases

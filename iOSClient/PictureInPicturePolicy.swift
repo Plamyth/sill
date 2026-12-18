@@ -27,10 +27,12 @@ import Foundation
 ///
 /// Pure: Foundation only, checked with swiftc (Tests/checks/picture-in-picture). Times are systemUptime.
 enum PictureInPicturePolicy {
-    /// The switch's default, Settings › This iPad (This iPhone) › Picture in Picture: off until Noah has
-    /// tried it (the plan's open question 1), since it keeps the radio, the decoder and the Mac's stream
-    /// running while Sill is in the background. The one place the default is written.
-    static let defaultOn = false
+    /// The switch's default, Settings › This iPad (This iPhone) › Picture in Picture: on (the user's decision of
+    /// 2026-12-18: the iPad should feel like the Mac itself, so leaving Sill keeps the connection in iOS's small
+    /// window). It keeps the radio, the decoder and the Mac's stream running while Sill is away; the ten-minute
+    /// pause limit and the lock still end it. A device that chose either way keeps its choice. The one place
+    /// the default is written.
+    static let defaultOn = true
 
     /// Paused this long, Picture in Picture stops: nobody is watching, and a paused window must not keep a
     /// Mac streaming all night (DeviceIdlePolicy.idleLimit's ten minutes, the same thought).
@@ -270,16 +272,38 @@ enum PictureInPicturePolicy {
 
     enum Copy {
         /// The switch's title, in the Settings panel's This iPad (This iPhone) group.
-        static let title = "화면 속 화면"
+        static let title = "다른 앱으로 갈 때 작은 화면(PiP)으로 연결 유지"
 
         /// Under the switch: what it does, what the window shows, how to come back, and iOS's own switch,
         /// without which iOS never starts it (the plan's open question 2). Named, not where it is: an iPhone
-        /// keeps it in Settings › General › Picture in Picture, and iPadOS 26 moved the iPad's (a person's
-        /// report puts it under Multitasking & Gestures), so a path could be wrong on one of them.
+        /// keeps it in Settings › General › Picture in Picture, and iPadOS 26 moved the iPad's, so a path could
+        /// be wrong on one of them.
         static func footnote(mac: String) -> String {
-            "다른 앱을 사용하는 동안 \(mac) 화면이 작은 창에 계속 표시됩니다. 오디오 전송이 켜져 있으면 소리도 들립니다. "
-                + "작은 창에서는 화면만 볼 수 있습니다. 창을 탭하면 Sill로 돌아옵니다. "
+            "다른 앱으로 이동해도 \(mac) 화면이 작은 창(PiP)에 계속 표시되고 연결이 유지됩니다. 작은 창에서는 화면만 볼 수 있습니다. "
+                + "Mac 소리 전송이 켜져 있으면 소리도 들립니다. 창을 탭하면 다시 연결하지 않고 Sill로 돌아옵니다. "
                 + "기기 설정에서 ‘화면 속 화면 자동 시작’을 켜야 합니다."
         }
+    }
+}
+
+/// What Sill trusts of its connection right after it comes back (docs/picture-in-picture-plan.md, "the return").
+/// The Mac drops a device that stops reading for `hostDropsAfter` seconds, so a stay in the background that
+/// Picture in Picture did not cover (iOS suspended Sill) always cost the session, and the dead socket may say
+/// nothing for the whole of the liveness window (`StreamClient.livenessFloor`, 6 s: no FIN reaches a device whose
+/// radio slept). A return after such a stay lets it stay silent only `returnGrace` seconds before it is called
+/// lost and the reconnect dials (a live session answers the next ping within a round trip); any shorter stay, or
+/// one Picture in Picture covered, keeps the full window. Pure: Foundation only.
+enum ReturnLivenessPolicy {
+    /// The Mac's own limit for a device that reads nothing (the plan's "no frame drained for 4 s").
+    static let hostDropsAfter: Double = 4
+    /// How long a connection may stay silent after such a return before it counts as lost.
+    static let returnGrace: Double = 2
+
+    /// Seconds of silence still allowed right after the return, out of `limit` (the liveness window now in
+    /// force). `awayFor`: seconds Sill ran as in the background (suspended, not Picture in Picture), nil when
+    /// it was never.
+    static func silenceAllowed(awayFor: Double?, limit: Double) -> Double {
+        guard let awayFor, awayFor >= hostDropsAfter else { return limit }
+        return min(limit, returnGrace)
     }
 }
