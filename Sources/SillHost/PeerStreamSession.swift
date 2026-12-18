@@ -17,6 +17,13 @@ final class PeerStreamSession {
     private var displayIdentity: String?
     private var selectedPhysicalDisplay: DisplayInfo?
     private var recoveryAttempted = false
+    /// A resolve or a start that threw is tried again, `startRetryLimit` times `startRetryDelay` apart: for some seconds
+    /// after the displays change macOS's screen capture answers late, past the bounded look (3 s) and start (5 s). On
+    /// 2026-12-18 at 17:38:09 the work screen's start answered 0.9 s late, the lane gave up at once and the iPad got no
+    /// picture. A capture that stops by itself has its own single recovery (`recoveryAttempted`).
+    static let startRetryLimit = 3
+    private let startRetryDelay: Duration
+    private var startRetries = 0
     private var captureAttempt: UUID?
     private var stoppedCapture: UUID?
     private var configurationRevision: UInt64 = 0
@@ -39,8 +46,10 @@ final class PeerStreamSession {
     var reset: ((UUID?) -> Void)?
 
     init(driver: any PeerCaptureDriver, configuration: @escaping () -> HostConfig,
-         inventory: @escaping () -> DisplayInventory, launchTimeout: Duration = .seconds(10)) {
+         inventory: @escaping () -> DisplayInventory, launchTimeout: Duration = .seconds(10),
+         startRetryDelay: Duration = .seconds(1)) {
         self.driver = driver
+        self.startRetryDelay = startRetryDelay
         self.configuration = configuration
         self.inventory = inventory
         self.launchTimeout = launchTimeout
@@ -94,6 +103,7 @@ final class PeerStreamSession {
         cancelLaunch()
         displayIdentity = display.flatMap { snapshot.identity(of: $0.displayID) }
         recoveryAttempted = false
+        startRetries = 0
         enqueue(ticket)
     }
 
@@ -168,6 +178,7 @@ final class PeerStreamSession {
                 }
                 guard driver.currentBounds() == resolved.bounds else { throw NativePeerCaptureDriver.Failure.changed }
                 guard state.commit(ticket, epoch: epoch) else { continue }
+                startRetries = 0
                 appliedConfigurationRevision = configurationVersion
                 description = resolved
                 selectedPhysicalDisplay = ticket.physicalDisplay
@@ -187,6 +198,14 @@ final class PeerStreamSession {
                     desired = ticket
                     continue
                 }
+                if stoppedCapture != attempt, startRetries < Self.startRetryLimit {
+                    startRetries += 1
+                    print("Peer stream: \(ticket.source) did not start (\(error)); trying again (\(startRetries) of \(Self.startRetryLimit)).")
+                    try? await Task.sleep(for: startRetryDelay)
+                    if desired == nil, state.isCurrent(ticket) { desired = ticket }
+                    continue
+                }
+                print("Peer stream: \(ticket.source) did not start (\(error)); the device is told it failed.")
                 state.fail(ticket, reason: "선택한 화면을 현재 위치에서 캡처할 수 없습니다.")
                 onChanged?()
             }
