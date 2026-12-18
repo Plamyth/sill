@@ -70,7 +70,6 @@ final class PictureInPicture: NSObject {
                 Self.trace("pip: menu start: no controller or already on"); return
             }
             Self.trace("pip: menu start: possible \(c.isPictureInPicturePossible)")
-            self.startedInFront = self.windowInFront
             c.startPictureInPicture()
         })
         // As Sill leaves, what iOS's automatic start will find.
