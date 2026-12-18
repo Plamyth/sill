@@ -28,3 +28,11 @@ iPad 계보를 공식 안정판 위에 올려, 이후 upstream 릴리스를 `git
 | VD 앱 열기 화면, 글자 크기 슬라이더 UI | 상단 Sill 메뉴의 창 배치, 앱 버튼 | CCR |
 </content>
 </invoke>
+
+## 검사(`Tests/checks`) 판정
+
+- 호스트 소스를 우리 쪽으로 둔 것에 맞춰, upstream이 0.7.0 호스트 기준으로 고친 기존 검사는 우리 쪽으로 되돌렸다: `audio-codec`, `audio-packetizer`, `away-quality`, `capture-scale`, `catalog-windows`, `display-wake`, `installed-apps`, `key-repeat`, `key-strokes`, `ledger`, `lock-policy`, `pointer-control`, `virtual-display-api`, `window-restore`, `Tests/touchrig`. 한국어 문구와 CCR 동작 기준인 `pointer-presence`, `stream-zoom`, `tour`도 우리 쪽이다.
+- 이 브랜치에 없는 0.7.0 호스트 코드를 시험하는 새 검사는 넣지 않았다: `capture-restart`, `darken`, `device-files`, `file-hub`, `file-store`, `home-pacing`, `permission-rows`, `pinch-gestures`, `privacy`, `recording-notice`, `sill-displays`, `typed-text`, `vd-apps`, `virtual-desktop`.
+- CCR 동작과 다른 upstream 검사도 넣지 않았다: `touch-hold`, `pinch-routing`(빌드 113의 0.5초 길게 누르기와 iPad 핀치, `touch-judge`가 시험), `recording`, `phone-key-row`(영문 문구 31개·9개 고정, 한국어 기대값으로 옮기는 일은 후속).
+- 기대 문구만 한국어로 바꿔 넣은 새 검사: `app-icon`(원본 아이콘은 CCR의 `AppIcon.appiconset`, 대체 아이콘 10개는 iPad 타깃만), `files`, `phone-keyboard-lift`. 판정 논리는 그대로다.
+- 병합 뒤 실패하는 검사 14개는 `8c78fde8`에서도 같은 이유로 실패한다: `away-quality`, `clipboard`, `compatibility`, `display-wake`, `iPad-remote-audio`, `ipad-070-compat`, `ipad-file-transfer`, `menu-state`, `pointer-control`, `pointer-watch`, `release-ios`, `repo-rules`, `thumbnail-hold`, `tour`.

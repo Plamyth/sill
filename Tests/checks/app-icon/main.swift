@@ -71,7 +71,7 @@ check("no two icon names differ only in case (one folder each on a Mac's disk, w
 // MARK: - The categories
 
 check("five categories in order: Sill, Community, Devices, Retro, Playful", K.allCases == [.sill, .community, .devices, .retro, .playful])
-check("the categories' words", K.allCases.map(\.title) == ["Sill", "Community", "Devices", "Retro", "Playful"])
+check("the categories' words (CCR: Korean)", K.allCases.map(\.title) == ["Sill", "커뮤니티", "기기", "레트로", "재미"])
 check("a category's id is its raw value", K.allCases.allSatisfy { K(rawValue: $0.id) == $0 })
 let members: [K: [C]] = [
     .sill: [.original], .community: [.community, .community2, .windowsill], .devices: [.ipadDesktop, .laptopFold, .glassPhone],
@@ -91,9 +91,9 @@ check("Community holds exactly the icons credited to an author, and nothing of S
 // MARK: - The words
 
 let titles: [C: String] = [
-    .original: "Original", .community: "Lifted", .community2: "Mac in Hand", .windowsill: "Windowsill",
-    .ipadDesktop: "iPad Desktop", .laptopFold: "Laptop Fold", .glassPhone: "Glass Phone", .retroBlue: "Sill Blue",
-    .retroSunshine: "Sunshine", .houseplant: "Houseplant", .pointAndTouch: "Point and Touch",
+    .original: "기본", .community: "들어 올리기", .community2: "손안의 Mac", .windowsill: "창턱",
+    .ipadDesktop: "iPad 데스크탑", .laptopFold: "접힌 노트북", .glassPhone: "유리 전화기", .retroBlue: "Sill 블루",
+    .retroSunshine: "햇살", .houseplant: "화분", .pointAndTouch: "포인터와 터치",
 ]
 check("the titles: \(order.map { titles[$0]! }.joined(separator: ", "))", C.allCases.allSatisfy { $0.title == titles[$0] })
 check("no icon is called by a category's word (a Community icon called Community)",
@@ -103,23 +103,23 @@ check("grub-basket's two designs credited to grub-basket, joannou's to joannou, 
 check("Sill's own credited to no one", [C.original, .ipadDesktop, .laptopFold, .glassPhone, .retroBlue, .retroSunshine, .houseplant,
                                        .pointAndTouch].allSatisfy { $0.author == nil && $0.credit == nil })
 check("the credits under the titles: \"by grub-basket\", \"by joannou\"",
-      C.community.credit == "by grub-basket" && C.community2.credit == "by grub-basket" && C.windowsill.credit == "by joannou")
+      C.community.credit == "제작 grub-basket" && C.community2.credit == "제작 grub-basket" && C.windowsill.credit == "제작 joannou")
 check("VoiceOver: \"Original icon\", \"Lifted icon, by grub-basket\", \"Windowsill icon, by joannou\", \"Sunshine icon\"",
-      C.original.spoken == "Original icon" && C.community.spoken == "Lifted icon, by grub-basket"
-      && C.windowsill.spoken == "Windowsill icon, by joannou" && C.retroSunshine.spoken == "Sunshine icon")
-check("the group's title: App Icon", C.Copy.title == "App Icon")
+      C.original.spoken == "기본 아이콘" && C.community.spoken == "들어 올리기 아이콘, 제작 grub-basket"
+      && C.windowsill.spoken == "창턱 아이콘, 제작 joannou" && C.retroSunshine.spoken == "햇살 아이콘")
+check("the group's title: App Icon", C.Copy.title == "앱 아이콘")
 check("the footnote, on an iPad: what it changes and the way back",
       C.Copy.footnote(device: "iPad")
-        == "The icon Sill shows on this iPad’s Home Screen. You can switch back to Original here whenever you’re connected to a Mac.")
-check("the footnote, on an iPhone: its own device's word", C.Copy.footnote(device: "iPhone").contains("this iPhone’s Home Screen")
+        == "이 iPad의 홈 화면에 표시할 Sill 아이콘입니다. Mac에 연결하면 여기서 ‘기본’ 아이콘으로 되돌릴 수 있습니다.")
+check("the footnote, on an iPhone: its own device's word", C.Copy.footnote(device: "iPhone").contains("이 iPhone의 홈 화면")
       && !C.Copy.footnote(device: "iPhone").contains("iPad"))
-check("the footnote names the standard's title as the way back", C.Copy.footnote(device: "iPad").contains("switch back to \(C.standard.title) here"))
+check("the footnote names the standard's title as the way back", C.Copy.footnote(device: "iPad").contains("여기서 ‘\(C.standard.title)’ 아이콘으로 되돌릴"))
 check("the footnote says the way back needs a Mac connected (Settings is a session's), and never promises it always",
-      C.Copy.footnote(device: "iPad").hasSuffix("whenever you’re connected to a Mac.")
-      && !C.Copy.footnote(device: "iPad").lowercased().contains("always"))
+      C.Copy.footnote(device: "iPad").contains("Mac에 연결하면")
+      && !C.Copy.footnote(device: "iPad").contains("항상") && !C.Copy.footnote(device: "iPad").contains("언제든"))
 check("a tile's hint: what choosing it does; the one set, that it is Sill's icon now",
-      C.Copy.hint(selected: false) == "Changes Sill’s icon on the Home Screen to this one." && C.Copy.hint(selected: true) == "Sill’s icon now.")
-check("the refusal's words", C.Copy.failed == "Sill’s icon didn’t change. Try again in a moment.")
+      C.Copy.hint(selected: false) == "홈 화면의 Sill 아이콘을 이 아이콘으로 변경합니다." && C.Copy.hint(selected: true) == "현재 Sill 아이콘입니다.")
+check("the refusal's words", C.Copy.failed == "Sill 아이콘을 변경하지 못했습니다. 잠시 후 다시 시도하세요.")
 check("the words use typographic apostrophes, never a straight one",
       ([C.Copy.footnote(device: "iPad"), C.Copy.hint(selected: false), C.Copy.hint(selected: true), C.Copy.failed]
         + C.allCases.flatMap { [$0.title, $0.spoken, $0.credit ?? ""] } + K.allCases.map(\.title)).allSatisfy { !$0.contains("'") })
@@ -175,7 +175,8 @@ let configs: [String] = {
         let tail = rest[start.upperBound...]
         guard let end = tail.range(of: "\n\t\t};") else { break }
         let block = String(tail[..<end.lowerBound])
-        if block.contains("ASSETCATALOG_COMPILER_APPICON_NAME") { out.append(block) }
+        // CCR: the iPad app target only (SillPhone names its icon but ships no alternates).
+        if block.contains("ASSETCATALOG_COMPILER_APPICON_NAME"), block.contains("PRODUCT_BUNDLE_IDENTIFIER = com.ambrion.sillcanvas.ipad;") { out.append(block) }
         rest = tail[end.upperBound...]
     }
     return out
@@ -210,7 +211,10 @@ func pngHeader(_ p: String) -> (width: Int, height: Int, depth: Int)? {
     return (be(16), be(20), Int(b[24]))
 }
 
-for choice in C.allCases {
+// CCR: the original is CCR Sill's own icon, the asset catalog's AppIcon set; Packaging/AppIcon.icon stays Sill for Mac's.
+check("the original is the CCR icon set iOSClient/Assets.xcassets/AppIcon.appiconset",
+      exists("iOSClient/Assets.xcassets/AppIcon.appiconset/Contents.json"))
+for choice in C.allCases where choice != C.standard {
     let doc = "Packaging/\(choice.iconName).icon"
     let ref = pbx.split(separator: "\n").first { $0.contains("/* \(choice.iconName).icon */ = {isa = PBXFileReference;") }.map(String.init) ?? ""
     check("\(doc) is in the project as an Icon Composer document at ../\(doc)",

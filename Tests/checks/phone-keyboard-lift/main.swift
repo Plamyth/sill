@@ -227,8 +227,8 @@ check("the switch: Sill.hideThumbnailsWhileTyping, off unless turned on",
       K.switchKey == "Sill.hideThumbnailsWhileTyping" && K.defaultOn == false)
 check("the switch offered wherever a phone's arrangement is drawn (the Duo's too), never on an iPad",
       K.offered(phoneArrangement: true) && !K.offered(phoneArrangement: false))
-check("its words", K.Copy.title == "Hide Thumbnails While Typing"
-      && K.Copy.footnote == "Held upright, while the keyboard is up the window thumbnails and the Menus button beside them step aside, so the keys sit right under the buttons and more of the trackpad shows. Put the keyboard away to bring them back.")
+check("its words (CCR: Korean)", K.Copy.title == "입력 중 미리보기 숨기기"
+      && K.Copy.footnote == "세로 화면에서 키보드를 열면 창 미리보기와 메뉴 버튼을 숨겨 트랙패드를 넓게 쓸 수 있습니다. 키보드를 닫으면 다시 표시됩니다.")
 
 // MARK: - The grid: every width from 300 to 599, heights from the width + 1 to 1,400 by 7, twenty keyboards
 
