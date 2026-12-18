@@ -43,6 +43,8 @@ final class PictureInPicture: NSObject {
     /// Release builds too (Console, or `log collect` on a Mac): whether the picture was offered, whether AVKit
     /// said Picture in Picture was possible, the audio session and AVKit's callbacks, as Sill leaves.
     static let log = Logger(subsystem: "me.saffer.sill", category: "PictureInPicture")
+    /// The Sill menu asks for Picture in Picture now.
+    static let startRequested = Notification.Name("SillPictureInPictureStartRequested")
 
     init(client: StreamClient) {
         self.client = client
@@ -61,6 +63,16 @@ final class PictureInPicture: NSObject {
             guard let self, let scene = note.object as? UIScene, scene === self.client?.displayView.window?.windowScene else { return }
             self.end(.backInFront, why: "its window is in front again")
         })
+        // The Sill menu's "PiP로 띄우기": start now, with Sill in front. iOS refuses a start once Sill is in the
+        // background (AVKit -1001), and under Stage Manager its automatic start never comes.
+        observers.append(center.addObserver(forName: Self.startRequested, object: nil, queue: .main) { [weak self] _ in
+            guard let self, let c = self.controller, !c.isPictureInPictureActive else {
+                Self.trace("pip: menu start: no controller or already on"); return
+            }
+            Self.trace("pip: menu start: possible \(c.isPictureInPicturePossible)")
+            self.startedInFront = self.windowInFront
+            c.startPictureInPicture()
+        })
         // As Sill leaves, what iOS's automatic start will find.
         for (name, when) in [(UIApplication.willResignActiveNotification, "Sill resigns active"),
                              (UIApplication.didEnterBackgroundNotification, "Sill entered the background")] {
@@ -71,13 +83,6 @@ final class PictureInPicture: NSObject {
                     return
                 }
                 self.logSnapshot(when)
-                // Stage Manager: iOS's automatic start finds every condition met and still starts nothing,
-                // so as Sill reaches the background, ask for it.
-                if name == UIApplication.didEnterBackgroundNotification, self.offered,
-                   let c = self.controller, c.isPictureInPicturePossible, !c.isPictureInPictureActive {
-                    Self.trace("pip: asked to start as Sill reached the background")
-                    c.startPictureInPicture()
-                }
             })
         }
     }

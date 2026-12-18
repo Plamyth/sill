@@ -866,7 +866,8 @@ struct StreamScreen: View {
         // A thumbnail's traffic lights put the Settings panel away.
         .onChange(of: windowMenu) { _, menu in if menu != nil { closeSettings(.bar) } }
         // Full screen takes the whole screen; otherwise the bottom alone, under the home indicator, as before.
-        .ignoresSafeArea(UIDevice.current.userInterfaceIdiom == .pad ? .container : .all, edges: chromeHidden ? [.top, .leading, .trailing] : [])
+        .ignoresSafeArea(UIDevice.current.userInterfaceIdiom == .pad ? .container : .all,
+                         edges: chromeHidden ? (UIDevice.current.userInterfaceIdiom == .pad ? .all : [.top, .leading, .trailing]) : [])
         .onAppear {
             // Where the software keyboard is, from now on: the laptop pose's key row follows it (#215).
             _ = KeyboardFrameMonitor.shared
@@ -2856,6 +2857,11 @@ private struct IPadWorkspaceMenuTrigger: UIViewRepresentable {
                      state: magnifierOn ? .on : .off) { _ in toggleMagnifier() },
             UIAction(title: "업데이트", image: UIImage(systemName: "arrow.down.app"), attributes: attributes) { _ in openAppUpdate() }
         ]
+        if PictureInPicture.supported, StreamClient.pictureInPictureOn {
+            actions.append(UIAction(title: "PiP로 띄우기", image: UIImage(systemName: "pip.enter")) { _ in
+                NotificationCenter.default.post(name: PictureInPicture.startRequested, object: nil)
+            })
+        }
         if let toggleKeyboard {
             actions.insert(UIAction(title: keyboardShown ? "키보드 숨기기" : "키보드 표시", image: UIImage(systemName: "keyboard"),
                                     state: keyboardShown ? .on : .off) { _ in toggleKeyboard() }, at: 0)
