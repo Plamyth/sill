@@ -22,6 +22,12 @@ MUTANTS = {
                                               "_ = writeAutohide(record.originalAutohide)"),
     "M11 the record removed before the Dock is back": ("guard writeAutohide(record.originalAutohide) else { return .failed(\"the Dock did not take its setting back\") }\n        guard storeRecord(nil)",
                                                        "guard storeRecord(nil) else { return .failed(\"x\") }\n        guard writeAutohide(record.originalAutohide) else { return .failed(\"the Dock did not take its setting back\") }\n        guard storeRecord(nil)"),
+    "M12 a Dock on the main display restarted": ("if frames.contains(where: { main.contains(CGPoint(x: $0.midX, y: $0.midY)) }) { return false }", ""),
+    "M13 no gap between restarts": ("return sinceRestart >= restartGap", "return true"),
+    "M14 an unreadable Dock restarted": ("guard !frames.isEmpty, !main.isEmpty", "guard !main.isEmpty"),
+    "M15 never restarted": ("guard let sinceRestart else { return true }", "guard let sinceRestart else { return false }"),
+    "M16 bad frames read": ("let frames = dock.filter { !$0.isEmpty && !$0.isNull && !$0.isInfinite }", "let frames = dock"),
+    "M17 the gap off by its edge": ("return sinceRestart >= restartGap", "return sinceRestart > restartGap"),
 }
 caught = 0
 for name, (old, new) in MUTANTS.items():

@@ -27,6 +27,13 @@ MUTANTS = {
     "M18 a display in another set is placed": ("if s.mirrors != nil { continue }                 // in another mirror set: it follows its own master\n", ""),
     "M19 a monitor below does not follow the height": ("dy = virtualSize.height - b.height", "dy = 0.0"),
     "M20 a missing display is a misplaced one": ("guard let s = screens.first(where: { $0.key == p.key }) else { return false }", "guard let s = screens.first(where: { $0.key == p.key }) else { return true }"),
+    "M_ph1 a pointer on the work screen moved": ("if p.x >= screen.minX, p.x < screen.maxX, p.y >= screen.minY, p.y < screen.maxY { return nil }", ""),
+    "M_ph2 the right edge counted as its own": ("p.x < screen.maxX,", "p.x <= screen.maxX,"),
+    "M_ph3 the bottom edge counted as its own": ("p.y < screen.maxY {", "p.y <= screen.maxY {"),
+    "M_ph4 the left edge not its own": ("if p.x >= screen.minX,", "if p.x > screen.minX,"),
+    "M_ph5 the top edge not its own": ("p.y >= screen.minY,", "p.y > screen.minY,"),
+    "M_ph6 to the origin, not the middle": ("return CGPoint(x: screen.midX, y: screen.midY)", "return screen.origin"),
+    "M_ph7 an empty screen used": ("guard let p = pointer, !screen.isEmpty, !screen.isNull, !screen.isInfinite else { return nil }", "guard let p = pointer else { return nil }"),
 }
 caught = 0
 for name, (old, new) in MUTANTS.items():

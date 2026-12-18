@@ -1,3 +1,5 @@
+import AppKit
+import CoreGraphics
 import Foundation
 
 // H1 (docs/ccr-ipad-mac-parity-plan.md): while a device is connected the Mac's Dock stays shown, as on a
@@ -99,6 +101,65 @@ extension DockKeeper {
                 defaults.removeObject(forKey: recordKey)
                 return defaults.synchronize() && defaults.data(forKey: recordKey) == nil
             })
+    }
+}
+
+// The Dock's display (the work screen, WorkScreen): a Dock that is shown stays on the display it was on when another
+// display becomes the main one, and the field showed it so (2026-12-18: the work screen was main, the Dock stayed on
+// the user's GX320; `killall Dock` brought it to the work screen). The autohide write above posts
+// `com.apple.dock.prefchanged`, which reloads the Dock's settings, not its display. So after the work screen is made
+// main, and again after the user's arrangement is put back, the Dock is restarted, as `killall Dock` does, but only
+// when it is read on a display that is not the main one and no restart came in the last `restartGap` seconds: a
+// repeat, a Dock that cannot be read and a Dock already on the main display restart nothing, so it never loops.
+
+extension DockKeeper {
+    /// Seconds after one Dock restart in which another is not made.
+    package static let restartGap: Double = 10
+
+    /// Whether the Dock has to be restarted to come to the main display. `dock`: the frames of the Dock's windows at the
+    /// Dock's level, each the frame of the display it is on; `sinceRestart`: seconds since Sill last restarted it, nil
+    /// for never. False when no frame is a frame (the Dock cannot be read), when one is on the main display (its
+    /// middle inside `main`), or within `restartGap` of the last restart.
+    package static func needsMove(dock: [CGRect], main: CGRect, sinceRestart: Double?) -> Bool {
+        let frames = dock.filter { !$0.isEmpty && !$0.isNull && !$0.isInfinite }
+        guard !frames.isEmpty, !main.isEmpty, !main.isNull, !main.isInfinite else { return false }
+        if frames.contains(where: { main.contains(CGPoint(x: $0.midX, y: $0.midY)) }) { return false }
+        guard let sinceRestart else { return true }
+        return sinceRestart >= restartGap
+    }
+
+    /// The app's Dock mover: one for the host, so the gap holds across iPad displays.
+    @MainActor
+    package final class Placer {
+        private var restartedAt: Double?
+        package init() {}
+
+        /// Restarts the Dock when `needsMove` says so; one log line when it does or cannot.
+        package func settle() {
+            let now = ProcessInfo.processInfo.systemUptime
+            let main = CGDisplayBounds(CGMainDisplayID())
+            guard DockKeeper.needsMove(dock: Self.dockFrames(), main: main, sinceRestart: restartedAt.map { now - $0 }) else { return }
+            restartedAt = now
+            print(Self.restartDock() ? "Dock: restarted so it comes to the main display."
+                                     : "Dock: not on the main display, and it could not be restarted.")
+        }
+
+        /// The Dock's windows at the Dock's level (the window list's bounds need no permission).
+        static func dockFrames() -> [CGRect] {
+            guard let rows = CGWindowListCopyWindowInfo([.optionAll], kCGNullWindowID) as? [[String: Any]] else { return [] }
+            let level = Int(CGWindowLevelForKey(.dockWindow))
+            return rows.compactMap { row in
+                guard (row[kCGWindowOwnerName as String] as? String) == "Dock", (row[kCGWindowLayer as String] as? Int) == level,
+                      let raw = row[kCGWindowBounds as String] as? NSDictionary else { return nil }
+                return CGRect(dictionaryRepresentation: raw as CFDictionary)
+            }
+        }
+
+        /// What `killall Dock` does: SIGTERM to the user's Dock, which launchd starts again, on the main display.
+        static func restartDock() -> Bool {
+            guard let dock = NSRunningApplication.runningApplications(withBundleIdentifier: "com.apple.dock").first else { return false }
+            return kill(dock.processIdentifier, SIGTERM) == 0
+        }
     }
 }
 

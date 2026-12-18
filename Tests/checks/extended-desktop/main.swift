@@ -599,6 +599,33 @@ struct Checks {
             expect(on.displays[0].events.suffix(3) == ["unwork", "recover", "destroy"], "the last device leaving puts the displays back first")
             expect(wd.workRequesters.isEmpty && wd.phase == .idle, "nothing is held after the last device")
 
+            // The grace (WorkScreenGrace): the last iPad leaving its work screen keeps the display and the arrangement; the
+            // same iPad coming back takes it with nothing changed; another size puts the displays back and makes a new one.
+            let kept = Rig(), kd = kept.desktop
+            kept.canWork = true
+            kd.request(aid); kd.setWork(true, for: aid); kd.updateViewport(native, for: aid)
+            await online(kept.displays[0])
+            kd.release(aid)
+            expect(kept.displays[0].unworks == 0 && !kept.displays[0].events.contains("destroy") && kd.displayID == 100,
+                   "the last iPad leaving keeps its work screen for the grace")
+            expect(kd.holdsWorkScreen && kd.workRequesters.isEmpty && kd.phase == .ready, "kept: still the Mac's work screen, no device holds it")
+            kd.request(aid); kd.setWork(true, for: aid); kd.updateViewport(native, for: aid)
+            await settle()
+            expect(kept.displays.count == 1 && kept.displays[0].works == 1 && kept.displays[0].unworks == 0 && kd.displayID == 100,
+                   "the iPad back: the same display, no arrangement made again")
+            expect(kd.workRequesters == [aid] && kd.holdsWorkScreen, "it holds the work screen again")
+            kd.release(aid)
+            kd.request(bid); kd.updateViewport(native, for: bid)
+            expect(kept.displays[0].events.suffix(3) == ["unwork", "recover", "destroy"], "a device that does not ask for the work screen gets the displays back")
+            expect(kept.displays.count == 2, "and a display of its own")
+            kd.release(bid)
+            let quit = Rig(), qd = quit.desktop
+            quit.canWork = true
+            qd.request(aid); qd.setWork(true, for: aid); qd.updateViewport(native, for: aid)
+            await online(quit.displays[0])
+            qd.release(aid); qd.shutdown()
+            expect(quit.displays[0].events.suffix(3) == ["unwork", "recover", "destroy"] && !qd.holdsWorkScreen, "quitting in the grace puts the displays back")
+
             let failing = Rig(), fd = failing.desktop
             failing.canWork = true
             fd.request(aid); fd.setWork(true, for: aid); fd.updateViewport(native, for: aid)

@@ -182,6 +182,18 @@ extension WorkScreen {
     }
 }
 
+extension WorkScreen {
+    /// Where the pointer goes when the work screen is made: nil when it is on it already (or cannot be read), else the
+    /// work screen's middle. A pointer left on another monitor is not on the picture the iPad shows, as a MacBook's own
+    /// pointer is on its screen. `screen` holds its left and top edges and not its right and bottom ones, as the window
+    /// server gives a point on an edge two displays share (CGGetDisplaysWithPoint).
+    package static func pointerHome(pointer: CGPoint?, screen: CGRect) -> CGPoint? {
+        guard let p = pointer, !screen.isEmpty, !screen.isNull, !screen.isInfinite else { return nil }
+        if p.x >= screen.minX, p.x < screen.maxX, p.y >= screen.minY, p.y < screen.maxY { return nil }
+        return CGPoint(x: screen.midX, y: screen.midY)
+    }
+}
+
 extension WorkScreen.Outcome {
     /// One log line for a change or a failure; nothing for a call that changed nothing.
     package func say() {

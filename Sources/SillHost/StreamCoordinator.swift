@@ -5410,7 +5410,7 @@ package final class StreamCoordinator {
     /// The main display is the iPad's work screen (WorkScreen), which is where the lock screen and the Mac's desktop are
     /// while an iPad that asked is connected: it stands in for the Mac's own screen wherever a main display is looked for.
     private func isWorkScreen(_ info: DisplayInfo) -> Bool {
-        info.role == "ipadExtendedDesktop" && info.isMain && !extendedDesktop.workRequesters.isEmpty
+        info.role == "ipadExtendedDesktop" && info.isMain && extendedDesktop.holdsWorkScreen
     }
 
     private func updateExtendedDesktopViewport(_ viewport: Viewport, from connection: NWConnection) {

@@ -225,5 +225,24 @@ do {
     check(w.screens.first { $0.key == "portrait" } == user[2], "a monitor the plan does not move is not moved")
 }
 
+// The pointer when the work screen is made (pointerHome): left on another monitor, it comes to the work screen's middle;
+// on it already, it stays. The left and top edges are the work screen's, the right and bottom ones the next display's.
+do {
+    let work = rect(0, 0, 1366, 1024)
+    check(WorkScreen.pointerHome(pointer: CGPoint(x: -700, y: 300), screen: work) == CGPoint(x: 683, y: 512), "from the GX320 to the middle")
+    check(WorkScreen.pointerHome(pointer: CGPoint(x: -3000, y: -900), screen: work) == CGPoint(x: 683, y: 512), "from the SAMSUNG to the middle")
+    check(WorkScreen.pointerHome(pointer: CGPoint(x: 754.7, y: 407.4), screen: work) == nil, "on it already: stays")
+    check(WorkScreen.pointerHome(pointer: CGPoint(x: 0, y: 0), screen: work) == nil, "its top-left corner is its own (hot corner)")
+    check(WorkScreen.pointerHome(pointer: CGPoint(x: 1365.5, y: 1023.5), screen: work) == nil, "its last pixel is its own")
+    check(WorkScreen.pointerHome(pointer: CGPoint(x: 1366, y: 500), screen: work) != nil, "the column past its right edge is not")
+    check(WorkScreen.pointerHome(pointer: CGPoint(x: 500, y: 1024), screen: work) != nil, "the row past its bottom is not")
+    check(WorkScreen.pointerHome(pointer: CGPoint(x: -0.25, y: 500), screen: work) != nil, "a quarter point left of it is not")
+    check(WorkScreen.pointerHome(pointer: nil, screen: work) == nil, "an unread pointer is not moved")
+    check(WorkScreen.pointerHome(pointer: CGPoint(x: -700, y: 300), screen: .null) == nil, "no screen: nothing")
+    let off = rect(1512, -200, 1366, 1024)
+    check(WorkScreen.pointerHome(pointer: CGPoint(x: 10, y: 10), screen: off) == CGPoint(x: 2195, y: 312), "a screen not at the origin: its own middle")
+    check(WorkScreen.pointerHome(pointer: WorkScreen.pointerHome(pointer: CGPoint(x: -700, y: 300), screen: work), screen: work) == nil, "a repeat moves nothing")
+}
+
 print("work-screen: \(checks) checks, \(failures) failures")
 exit(failures == 0 ? 0 : 1)

@@ -81,7 +81,7 @@ try:
     payload = None
     record['inputHashesMatched'] = True
     environment = dict(os.environ, TMPDIR=str(mount))
-    command = ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-module-cache-path', str(mount / 'cache')]
+    command = ['/usr/bin/xcrun', 'swiftc', '-parse-as-library', '-package-name', 'sill', '-module-cache-path', str(mount / 'cache')]
     command += [str(mount / name) for name in hashes]
     command += ['-o', str(mount / 'checks')]
     ok = run(command, timeout=100)

@@ -1,3 +1,4 @@
+import CoreGraphics
 import Foundation
 
 // DockKeeper (H1): the Dock stays shown while a device is connected and comes back as the user had it. A fake
@@ -92,6 +93,40 @@ do {
     let r = World(); r.failRead = true
     if case .failed = r.keeper().apply(clients: 1) {} else { check(false, "an unreadable Dock is a failure") }
     check(r.record == nil && r.dockWrites.isEmpty, "unreadable: nothing written")
+}
+
+// The Dock's display (needsMove): restarted only when it is read on a display that is not the main one, and not again
+// within the gap. The field's arrangement on 2026-12-18: the work screen (1366x1024) main at the origin, the GX320 left
+// of it, the SAMSUNG left of that; the Dock's window is the frame of the display it is on.
+do {
+    let work = CGRect(x: 0, y: 0, width: 1366, height: 1024)
+    let gx = CGRect(x: -1440, y: -1139, width: 1440, height: 2560)
+    let samsung = CGRect(x: -5280, y: -1139, width: 3840, height: 2160)
+    check(DockKeeper.needsMove(dock: [gx], main: work, sinceRestart: nil), "a Dock on the GX320 is moved")
+    check(DockKeeper.needsMove(dock: [samsung], main: work, sinceRestart: nil), "a Dock on the SAMSUNG is moved")
+    check(!DockKeeper.needsMove(dock: [work], main: work, sinceRestart: nil), "a Dock on the work screen is left alone")
+    check(!DockKeeper.needsMove(dock: [gx, work], main: work, sinceRestart: nil), "one of its windows on the main display: left alone")
+    check(!DockKeeper.needsMove(dock: [], main: work, sinceRestart: nil), "a Dock that cannot be read is not restarted")
+    check(!DockKeeper.needsMove(dock: [.null, .zero, .infinite], main: work, sinceRestart: nil), "frames that are not frames are not read")
+    check(!DockKeeper.needsMove(dock: [gx], main: .null, sinceRestart: nil), "no main display: nothing")
+    check(!DockKeeper.needsMove(dock: [.zero, .null], main: CGRect(x: 1512, y: 0, width: 1366, height: 1024), sinceRestart: nil),
+          "an empty frame away from the main display is still not a Dock read")
+    check(!DockKeeper.needsMove(dock: [gx], main: work, sinceRestart: 0), "no second restart at once")
+    check(!DockKeeper.needsMove(dock: [gx], main: work, sinceRestart: DockKeeper.restartGap - 0.1), "nor within the gap")
+    check(DockKeeper.needsMove(dock: [gx], main: work, sinceRestart: DockKeeper.restartGap), "after the gap, once more")
+    // The arrangement put back: the panel main again, the Dock left on the iPad's screen now right of everything.
+    let panel = CGRect(x: 0, y: 0, width: 1512, height: 982)
+    let ipad = CGRect(x: 1512, y: 0, width: 1366, height: 1024)
+    check(DockKeeper.needsMove(dock: [ipad], main: panel, sinceRestart: 30), "after the restore the Dock follows the main display")
+    check(!DockKeeper.needsMove(dock: [panel], main: panel, sinceRestart: nil), "already there after the restore: nothing")
+    // A Dock on the left or right side: its window is still its display's frame, whose middle decides.
+    check(!DockKeeper.needsMove(dock: [CGRect(x: 0, y: 0, width: 80, height: 1024)], main: work, sinceRestart: nil), "a narrow window on the main display")
+    // Repeats: with a restart counted, a model of calls every second for a minute restarts at most once per gap.
+    var restarted: [Double] = []
+    for t in stride(from: 0.0, through: 60, by: 1) where DockKeeper.needsMove(dock: [gx], main: work, sinceRestart: restarted.last.map { t - $0 }) {
+        restarted.append(t)
+    }
+    check(restarted.count == 7 && zip(restarted, restarted.dropFirst()).allSatisfy { $1 - $0 >= DockKeeper.restartGap }, "at most one per gap: \(restarted)")
 }
 
 print("dock-keeper: \(checks) checks, \(failures) failures")
