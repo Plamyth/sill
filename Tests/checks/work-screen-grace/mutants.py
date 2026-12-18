@@ -14,9 +14,13 @@ MUTANTS = {
     "M5 any size reused": ("askedWork && kept == asked ? .reuse : .rebuild", "askedWork ? .reuse : .rebuild"),
     "M6 reused without the work screen": ("askedWork && kept == asked ? .reuse : .rebuild", "kept == asked ? .reuse : .rebuild"),
     "M7 never reused": ("askedWork && kept == asked ? .reuse : .rebuild", ".rebuild"),
-    "M8 expiry ignores a take-back": ("stillKept && keptToken == generation", "keptToken == generation"),
-    "M9 expiry ignores the generation": ("stillKept && keptToken == generation", "stillKept"),
-    "M10 no grace": ("package static let seconds: Double = 60", "package static let seconds: Double = 0"),
+    "M8 no standing work screen": ("workDevices || !anyDevice", "workDevices"),
+    "M9 every display the work screen": ("workDevices || !anyDevice", "true"),
+    "M10 a device's display stands again": ("!anyDevice && tries < standAgainLimit", "tries < standAgainLimit"),
+    "M11 stands again forever": ("!anyDevice && tries < standAgainLimit", "!anyDevice"),
+    "M12 never stands again": ("!anyDevice && tries < standAgainLimit", "false"),
+    "M13 any remembered size": ("(320...2048).contains(width), (240...2048).contains(height)", "width > 0, height > 0"),
+    "M14 nothing remembered": ("guard let parts = text?.split(separator: \"x\"), parts.count == 2,", "guard let parts = text?.split(separator: \"x\"), parts.count == 3,"),
 }
 caught = 0
 for name, (old, new) in MUTANTS.items():

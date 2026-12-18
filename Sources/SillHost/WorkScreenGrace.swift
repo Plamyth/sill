@@ -1,22 +1,36 @@
 import CoreGraphics
 import Foundation
 
-// The work screen's grace (ExtendedDesktop): when the last iPad leaves while its screen is the Mac's work screen, the
-// display and the arrangement stay for `seconds`, so an iPad that comes back at once finds the work screen as it was and
-// the host changes no display (476 on 2026-12-18: a reconnect put the displays back, made them again 7 s later and
-// captured the built-in panel before the work screen). At the end of the grace, at quit and after a crash (the
-// WorkScreen record) the displays go back as before.
+// The standing work screen (ExtendedDesktop): the iPad's own-size screen is up before any iPad connects and stays when
+// the last one leaves, as the Mac's main display with the built-in panel mirroring it, so a connecting iPad takes it as
+// it is and the host changes no display. On 2026-12-18 making it at connect took 8 to 17 s to the first frame, most of
+// it ScreenCaptureKit not answering after the displays changed; a display that is already there gives its first frame
+// about 1 s after a connect. The person at the Mac sees the same screen on the built-in panel, so no window is left on
+// a display nobody sees. Sill makes it at launch at the size an iPad last asked for (`sizeKey`), and again when the
+// system takes it away; at quit and after a crash (the WorkScreen record) the displays go back as before.
 //
 // Pure: checked in Tests/checks/work-screen-grace.
 
 package enum WorkScreenGrace {
-    /// How long the work screen waits for an iPad to come back.
-    package static let seconds: Double = 60
+    /// Where Sill.app keeps the size in points an iPad last asked its work screen at, as "1366x1024".
+    package static let sizeKey = "CCRHostWorkScreenSize.v1"
+    /// How many times in a row a work screen with no device on it is made again after it went away.
+    package static let standAgainLimit = 3
+
+    /// The size `sizeKey` keeps; nil for anything an iPad could not have asked (ExtendedDesktop.Dimensions' bounds).
+    package static func remembered(_ text: String?) -> CGSize? {
+        guard let parts = text?.split(separator: "x"), parts.count == 2,
+              let width = Int(parts[0]), let height = Int(parts[1]),
+              (320...2048).contains(width), (240...2048).contains(height) else { return nil }
+        return CGSize(width: width, height: height)
+    }
+
+    package static func record(_ size: CGSize) -> String { "\(Int(size.width))x\(Int(size.height))" }
 
     package enum Leave: Equatable {
-        /// Keep the display and the arrangement for the grace.
+        /// Keep the display and the arrangement until an iPad comes back.
         case keep
-        /// Put the displays back and remove the display now, as before the grace.
+        /// Put the displays back and remove the display now.
         case retire
     }
 
@@ -39,9 +53,15 @@ package enum WorkScreenGrace {
         askedWork && kept == asked ? .reuse : .rebuild
     }
 
-    /// The grace's timer fired: the kept display goes when it is still the one kept (`keptToken` is the generation the
-    /// grace began at) and no device took it back meanwhile.
-    package static func expires(stillKept: Bool, keptToken: UInt64, generation: UInt64) -> Bool {
-        stillKept && keptToken == generation
+    /// Whether a display just made becomes the work screen: a device that asked for it is connected, or none is and the
+    /// display stands for the next one.
+    package static func wantsWork(workDevices: Bool, anyDevice: Bool) -> Bool {
+        workDevices || !anyDevice
+    }
+
+    /// A display with no device on it went away (the system took it, or it could not be made or arranged): made again
+    /// at the same size, a few times in a row at most. With a device on it, it fails as before.
+    package static func standsAgain(anyDevice: Bool, tries: Int) -> Bool {
+        !anyDevice && tries < standAgainLimit
     }
 }

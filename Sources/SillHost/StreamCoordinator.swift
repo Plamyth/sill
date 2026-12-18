@@ -1642,6 +1642,7 @@ package final class StreamCoordinator {
         server.start()
         remote?.apply(config)        // the remote door, when Remote Access is on (or a pairing window opens later)
         if promptForPermissions || CGPreflightScreenCaptureAccess() { await catalog.refreshWindows() }
+        standUpWorkScreen()
         if let match = preselect?.lowercased(),
            let w = catalog.infos.first(where: { $0.appName.lowercased().contains(match) || $0.title.lowercased().contains(match) }) {
             await select(.window(w.id), bringForward: true)   // a pick, made on the command line
@@ -5445,6 +5446,23 @@ package final class StreamCoordinator {
         extendedDesktopViewports[id] = dimensions
         extendedDesktop.setWork(viewport.workScreen == true, for: id)
         extendedDesktop.updateViewport(dimensions, for: id)
+        if workScreen != nil, viewport.workScreen == true, extendedDesktop.requesters.contains(id) {
+            let size = WorkScreenGrace.record(CGSize(width: dimensions.widthPt, height: dimensions.heightPt))
+            if UserDefaults.standard.string(forKey: WorkScreenGrace.sizeKey) != size {
+                UserDefaults.standard.set(size, forKey: WorkScreenGrace.sizeKey)
+            }
+        }
+    }
+
+    /// The work screen stands before any iPad connects (WorkScreenGrace), at the size an iPad last asked it at, so the
+    /// first iPad to connect takes it with no display change. Sill.app only (the work screen's adapter), and not while
+    /// the guard for #380 holds.
+    private func standUpWorkScreen() {
+        guard workScreen != nil, !shuttingDown, displayGuard?.holds != true,
+              let size = WorkScreenGrace.remembered(UserDefaults.standard.string(forKey: WorkScreenGrace.sizeKey)),
+              let dimensions = ExtendedDesktop.Dimensions(viewport: Viewport(width: size.width, height: size.height,
+                                                                             scale: nil, workScreen: true)) else { return }
+        extendedDesktop.standUp(dimensions)
     }
 
     /// The window server removed the virtual display (sleep/wake, display arbitration). The stage

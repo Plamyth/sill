@@ -58,6 +58,7 @@ final class CoordinatorFixture {
     var virtualDesktopShown = false
     func virtualDesktopViewport(_ v: Viewport, before: Viewport?, from id: ObjectIdentifier) {}
     var independentStreamsEnabled = false
+    var workScreen: Bool? = nil     // the app's adapter; none here, so the size is not remembered
     var peerStreams: [ObjectIdentifier: PeerFixture] = [:]
     var extendedDesktopEligible: Set<ObjectIdentifier> = []
     var routes: [ObjectIdentifier: Route] = [:]
