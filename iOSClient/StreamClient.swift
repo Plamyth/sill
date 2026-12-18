@@ -818,6 +818,7 @@ final class StreamClient: ObservableObject {
     private func observeExtendedDesktopCatalog(_ list: WindowList, peer: NWConnection) {
         guard connection === peer else { return }
         extendedDesktopControl = list.extendedDesktopControl
+        askDefaultWorkScreen()
         reconcileExtendedDesktopIntent()
         guard let pending = pendingExtendedDesktop else { return }
         guard pending.peer === peer, pending.macID == authenticatedDisplayMacID(),
@@ -1717,6 +1718,12 @@ final class StreamClient: ObservableObject {
         guard !isSecondaryScene else { return false }
         #if os(iOS)
         if wantsExtendedDesktop { return false }
+        // The work screen is listed and wanted: it is asked for instead (askDefaultWorkScreen), never the main monitor first.
+        if WorkScreenDefault.holdsMain(wanted: workScreenDefaultWanted, listed: extendedDesktopCandidate != nil,
+                                       asked: workScreenDefaultAsked) {
+            askDefaultWorkScreen()
+            return false
+        }
         #endif
         guard !Self.noAutoDesktop, automaticDisplaySelection == 1,
               let macID = authenticatedDisplayMacID(), let launchID = sessionHost, !launchID.isEmpty,
@@ -1860,6 +1867,8 @@ final class StreamClient: ObservableObject {
         if !preservingExtendedDesktop {
             preservesDisplayChoice = false
             wantsExtendedDesktop = false
+            workScreenPicked = false
+            workScreenDefaultAsked = false
             resumeSource = nil
             expectedSourceIntent = nil
         }
@@ -2141,11 +2150,28 @@ final class StreamClient: ObservableObject {
         #endif
     }
 
-    /// The iPad's own screen is the first screen of a connection (`StreamScreen.askDefaultExtendedDesktop`) while the
-    /// Mac offers the work screen. A person's pick of another monitor ends it for the rest of this launch
-    /// (`MacDisplayChooser`); only a new launch opens it again: nothing is stored.
-    static var defaultExtendedDesktopOpen = true
-    var defaultExtendedDesktopOpen: Bool { Self.defaultExtendedDesktopOpen }
+    /// The iPad's own work screen is the first screen of every connection (WorkScreenDefault). A person's pick of another
+    /// monitor (`MacDisplayChooser`) holds for this connection; a new connection asks again. Nothing is stored.
+    var workScreenPicked = false
+    /// This connection has asked for the work screen by default (`askDefaultWorkScreen`).
+    private var workScreenDefaultAsked = false
+    #if os(iOS)
+    private var workScreenDefaultWanted: Bool {
+        WorkScreenDefault.wanted(pad: UIDevice.current.userInterfaceIdiom == .pad, primary: !isSecondaryScene,
+                                 switchOn: Self.workScreenSwitchOn, personPicked: workScreenPicked,
+                                 hostNames: MacParity.has(MacParity.workScreen, in: hostMacParity),
+                                 listed: extendedDesktopCandidate != nil)
+    }
+
+    /// Asks for the work screen once per connection, the moment it can (`canSelectIPadExtendedDesktop`): from each
+    /// window list, and from the stream screen as its first viewport goes out and the Mac's parts change.
+    func askDefaultWorkScreen() {
+        guard !workScreenDefaultAsked, workScreenDefaultWanted, canSelectIPadExtendedDesktop else { return }
+        workScreenDefaultAsked = true
+        PictureInPicture.log.notice("work screen: asked as this connection's first screen")
+        selectIPadExtendedDesktop()
+    }
+    #endif
     /// The Mac's keyboard focus is in a text field (`MacState.textFocus`); nil until it says. Cleared with the session.
     @Published private(set) var macTextFocus: Bool?
     /// The Mac's "Use keyboard shortcuts to zoom" (`MacState.zoomHotkeys`); nil until it says. Cleared with the session.
@@ -3604,6 +3630,24 @@ final class StreamClient: ObservableObject {
         }
     }
 
+    /// Sill back in front with nothing connected and nothing that will dial by itself (a reconnect that
+    /// stopped, a session ended for good while away): the launch's automatic connection runs again
+    /// (ReturnReconnectPolicy.rearmsOnReturn), as the person's only other way back was to quit Sill and
+    /// open it again. From `cameForward`. Main thread.
+    private func rearmAutoConnectOnReturn() {
+        let preferred = UserDefaults.standard.string(forKey: Self.preferredTrustedMacKey)
+        guard ReturnReconnectPolicy.rearmsOnReturn(
+            primary: !isSecondaryScene, connected: connected, dialing: connection != nil || remoteDial != nil,
+            reconnectLive: reconnect?.remoteAllowed == true,
+            target: SavedMacs.automaticTarget(savedMacs, preferredID: preferred) != nil) else { return }
+        PictureInPicture.log.notice("return: nothing connected or dialing; the saved Mac's automatic connection starts again")
+        reconnectCheck?.cancel()
+        reconnectCheck = nil
+        reconnect = nil
+        startupAutoConnection = .unarmed
+        armSavedMacAutoConnect()
+    }
+
     /// Called only after a formal pairing or an authenticated session with a saved Mac.
     func rememberPreferredMac(_ macID: String) {
         guard !isSecondaryScene else { return }
@@ -3920,6 +3964,9 @@ final class StreamClient: ObservableObject {
                 #endif
             }
         }
+        #if os(iOS)
+        rearmAutoConnectOnReturn()
+        #endif
         guard wasInBackground else { return }
         #if os(iOS)
         resumeOwnerBootstrapAfterForeground()
@@ -6428,7 +6475,13 @@ final class StreamClient: ObservableObject {
         #if DEBUG
         if connected { print("session: over; back to the connect screen") }
         #endif
+        #if os(iOS)
+        PictureInPicture.log.notice("session: ended, ran \(self.connected, privacy: .public), error \(error.map { "\($0)" } ?? "none", privacy: .public), end \(end.map { "\($0)" } ?? "none", privacy: .public), goodbye \(self.goodbye?.reason ?? "none", privacy: .public), app in front \(self.appInForeground, privacy: .public)")
+        #endif
         sessionEnded(error: error, end: end)
+        #if os(iOS)
+        PictureInPicture.log.notice("session: after its end, reconnect \(self.reconnect == nil ? "none" : (self.reconnect!.remoteAllowed ? "live" : "stopped"), privacy: .public)")
+        #endif
     }
 
     /// Starts one evaluation. Subsequent looks belong to the dial's end or the policy's due time.

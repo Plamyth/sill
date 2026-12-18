@@ -20,6 +20,15 @@ MUTANTS = [
     ("R-M9 the grace above a shorter window", "return min(limit, returnGrace)", "return returnGrace"),
     ("R-M10 the grace replaces the window even when longer is needed", "return min(limit, returnGrace)", "return min(limit, returnGrace) + 1"),
     ("R-M11 the grace grows with the stay", "return min(limit, returnGrace)", "return min(limit, returnGrace + awayFor / 1_000)"),
+    ("RR-M1 a session that ran stops on the dial's rule", "!sessionRan && dialStops", "dialStops"),
+    ("RR-M2 nothing ever stops", "!sessionRan && dialStops", "false"),
+    ("RR-M3 a dial never stops", "!sessionRan && dialStops", "sessionRan && dialStops"),
+    ("RR-M4 the return re-arms over a live connection", "primary && !connected && !dialing && !reconnectLive && target", "primary && !dialing && !reconnectLive && target"),
+    ("RR-M5 the return re-arms over a dial", "primary && !connected && !dialing && !reconnectLive && target", "primary && !connected && !reconnectLive && target"),
+    ("RR-M6 the return re-arms over a live reconnect", "primary && !connected && !dialing && !reconnectLive && target", "primary && !connected && !dialing && target"),
+    ("RR-M7 the return re-arms with no Mac to dial", "primary && !connected && !dialing && !reconnectLive && target", "primary && !connected && !dialing && !reconnectLive"),
+    ("RR-M8 a second window re-arms", "primary && !connected && !dialing && !reconnectLive && target", "!connected && !dialing && !reconnectLive && target"),
+    ("RR-M9 the return never re-arms", "primary && !connected && !dialing && !reconnectLive && target", "false"),
 ]
 base = os.path.join(OUT, "unmutated")
 c = subprocess.run(["swiftc", "-O", SRC, os.path.join(SP, "main.swift"), "-o", base], capture_output=True, text=True)

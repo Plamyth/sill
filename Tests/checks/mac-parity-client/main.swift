@@ -159,5 +159,23 @@ do {
     check(ScreenshotPending.notice(for: ScreenshotResult(requestID: id, ok: false, reason: "a\nb"))?.contains("\n") == false, "a reason is a clean line")
 }
 
+// H10: the work screen as the first screen of every connection (WorkScreenDefault), all 64 inputs of `wanted`, 8 of `holdsMain`.
+do {
+    for pad in [false, true] { for primary in [false, true] { for on in [false, true] {
+    for picked in [false, true] { for names in [false, true] { for listed in [false, true] {
+        let want = pad && primary && on && !picked && (names || listed)
+        check(WorkScreenDefault.wanted(pad: pad, primary: primary, switchOn: on, personPicked: picked, hostNames: names, listed: listed) == want,
+              "wanted pad \(pad) primary \(primary) switch \(on) picked \(picked) names \(names) listed \(listed)")
+    }}}}}}
+    check(WorkScreenDefault.wanted(pad: true, primary: true, switchOn: true, personPicked: false, hostNames: false, listed: true),
+          "a Mac that keeps the work screen listed is enough, without naming workScreen")
+    check(!WorkScreenDefault.wanted(pad: true, primary: true, switchOn: true, personPicked: false, hostNames: false, listed: false),
+          "a Mac that neither names nor lists it keeps its main monitor (Host 256)")
+    for wanted in [false, true] { for listed in [false, true] { for asked in [false, true] {
+        check(WorkScreenDefault.holdsMain(wanted: wanted, listed: listed, asked: asked) == (wanted && listed && !asked),
+              "holdsMain wanted \(wanted) listed \(listed) asked \(asked)")
+    }}}
+}
+
 print("mac-parity-client: \(checks) checks, \(failures) failed")
 exit(failures == 0 ? 0 : 1)

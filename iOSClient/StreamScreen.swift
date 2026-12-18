@@ -478,7 +478,6 @@ struct StreamScreen: View {
     /// over it ends it.
     @State private var shownByItself = false
     /// The iPad's own screen (the Mac's work screen), asked once per connection (`askDefaultExtendedDesktop`).
-    @State private var defaultExtendedPending = UIDevice.current.userInterfaceIdiom == .pad
     /// The window's safe area while the controls last showed (its status bar's room included): where the swipe
     /// in's preview lays them out, so they land where the shown layout puts them; nil before any was read.
     @State private var shownInsets: FullScreenPolicy.Insets? = nil
@@ -1095,15 +1094,11 @@ struct StreamScreen: View {
         }
     }
 
-    /// While the Mac offers its work screen (`MacParity.workScreen`) and the switch is on, the iPad's own screen is the
-    /// first screen of a connection (Noah, 2026-12-18): asked once, the moment the Mac can make it and the first viewport
-    /// is out, unless a person has picked another monitor in this launch. A Mac that does not offer it keeps the picture
-    /// of its main monitor, as build 111 draws it.
+    /// The work screen as this connection's first screen (StreamClient.askDefaultWorkScreen, WorkScreenDefault): looked at
+    /// again as the first viewport goes out, when it becomes selectable, and when the Mac's parts change.
     private func askDefaultExtendedDesktop() {
-        guard defaultExtendedPending, !client.isSecondaryScene, harnessSafeArea == nil, client.workScreenWanted,
-              client.defaultExtendedDesktopOpen, client.canSelectIPadExtendedDesktop else { return }
-        defaultExtendedPending = false
-        client.selectIPadExtendedDesktop()
+        guard harnessSafeArea == nil else { return }
+        client.askDefaultWorkScreen()
     }
 
     #if DEBUG
@@ -3230,9 +3225,8 @@ struct MacDisplayChooser: View {
         let monitors = client.displays.filter { client.isSecondaryScene ? $0.role == nil : (!isPad || $0.role != "ipadExtendedDesktop") }
         ForEach(Array(monitors.enumerated()), id: \.element.id) { index, display in
             Button {
-                // A person's own pick of another monitor ends the iPad's own screen as the default
-                // (StreamClient.defaultExtendedDesktopOpen).
-                if !client.isSecondaryScene { StreamClient.defaultExtendedDesktopOpen = false }
+                // A person's own pick of another monitor holds for this connection (WorkScreenDefault).
+                if !client.isSecondaryScene { client.workScreenPicked = true }
                 client.selectDisplay(display)
                 pickerOpen = false
             } label: {

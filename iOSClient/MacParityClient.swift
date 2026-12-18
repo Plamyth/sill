@@ -74,3 +74,21 @@ struct ScreenshotPending {
         result.ok ? nil : "Mac 스크린샷을 받지 못했습니다" + (result.reason.map { ": \(SafeText.label($0, limit: 80))" } ?? "") + "."
     }
 }
+
+/// H10: the iPad's own work screen (`role: ipadExtendedDesktop`) is the first screen of every connection (Noah, 2026-12-18:
+/// "디폴트는 아이패드에서 접속하게되면 해당 아이패드 전용 확장화면으로 최대한 빨리"). Every connection asks once; a person's pick of
+/// another monitor holds for that connection only, and the next one asks again.
+enum WorkScreenDefault {
+    /// Whether this connection is to open on the work screen: an iPad's primary window, the switch (Mac screen settings) on,
+    /// no person's pick of another monitor on this connection, and a Mac that makes it (names `MacParity.workScreen`) or
+    /// already lists it.
+    static func wanted(pad: Bool, primary: Bool, switchOn: Bool, personPicked: Bool, hostNames: Bool, listed: Bool) -> Bool {
+        pad && primary && switchOn && !personPicked && (hostNames || listed)
+    }
+
+    /// Whether the connection's automatic pick of the main monitor waits: the work screen is wanted, listed already, and not
+    /// yet asked for, so the first picture is the work screen's, never the main monitor's first.
+    static func holdsMain(wanted: Bool, listed: Bool, asked: Bool) -> Bool {
+        wanted && listed && !asked
+    }
+}

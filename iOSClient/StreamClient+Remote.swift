@@ -649,7 +649,9 @@ extension StreamClient {
                 discoveryChanged()
                 return
             }
-            if goodbye == nil, RemoteDialPolicy.retryDisposition(for: [how]) == .stop {
+            // A dial's refusal stops; a session that ran reconnects after any transport end (ReturnReconnectPolicy).
+            if goodbye == nil, ReturnReconnectPolicy.endStopsReconnect(
+                sessionRan: connected, dialStops: RemoteDialPolicy.retryDisposition(for: [how]) == .stop) {
                 let failure = s?.candidate.flatMap { RemoteDialPolicy.classify(how, candidate: $0, usedTunnel: nil) } ?? .notSill
                 let words = RemoteCopy.dialFailure(failure, mac: name, candidate: s?.candidate, vpnName: nil, device: Self.deviceWord)
                 tearDown(status: words, restartSearch: connected)

@@ -43,5 +43,22 @@ for _ in 0..<20_000 {
 }
 check("20,000 random returns: R1, R2, R3, R6 (\(cases) run)", cases == 20_000)
 
+
+// ReturnReconnectPolicy: a session that ran always reconnects after a transport end; only a dial's refusal stops.
+typealias RR = ReturnReconnectPolicy
+for ran in [false, true] { for stops in [false, true] {
+    eq(RR.endStopsReconnect(sessionRan: ran, dialStops: stops), !ran && stops, "endStopsReconnect ran \(ran) dialStops \(stops)")
+}}
+eq(RR.endStopsReconnect(sessionRan: true, dialStops: true), false,
+   "a session that ran and ended with ENOTCONN, EBADF or a TLS close (the dial rule's .stop) reconnects")
+eq(RR.endStopsReconnect(sessionRan: false, dialStops: true), true, "a dial refused before its window list stops")
+// rearmsOnReturn: all 32 inputs.
+for p in [false, true] { for c in [false, true] { for d in [false, true] { for l in [false, true] { for t in [false, true] {
+    eq(RR.rearmsOnReturn(primary: p, connected: c, dialing: d, reconnectLive: l, target: t), p && !c && !d && !l && t,
+       "rearmsOnReturn primary \(p) connected \(c) dialing \(d) live \(l) target \(t)")
+}}}}}
+eq(RR.rearmsOnReturn(primary: true, connected: false, dialing: false, reconnectLive: false, target: true), true,
+   "back in front, nothing connected and the reconnect stopped: the launch's connection runs again")
+
 print("\(passes) passed, \(fails) failed")
 exit(fails == 0 ? 0 : 1)

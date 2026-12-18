@@ -324,3 +324,25 @@ enum ReturnLivenessPolicy {
         return min(limit, returnGrace)
     }
 }
+
+/// What happens to the automatic reconnect when a saved Mac's connection ends, and on Sill's return
+/// (docs/picture-in-picture-plan.md, "the return"). Pure: Foundation only.
+enum ReturnReconnectPolicy {
+    /// Whether a saved Mac's connection that ended without a goodbye stops its automatic reconnect for good.
+    /// Only a dial whose winner never brought its window list keeps the dial's rule (`dialStops`:
+    /// RemoteDialPolicy.retryDisposition said `.stop`, a refusal or a stranger at the address). A session that
+    /// ran was the Mac's, pinned and admitted, so any end of its transport is a loss to reconnect after,
+    /// whatever error the socket gave: iOS reclaims a suspended app's sockets, which then end with errors no
+    /// dial rule names (ENOTCONN, EBADF, a TLS close).
+    static func endStopsReconnect(sessionRan: Bool, dialStops: Bool) -> Bool {
+        !sessionRan && dialStops
+    }
+
+    /// Whether Sill's return to the foreground starts the launch's automatic connection to the preferred
+    /// saved Mac again: the primary window, nothing connected, nothing dialing, no automatic reconnect that
+    /// still dials, and a Mac it may dial unasked. The return then does what a new launch does, so no
+    /// stay in the background ever leaves Sill waiting for a tap (its primary window has no button for one).
+    static func rearmsOnReturn(primary: Bool, connected: Bool, dialing: Bool, reconnectLive: Bool, target: Bool) -> Bool {
+        primary && !connected && !dialing && !reconnectLive && target
+    }
+}
