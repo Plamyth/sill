@@ -22,9 +22,13 @@ public enum MacParity {
     /// built-in panel mirroring it, for a viewport that says `workScreen`. A device asks for it only of a host that
     /// names this; the host that does not (Host 256) shows the Mac's own screen as before.
     public static let workScreen = "workScreen"
+    /// The host takes kind 54 (`ArrangeWindows`): it places the front windows of the streamed display into a
+    /// preset's cells (WindowPresets.swift) through Accessibility, and puts them back. A device shows its
+    /// "창 배치" button only for a host that names this; Host 256 and the hosts before it do not.
+    public static let windowPresets = "windowPresets"
 
     /// Every name this build takes, in the order a host lists them.
-    public static let all = [windowFrames, globeKey, textFocus, zoomState, screenshot, workScreen]
+    public static let all = [windowFrames, globeKey, textFocus, zoomState, screenshot, workScreen, windowPresets]
 
     /// Whether a window list's `macParity` names `feature`; nil (every host before) names none.
     public static func has(_ feature: String, in list: [String]?) -> Bool { list?.contains(feature) ?? false }
