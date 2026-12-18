@@ -65,7 +65,11 @@ final class PictureInPicture: NSObject {
         for (name, when) in [(UIApplication.willResignActiveNotification, "Sill resigns active"),
                              (UIApplication.didEnterBackgroundNotification, "Sill entered the background")] {
             observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
-                guard let self, self.offered || self.controller != nil else { return }
+                guard let self else { return }
+                guard self.offered || self.controller != nil else {
+                    Self.trace("pip: \(when): not offered, no controller, switch \(StreamClient.pictureInPictureOn), supported \(Self.systemSupports)")
+                    return
+                }
                 self.logSnapshot(when)
             })
         }
@@ -82,6 +86,22 @@ final class PictureInPicture: NSObject {
             + "layer \(layer.map { "status \($0.status.rawValue) ready \($0.isReadyForDisplay) attached \($0.superlayer != nil) same \(ObjectIdentifier($0) == controllerLayer)" } ?? "none"), "
             + "scene \(scene.map { "\($0.rawValue)" } ?? "none"), \(Self.audioSummary())"
         Self.log.notice("\(line, privacy: .public)")
+        Self.trace(line)
+    }
+
+    /// Release builds too: PiP's lines also go to Caches/CCRPiPDiagnostics.jsonl, read off the device with
+    /// `devicectl device copy from --domain-type appDataContainer` when its os_log needs root.
+    static func trace(_ line: String) {
+        guard let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first,
+              var bytes = try? JSONSerialization.data(withJSONObject: ["t": Date().timeIntervalSince1970, "line": line]) else { return }
+        bytes.append(10)
+        let url = dir.appendingPathComponent("CCRPiPDiagnostics.jsonl")
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        if size + bytes.count > 262_144 || !FileManager.default.fileExists(atPath: url.path) {
+            try? bytes.write(to: url, options: .atomic)
+        } else if let handle = try? FileHandle(forWritingTo: url) {
+            _ = try? handle.seekToEnd(); try? handle.write(contentsOf: bytes); try? handle.close()
+        }
     }
 
     /// The app's audio session as iOS sees it now.
@@ -184,7 +204,7 @@ final class PictureInPicture: NSObject {
         controllerLayer = ObjectIdentifier(layer)
         pausedLock.withLock { playbackController = ObjectIdentifier(made) }
         possibleObservation = made.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { c, _ in
-            Self.log.notice("pip: possible \(c.isPictureInPicturePossible, privacy: .public)")
+            Self.log.notice("pip: possible \(c.isPictureInPicturePossible, privacy: .public)"); Self.trace("pip: possible \(c.isPictureInPicturePossible)")
         }
         Self.log.notice("pip: controller made on the current display layer (autoStart \(self.offered, privacy: .public))")
     }
@@ -215,7 +235,7 @@ final class PictureInPicture: NSObject {
         if let at = effects.lookAt { lookAgain(at: at) }
         if effects.invalidate { controller?.invalidatePlaybackState() }
         if effects.stop {
-            Self.log.notice("pip: stopping: \(why, privacy: .public)")
+            Self.log.notice("pip: stopping: \(why, privacy: .public)"); Self.trace("pip: stopping: \(why)")
             controller?.stopPictureInPicture()
         }
     }
@@ -358,13 +378,13 @@ final class PictureInPicture: NSObject {
 extension PictureInPicture: AVPictureInPictureControllerDelegate {
     func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         guard controller === pictureInPictureController else { return }
-        Self.log.notice("pip: willStart")
+        Self.log.notice("pip: willStart"); Self.trace("pip: willStart")
         event("iOS starts Picture in Picture") { $0.willStart() }
     }
 
     func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         guard controller === pictureInPictureController else { return }
-        Self.log.notice("pip: didStart")
+        Self.log.notice("pip: didStart"); Self.trace("pip: didStart")
         #if DEBUG
         print("pip: started")
         scheduleDebugAfterStart()
@@ -394,6 +414,7 @@ extension PictureInPicture: AVPictureInPictureControllerDelegate {
         guard controller === pictureInPictureController else { return }
         let e = error as NSError
         Self.log.error("pip: failed to start: \(e.domain, privacy: .public) \(e.code, privacy: .public) \(e.localizedDescription, privacy: .public) reason \(e.localizedFailureReason ?? "none", privacy: .public)")
+        Self.trace("pip: failed to start: \(e.domain) \(e.code) \(e.localizedDescription) reason \(e.localizedFailureReason ?? "none")")
         event("it failed to start") { $0.ended() }
     }
 
@@ -404,7 +425,7 @@ extension PictureInPicture: AVPictureInPictureControllerDelegate {
 
     func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         guard controller === pictureInPictureController else { return }
-        Self.log.notice("pip: didStop")
+        Self.log.notice("pip: didStop"); Self.trace("pip: didStop")
         event("it stopped") { $0.ended() }
     }
 
