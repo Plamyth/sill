@@ -25,7 +25,19 @@ app="$PWD/.build/CCR Sill.app"
 stage="$PWD/.build/CCR Sill.app.partial"
 rm -rf "$stage"
 mkdir -p "$stage/Contents/MacOS" "$stage/Contents/Resources" "$stage/Contents/Helpers"
-cp "$bin" "$stage/Contents/MacOS/Sill"
+# SwiftPM links without SDKROOT, so the linker records the deployment target (14.0) as the SDK.
+# macOS then treats CCR Sill as a pre-15 app: every ScreenCaptureKit call TCC turns down raises the
+# old "would like to record this computer's screen and audio" alert again (Host 476, 2026-12-18),
+# and macOS 26 draws it in the pre-26 look. Stamp the SDK in use, as make-app.sh does.
+sdk="$(xcrun --sdk macosx --show-sdk-version)"
+minos="$(xcrun vtool -show-build "$bin" | awk '$1 == "minos" && !found { print $2; found = 1 }')"
+xcrun vtool -set-build-version macos "${minos:?vtool reported no deployment target for $bin}" "$sdk" \
+    -output "$stage/Contents/MacOS/Sill" "$bin"
+stamped="$(xcrun vtool -show-build "$stage/Contents/MacOS/Sill" | awk '$1 == "sdk" { print $2 }' | sort -u)"
+if [ "$stamped" != "$sdk" ]; then
+    echo "Sill records SDK '$stamped', not $sdk; refusing to package a pre-15 app." >&2
+    exit 1
+fi
 cp "$(dirname "$bin")/ProviderPeerVerifier" "$stage/Contents/Helpers/ProviderPeerVerifier"
 codesign --force --options runtime --timestamp=none \
     --identifier com.ambrion.sillcanvas.provider-peer-verifier \
