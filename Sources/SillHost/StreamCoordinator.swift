@@ -131,6 +131,7 @@ package final class StreamCoordinator {
     let stillCapture = StillCapture()
     let injector = InputInjector()
     let sizer = WindowSizer()
+    private let windowArranger = WindowArranger()
     /// The Mac's pointer (PointerWatch): who moves it, and where it is in the streamed source, for
     /// the devices that are not moving it (kind 26, sent by StreamServer). Its geometry follows the
     /// source (`pointerGeometry`); InputInjector and VirtualStage note Sill's own motion there.
@@ -2335,7 +2336,7 @@ package final class StreamCoordinator {
             } else { message.payload = Wire.encode(pen) }
         }
         switch message.kind {
-        case .selectSource, .selectDisplay, .nextDisplay, .launchApp, .input, .pen, .gesture, .windowCommand,
+        case .selectSource, .selectDisplay, .nextDisplay, .launchApp, .input, .pen, .gesture, .windowCommand, .arrangeWindows,
              .pressMenuItem, .changeAudioRoute, .changeSettings:
             guard server.sentryAdmission.allowsActions(peer) else {
                 releaseInput(of: peer)
@@ -2477,6 +2478,15 @@ package final class StreamCoordinator {
         case .screenshotRequest:
             guard !synthetic, let request = Wire.decode(ScreenshotRequest.self, from: message.payload) else { return }
             await takeScreenshot(request, for: connection)
+        case .arrangeWindows:
+            // A window preset (WindowPresets.swift): the front windows of the streamed display go into its cells.
+            guard !synthetic, lockAllowed.actsOnWindows,
+                  let request = Wire.decode(ArrangeWindows.self, from: message.payload) else { return }
+            gestureChords.forget()
+            let outcome = windowArranger.apply(request, windows: catalog.infos, window: { self.catalog.window(id: $0) }, sizer: sizer)
+            print("Window preset from \(deviceName(connection)): \(outcome)")
+            Stats.shared.bump("win.preset")
+            await catalog.refreshWindows()      // show the result now, not at the next poll
         case .keyframeRequest:
             guard message.payload.isEmpty else { return }
             let id = ObjectIdentifier(connection)
@@ -2914,7 +2924,7 @@ package final class StreamCoordinator {
             request = .nextDisplay
         case .launchApp:
             request = .launch
-        case .windowCommand:
+        case .windowCommand, .arrangeWindows:
             request = .windowCommand
         case .fetchMenu:
             request = Wire.decode(FetchMenu.self, from: message.payload)?.id == nil ? .menuSubscription : .menuRequest
@@ -7388,6 +7398,7 @@ package final class StreamCoordinator {
         // which is asked for elsewhere, never here; without it that one part is left out.
         list.macParity = synthetic ? nil : MacParity.all.filter {
             ($0 != MacParity.textFocus || AXIsProcessTrusted())
+                && ($0 != MacParity.windowPresets || AXIsProcessTrusted())
                 && ($0 != MacParity.workScreen || (workScreen != nil && virtualDisplayAPIPresent))
         }
         // This host repeats a device's held key (KeyRepeat), so a device sends it a hardware keyboard's
