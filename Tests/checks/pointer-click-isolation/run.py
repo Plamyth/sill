@@ -37,19 +37,23 @@ def block(text, marker):
 
 before = hashes()
 injector = inputs[0].read_text()
-constants = '\n'.join(re.findall(r'^    private static let multiClick(?:Interval|Slop):[^\n]+', injector, re.M))
-assert constants.count('private static let') == 2
+constants = '\n'.join(re.findall(r'^    private static (?:let|var) multiClick(?:Interval|Slop):[^\n]+', injector, re.M))
+assert constants.count('private static ') == 2
+# The interval is macOS's double-click setting (NSEvent); the fixture fixes it at 0.35 s, as the bounds below expect.
+constants = constants.replace('{ NSEvent.doubleClickInterval }', '{ 0.35 }')
 state = block(injector, 'private struct ButtonState {')
 begin = block(injector, 'private func beginClick(')
-assert begin.count('CFAbsoluteTimeGetCurrent()') == 1
-begin = begin.replace('CFAbsoluteTimeGetCurrent()', 'clock()')
+clock_call = 'CACurrentMediaTime()' if 'CACurrentMediaTime()' in begin else 'CFAbsoluteTimeGetCurrent()'
+assert begin.count(clock_call) == 1
+begin = begin.replace(clock_call, 'clock()')
+settle = block(injector, 'private static func settle(')
 alias = re.search(r'package typealias Device = [^\n]+', inputs[1].read_text()).group().removeprefix('package ')
 template = (HERE / 'main.swift').read_text()
 
 
-def fixture(method):
+def fixture(method, settle_method=None):
     return template.replace('__DEVICE_TYPEALIAS__', alias).replace(
-        '__PRODUCTION_CLICK_STATE__', constants + '\n' + state + '\n' + method)
+        '__PRODUCTION_CLICK_STATE__', constants + '\n' + state + '\n' + method + '\n' + (settle_method or settle))
 
 
 record = {'scope': '생산 ButtonState·beginClick 추출과 결정적 clock, 실제 CGEvent 생성·게시 없음',
@@ -93,6 +97,14 @@ if code == 0 and args.mutants:
     mutant = run_variant('remove-device-comparison', fixture(begin.replace(condition, '', 1)))
     record['mutantKilled'] = mutant['compileExit'] == 0 and mutant['runExit'] == 1 and 'FAIL B expected1 actual2' in mutant['output']
     if not record['mutantKilled']:
+        code = 2
+    # A refused up that keeps the button down (the pre-fix rule): every later down is refused for good.
+    ends = 'state.owner = nil\n            state.protectedScope = nil'
+    assert settle.count(ends) == 1, 'mutant requires the exact up rule'
+    wedged = run_variant('refused-up-keeps-button', fixture(begin, settle.replace(ends, 'if posted { state.owner = nil; state.protectedScope = nil }', 1)))
+    # The wedged button fails the check or trips the next click's precondition (output is lost with the crash).
+    record['refusedUpMutantKilled'] = wedged['compileExit'] == 0 and wedged['runExit'] not in (0, None)
+    if not record['refusedUpMutantKilled']:
         code = 2
 if code == 0 and args.sdk:
     protocol = sorted((ROOT / 'Sources/StreamProtocol').glob('*.swift'))

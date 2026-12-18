@@ -128,7 +128,7 @@ final class InputInjector {
             // Presented displays share the single system cursor. Keep legacy, unscoped
             // per-button sessions compatible, but never steal a presented drag.
             if action == .leftDown || action == .rightDown {
-                guard (action == .leftDown ? left : right).owner == nil else { return }
+                guard (action == .leftDown ? left : right).owner == nil else { Stats.shared.bump("in.downHeld"); return }
                 let other = action == .leftDown ? right : left
                 if let owner = other.owner, owner != device,
                    protectedScope != nil || other.presented { return }
@@ -182,7 +182,11 @@ final class InputInjector {
 
     /// The one place an event reaches the Mac: posted, or in a dry run only counted. True when it
     /// was posted.
-    var isolatesPhysicalInput = false
+    var isolatesPhysicalInput = false {
+        // Protection ended: a button pressed under it ends now, so its scope never outlives it (a held protected
+        // button let only ups through, so every later move and click was dropped until an up that never came).
+        didSet { if oldValue, !isolatesPhysicalInput { endProtectedButtons() } }
+    }
     var protectedPointerEgress: ((CGEvent, ProtectedPointerScope?) -> Bool)?
     private var postingScope: ProtectedPointerScope?
     private var scrollScope: ProtectedPointerScope?
@@ -458,13 +462,34 @@ final class InputInjector {
             if type == .leftMouseDragged || type == .leftMouseUp { endSequenceIfMoved(&left, to: location) }
             if type == .rightMouseDragged || type == .rightMouseUp { endSequenceIfMoved(&right, to: location) }
         }
+        let posted = attempted || dryRun
+        if !posted, action == .leftDown || action == .rightDown { Stats.shared.bump("in.downRefused") }
         switch action {
-        case .leftDown where !attempted && !dryRun: left = previousLeft
-        case .rightDown where !attempted && !dryRun: right = previousRight
-        case .leftUp where attempted || dryRun: left.owner = nil; left.protectedScope = nil
-        case .rightUp where attempted || dryRun: right.owner = nil; right.protectedScope = nil
-        default: break
+        case .leftDown: Self.settle(&left, before: previousLeft, down: true, posted: posted)
+        case .rightDown: Self.settle(&right, before: previousRight, down: true, posted: posted)
+        case .leftUp: Self.settle(&left, before: previousLeft, down: false, posted: posted)
+        case .rightUp: Self.settle(&right, before: previousRight, down: false, posted: posted)
+        case .move: break
         }
+    }
+
+    /// A button's record after its event went out or did not: a down that did not go out is undone, and an up ends the
+    /// record whether or not it went out. An up kept the button down when its post was refused (Sentry's egress), so
+    /// every later down of any device was refused and every move was a drag, and the device's own disconnect could not
+    /// end it either: its up was refused the same way.
+    private static func settle(_ state: inout ButtonState, before: ButtonState, down: Bool, posted: Bool) {
+        if down {
+            if !posted { state = before }
+        } else {
+            state.owner = nil
+            state.protectedScope = nil
+        }
+    }
+
+    /// Every button pressed under protection goes up where the pointer is (`isolatesPhysicalInput` turned off).
+    private func endProtectedButtons() {
+        if let device = left.owner, left.protectedScope != nil { pointer(.leftUp, at: pointerNow(), from: device) }
+        if let device = right.owner, right.protectedScope != nil { pointer(.rightUp, at: pointerNow(), from: device) }
     }
 
     private var penTablet = PenTablet()
@@ -848,6 +873,7 @@ final class InputInjector {
     // MARK: Text
 
     private func type(_ string: String, from device: KeyStrokes.Device) {
+        noteSecureInput()
         // A device types text with none of its modifier keys down: any it still holds goes up first
         // (KeyStrokes.text), as the characters carry no flags either.
         let owners = keyOwners
@@ -945,6 +971,21 @@ final class InputInjector {
             return true
         }
     }
+    /// macOS's Secure Event Input (a password field, Terminal's Secure Keyboard Entry, a sudo prompt): while another
+    /// process holds it, keys a device types may not land. Counted (`in.secureInput`) and said at most once a minute with
+    /// its holder, so a device test reads why typing did nothing (2026-12-18 17:19–17:27 a sudo prompt held it while
+    /// the iPad typed, and the log said nothing).
+    private var secureInputSaidAt: CFTimeInterval = -.infinity
+    private func noteSecureInput() {
+        guard !dryRun, let session = CGSessionCopyCurrentDictionary() as? [String: Any],
+              let pid = (session["kCGSSessionSecureInputPID"] as? NSNumber)?.int32Value, pid > 0, pid != getpid() else { return }
+        Stats.shared.bump("in.secureInput")
+        let now = CACurrentMediaTime()
+        guard now - secureInputSaidAt > 60 else { return }
+        secureInputSaidAt = now
+        let name = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "a process"
+        print("Input: macOS's Secure Event Input is on, held by \(name) (pid \(pid)); keys a device types may not land until it lets go.")
+    }
     private var keyReleaseDebts: [UInt16: (owner: KeyStrokes.Device, stroke: KeyStroke)] = [:]
     private var keyOwners: [UInt16: KeyStrokes.Device] {
         Dictionary(uniqueKeysWithValues: keys.down.compactMap { usage, owner in
@@ -953,6 +994,7 @@ final class InputInjector {
     }
 
     private func key(hidUsage: UInt16, down: Bool, modifiers: UInt64, from device: KeyStrokes.Device) {
+        if down { noteSecureInput() }
         if let key = KeyStrokes.virtualKeys[hidUsage], let debt = keyReleaseDebts[key] {
             guard !down, debt.owner == device else { return }
         }

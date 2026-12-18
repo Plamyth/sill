@@ -47,6 +47,20 @@ final class ClickHarness {
         }
     }
 
+    /// The injector's rule after a post (`settle`): an up whose post was refused, and a down whose post was refused.
+    func refusedUp(_ device: KeyStrokes.Device) {
+        precondition(left.owner == device)
+        let before = left
+        Self.settle(&left, before: before, down: false, posted: false)
+    }
+
+    func refusedDown(_ device: KeyStrokes.Device) {
+        precondition(left.owner == nil)
+        let before = left
+        beginClick(&left, at: .zero, from: device)
+        Self.settle(&left, before: before, down: true, posted: false)
+    }
+
     func released(_ button: Button = .left) -> Bool {
         switch button {
         case .left: return left.owner == nil
@@ -121,6 +135,17 @@ struct Checks {
             f.now = time
             tap(f, a, expected: expected, label: label, at: point)
         }
+
+        // 2026-12-18: a refused up left the button down, so every later down of any device was refused.
+        let refused = ClickHarness()
+        _ = refused.down(a)
+        refused.refusedUp(a)
+        expect(refused.released() ? 1 : 0, 1, "refused up ends the button")
+        refused.now = 1
+        tap(refused, b, expected: 1, label: "the next device clicks after a refused up")
+        let undone = ClickHarness()
+        undone.refusedDown(a)
+        expect(undone.released() ? 1 : 0, 1, "refused down is undone")
 
         print("SUMMARY checks=\(checks) failures=\(failures); pure extracted Swift; CGEvent/Host/UI/HAL actions=0")
         exit(failures == 0 ? 0 : 1)
