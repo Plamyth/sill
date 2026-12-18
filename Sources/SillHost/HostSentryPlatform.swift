@@ -564,6 +564,10 @@ final class HostSentryPlatform {
             slot = kind == 8 ? 5 : 6
             begins = phase == 1; ends = phase == 4
         }
+        // An end that does not go out still ends its slot: a held target left behind refused every later begin, so
+        // every click was refused while moves, which take no slot, still went.
+        var posted = false
+        defer { if ends && !begins && !posted { pointerTargets[slot] = nil } }
         guard let scope else { return false }
         let held = pointerTargets[slot]
         let handoff: PointerTarget?
@@ -605,6 +609,7 @@ final class HostSentryPlatform {
             if slot == 2 { scrollHandoff = nil }
         }
         event.postToPid(target.pid)
+        posted = true
         if ends {
             pointerTargets[slot] = nil
             if slot == 2 { scrollHandoff = gestureEnds ? target : nil }

@@ -54,6 +54,7 @@ inputs = {
         for signature in ['public struct Viewport:', 'public struct ViewportScreen:', 'public struct ViewportRoom:', 'public enum ViewportBounds']
     ),
     'DisplayInventory.swift': (ROOT / 'Sources/SillHost/DisplayInventory.swift').read_text().replace('import StreamProtocol\n', ''),
+    'WorkScreenGrace.swift': (ROOT / 'Sources/SillHost/WorkScreenGrace.swift').read_text(),
     'DisplayBounds.swift': (ROOT / 'Sources/StreamProtocol/DisplayBounds.swift').read_text(),
     'Fixtures.swift': fixture,
     'main.swift': (HERE / 'main.swift').read_text(),
@@ -71,6 +72,10 @@ assert 'extendedDesktopControl: synthetic ? nil : 1' in block(coordinator, 'priv
 viewport_case = coordinator.split('case .viewport:', 1)[1].split('case .pairingWanted:', 1)[0]
 assert viewport_case.index('updateExtendedDesktopViewport(v, from: connection)') < viewport_case.index('viewport = v')
 assert 'extendedDesktop.checkDisplay()' in block(coordinator, 'private func displaysChanged(')
+for method in ['private func updateExtendedDesktopViewport(', 'private func requestExtendedDesktop(']:
+    body = block(coordinator, method)
+    assert body.index('extendedDesktop.setWork(') < body.index('extendedDesktop.updateViewport('), method
+assert 'old?.unwork?()' in block(desktop, 'private func retire(') and block(desktop, 'private func retire(').index('old?.unwork?()') < block(desktop, 'private func retire(').index('old?.recoverWindows()')
 assert 'ownedID: extendedDesktopID' in block(catalog, 'private func updateDisplays(')
 assert 'id == extendedDesktopID ? ExtendedDesktop.name' in block(catalog, 'private func updateDisplays(')
 assert 'catalog?.setExtendedDesktopDisplay($0)' in desktop
@@ -87,7 +92,7 @@ assert 'attempted < 4, Date() < deadline' in desktop
 assert 'WindowSizer.axWindow' not in desktop
 assert 'extendedDesktop' not in block(coordinator, 'private func applyViewportToActiveWindow(')
 
-paths = [ROOT / 'Sources/SillHost' / name for name in ['ExtendedDesktop.swift', 'StreamCoordinator.swift', 'WindowCatalog.swift', 'VirtualStage.swift', 'VirtualDisplay.swift', 'DisplayInventory.swift']]
+paths = [ROOT / 'Sources/SillHost' / name for name in ['ExtendedDesktop.swift', 'WorkScreenGrace.swift', 'StreamCoordinator.swift', 'WindowCatalog.swift', 'VirtualStage.swift', 'VirtualDisplay.swift', 'DisplayInventory.swift']]
 paths += list((ROOT / 'Sources/StreamProtocol').glob('*.swift'))
 paths += [HERE / name for name in ['Fixtures.swift', 'main.swift', 'run.py', 'remote.py']]
 before = {str(p.relative_to(ROOT)): sha(p.read_bytes()) for p in paths}
@@ -99,7 +104,7 @@ if '--local-sdk' in sys.argv:
     sdk = subprocess.check_output(['xcrun', '--sdk', 'macosx', '--show-sdk-path'], text=True).strip()
     for name, source in inputs.items():
         (output / name).write_text(source)
-    command = ['xcrun', '--sdk', 'macosx', 'swiftc', '-sdk', sdk, '-parse-as-library',
+    command = ['xcrun', '--sdk', 'macosx', 'swiftc', '-sdk', sdk, '-parse-as-library', '-package-name', 'sill',
                '-module-cache-path', str(output / 'cache')]
     command += [str(output / name) for name in inputs] + ['-o', str(output / 'checks')]
     compiled = subprocess.run(command, capture_output=True, text=True)

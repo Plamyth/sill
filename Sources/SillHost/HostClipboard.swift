@@ -247,6 +247,10 @@ final class HostClipboard {
             server.setClipboardImages(connection, false)
             print(ClipboardPolicy.Copy.stoppedLine(device: gone.who))
             if subscribers.isEmpty { stopLooking() }
+        case .setImage:
+            // Images came with the iPad's protocol (ClipboardPolicy); this host does not write them
+            // yet and ignores them, as a host from before them.
+            ignored.count("image")
         case .refuse(let why):
             ignored.count(why.rawValue)     // "rate", "tooLong", "undecodable", "images"
         }
@@ -338,6 +342,9 @@ final class HostClipboard {
             fit(image, change: count)
         case .skip(let why):
             if testLog { print("Test clipboard: change \(count) not sent (\(why.rawValue)).") }
+        case .sendImage:
+            // Not sent by this host yet (see `.setImage` above).
+            if testLog { print("Test clipboard: change \(count) not sent (image).") }
         }
     }
 

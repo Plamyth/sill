@@ -13,6 +13,10 @@ final class FakeCapture: PeerCaptureDriver {
     var startGate: CheckedContinuation<Void, Never>?
     var suspendStart = false
     var stopOnStarts = 0
+    /// Resolves and starts that throw before one goes through: macOS's screen capture answering late, so the bounded
+    /// look (`resolve`, 3 s) or start (`WindowCapture.startAnswer`, 5 s) gave up on it (2026-12-18 17:38:09).
+    var failResolves = 0
+    var failStarts = 0
     var targetExists = true
     var plans: [(source: StreamSource, config: HostConfig, viewport: Viewport?)] = []
     var preparedEpochs: [UUID] = []
@@ -20,6 +24,7 @@ final class FakeCapture: PeerCaptureDriver {
     func resolve(source: StreamSource, display: DisplaySelection?, identity: String?, config: HostConfig,
                  viewport: Viewport?) async throws -> PeerCaptureDescription {
         plans.append((source, config, viewport))
+        if failResolves > 0 { failResolves -= 1; throw NativePeerCaptureDriver.Failure.unavailable }
         if suspendResolve { await withCheckedContinuation { resolveGate = $0 } }
         return PeerCaptureDescription(source: source, bounds: rect, width: 1600, height: 1200,
                                       displayID: display?.displayID, windowPID: nil, title: "격리 화면")
@@ -34,6 +39,7 @@ final class FakeCapture: PeerCaptureDriver {
             output(StreamMessage(kind: .frame, timestamp: 0, isKeyframe: true, payload: Data([1])), epoch.id)
         }
         if suspendStart { await withCheckedContinuation { startGate = $0 } }
+        if failStarts > 0 { failStarts -= 1; throw NativePeerCaptureDriver.Failure.unavailable }
     }
     func stop() async { stops += 1 }
     func requestKeyframe() { keyframes += 1 }
@@ -184,6 +190,28 @@ struct Checks {
               "repeated start-time stop terminates recovery; starts=\(brokenDriver.starts), commits=\(brokenCommits)")
         check(broken.state.failure != nil, "failed recovery reports unavailable source")
         await broken.close()
+
+        // The work screen of 2026-12-18 17:37:52: macOS's capture answered a look and a start late for some seconds
+        // after the displays changed; the lane gave up at the first late start and the iPad never got its picture.
+        let lateDriver = FakeCapture()
+        lateDriver.failResolves = 1
+        lateDriver.failStarts = 1
+        let late = PeerStreamSession(driver: lateDriver, configuration: { .standard }, inventory: { inventory },
+                                     startRetryDelay: .zero)
+        var lateCommits = 0
+        late.commit = { _, _, _ in lateCommits += 1 }
+        late.selectDisplay(DisplaySelection(displayID: 1, inventoryID: inventory.revision!, origin: .human)); for _ in 0..<5 { await settle() }
+        check(late.epoch != nil && late.currentDisplayID == 1 && lateCommits == 1 && late.state.failure == nil,
+              "a late look and a late start are tried again until the work screen streams; starts=\(lateDriver.starts), commits=\(lateCommits)")
+        await late.close()
+        let deadDriver = FakeCapture()
+        deadDriver.failStarts = .max
+        let dead = PeerStreamSession(driver: deadDriver, configuration: { .standard }, inventory: { inventory },
+                                     startRetryDelay: .zero)
+        dead.selectDisplay(DisplaySelection(displayID: 1, inventoryID: inventory.revision!, origin: .human)); for _ in 0..<5 { await settle() }
+        check(dead.epoch == nil && dead.state.failure != nil && deadDriver.starts == 1 + PeerStreamSession.startRetryLimit,
+              "a start that never answers is tried a bounded number of times, then reported; starts=\(deadDriver.starts)")
+        await dead.close()
 
         var latestConfig = HostConfig.standard
         let pendingDriver = FakeCapture()

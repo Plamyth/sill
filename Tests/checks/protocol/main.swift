@@ -372,9 +372,9 @@ check("kind 32 is clipboard; unused kinds 29–31 remain unknown",
       header(32)?.kind == .clipboard && [29, 30, 31].allSatisfy { header(UInt8($0))?.kind == .unknown })
 check("CCR audio packets (33) and upstream audio messages (43) decode to distinct kinds",
       header(33)?.kind == .audio && header(43)?.kind == .upstreamAudio)
-check("kind 45 is pen (the Pencil), 46 unknown (held for the camera, skipped), 47 the Desktop's next display, 50 cursorKind, 51 unknown",
+check("kind 45 is pen (the Pencil), 46 unknown (held for the camera, skipped), 47 the Desktop's next display, 50 cursorKind, 54 window presets",
       header(45)?.kind == .pen && header(46)?.kind == .unknown && header(47)?.kind == .nextDisplay
-      && header(50)?.kind == .cursorKind && header(51)?.kind == .unknown)
+      && header(50)?.kind == .cursorKind && header(51)?.kind == .macState && header(54)?.kind == .arrangeWindows)
 check("kinds 16 and 17 unchanged", header(16)?.kind == .hostSettings && header(17)?.kind == .changeSettings)
 check("caps: 1 MiB client, 4 KiB pairing, 32 MiB frames, 4 MiB other",
       StreamMessage.maxClientPayload == 1_048_576 && StreamMessage.maxPairingPayload == 4096

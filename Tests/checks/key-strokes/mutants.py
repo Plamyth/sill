@@ -381,6 +381,15 @@ MUTANTS = [
     ("Non-US # not one of them", ISO, "public static let usages: Set<UInt16> = [nonUSHash, nonUSBackslash]",
      "public static let usages: Set<UInt16> = [nonUSBackslash]"),
     ("the grave accent's usage taken for Non-US \\", ISO, "public static let nonUSBackslash: UInt16 = 0x64", "public static let nonUSBackslash: UInt16 = 0x35"),
+    # A Globe shortcut
+    ("the Globe's up carries fn", STROKES, "strokes.append(KeyStroke(virtualKey: globeKey, down: false, flags: held))", "strokes.append(KeyStroke(virtualKey: globeKey, down: false, flags: held | fn))"),
+    ("the companion's down without fn", STROKES, "strokes.append(KeyStroke(virtualKey: virtualKey, down: true, flags: held | fn))", "strokes.append(KeyStroke(virtualKey: virtualKey, down: true, flags: held))"),
+    ("the companion's up without fn", STROKES, "strokes.append(KeyStroke(virtualKey: virtualKey, down: false, flags: held | fn))", "strokes.append(KeyStroke(virtualKey: virtualKey, down: false, flags: held))"),
+    ("the Globe down without fn", STROKES, "var strokes = [KeyStroke(virtualKey: globeKey, down: true, flags: held | fn)]", "var strokes = [KeyStroke(virtualKey: globeKey, down: true, flags: held)]"),
+    ("the table's flags dropped", STROKES, "let held = before & ~fn", "let held: UInt64 = 0"),
+    ("the table's fn kept", STROKES, "let held = before & ~fn", "let held = before"),
+    ("the wrong key for the Globe", STROKES, "package static let globeKey: UInt16 = 63", "package static let globeKey: UInt16 = 59"),
+    ("the wrong flag for fn", STROKES, "package static let fn: UInt64 = 0x80_0000", "package static let fn: UInt64 = 0x40_0000"),
 ]
 caught = 0
 for name, rel, old, new in MUTANTS:

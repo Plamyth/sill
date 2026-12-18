@@ -58,6 +58,7 @@ final class CoordinatorFixture {
     var virtualDesktopShown = false
     func virtualDesktopViewport(_ v: Viewport, before: Viewport?, from id: ObjectIdentifier) {}
     var independentStreamsEnabled = false
+    var workScreen: Bool? = nil     // the app's adapter; none here, so the size is not remembered
     var peerStreams: [ObjectIdentifier: PeerFixture] = [:]
     var extendedDesktopEligible: Set<ObjectIdentifier> = []
     var routes: [ObjectIdentifier: Route] = [:]
@@ -128,17 +129,35 @@ final class FakeDisplay {
     var recoveries = 0
     var configured = 0
     var events: [String] = []
+    /// The work screen (WorkScreen): whether this fake Mac can make it, what it says, and how often it was asked.
+    var canWork = false
+    var workResult = true
+    var blockWork = false
+    var works = 0, unworks = 0
+    var workGate: CheckedContinuation<Void, Never>?
+    var publishedCount: () -> Int = { 0 }
+    var publishedAtWork: [Int] = []
     init(id: UInt32, dimensions: ExtendedDesktop.Dimensions, lost: @escaping @MainActor () -> Void) {
         self.id = id; self.dimensions = dimensions; self.lost = lost
     }
     var resource: ExtendedDesktop.Resource {
-        .init(id: id, waitUntilOnline: { await withCheckedContinuation { self.online = $0 } },
+        var r = ExtendedDesktop.Resource(id: id, waitUntilOnline: { await withCheckedContinuation { self.online = $0 } },
             configure: {
                 self.configured += 1
                 if self.blockConfiguration { await withCheckedContinuation { self.configuration = $0 } }
                 if self.configurationFails { throw TestFailure.configuration }
             }, isValid: { self.valid }, recoverWindows: { self.recoveries += 1; self.events.append("recover") },
             destroy: { self.destroys += 1; self.events.append("destroy") })
+        if canWork {
+            r.work = {
+                self.works += 1; self.events.append("work"); self.publishedAtWork.append(self.publishedCount())
+                if self.blockWork { await withCheckedContinuation { self.workGate = $0 } }
+                return self.workResult
+            }
+            r.unwork = { self.unworks += 1; self.events.append("unwork") }
+            r.settle = { self.events.append("settle") }
+        }
+        return r
     }
 }
 
@@ -150,9 +169,12 @@ final class Rig {
     var published: [UInt32?] = []
     var failures: [String] = []
     var throwOnCreate = false
+    var canWork = false
     lazy var desktop = ExtendedDesktop(makeDisplay: { dimensions, lost in
         if self.throwOnCreate { throw TestFailure.creation }
         let display = FakeDisplay(id: UInt32(self.displays.count + 100), dimensions: dimensions, lost: lost)
+        display.canWork = self.canWork
+        display.publishedCount = { self.published.count }
         self.displays.append(display)
         return display.resource
     }, publishID: { self.published.append($0) }, reportFailure: { self.failures.append($0) })

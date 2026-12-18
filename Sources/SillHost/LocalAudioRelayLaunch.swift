@@ -273,7 +273,6 @@ struct LocalAudioRelayInvocation {
 
 enum LocalAudioRelayLaunch {
     static let canonicalApp = URL(fileURLWithPath: "/Applications/CCR Sill.app", isDirectory: true)
-    static let designatedRequirement = "identifier \"com.ambrion.sillcanvas.mac\" and anchor apple generic and certificate leaf[subject.CN] = \"Apple Development: TAEWAN KANG (X6V8DN2VJ3)\" and certificate 1[field.1.2.840.113635.100.6.2.1]"
 
     static func validateInstalledRuntime() throws -> LocalAudioRelayInventory {
         try validateSignatureAndSelf()
@@ -325,7 +324,7 @@ enum LocalAudioRelayLaunch {
             throw LocalAudioRelayLaunchFailure.invalidPackage("실행 중인 앱 경로 불일치")
         }
         var requirement: SecRequirement?
-        try checked(SecRequirementCreateWithString(designatedRequirement as CFString, [], &requirement))
+        try checked(SecRequirementCreateWithString(PinnedSignature.designatedRequirement as CFString, [], &requirement))
         guard let requirement else { throw LocalAudioRelayLaunchFailure.signature(errSecCSReqInvalid) }
         var disk: SecStaticCode?
         try checked(SecStaticCodeCreateWithPath(canonicalApp as CFURL, [], &disk))
@@ -339,18 +338,7 @@ enum LocalAudioRelayLaunch {
         try checked(SecCodeCopyStaticCode(myself, [], &running))
         guard let running else { throw LocalAudioRelayLaunchFailure.signature(errSecCSInvalidObjectRef) }
         func identity(_ code: SecStaticCode) throws -> Data {
-            var designated: SecRequirement?
-            try checked(SecCodeCopyDesignatedRequirement(code, [], &designated))
-            var actual: CFData?, expected: CFData?
-            guard let designated else { throw LocalAudioRelayLaunchFailure.signature(errSecCSReqInvalid) }
-            try checked(SecRequirementCopyData(designated, [], &actual))
-            try checked(SecRequirementCopyData(requirement, [], &expected))
-            var dictionary: CFDictionary?
-            try checked(SecCodeCopySigningInformation(code, SecCSFlags(rawValue: kSecCSSigningInformation), &dictionary))
-            guard let info = dictionary as? [String: Any], actual == expected,
-                  info[kSecCodeInfoIdentifier as String] as? String == "com.ambrion.sillcanvas.mac",
-                  info[kSecCodeInfoTeamIdentifier as String] as? String == "ZPTXHJ866D",
-                  let hash = info[kSecCodeInfoUnique as String] as? Data else {
+            guard let hash = PinnedSignature.uniqueHash(of: code, pinned: requirement) else {
                 throw LocalAudioRelayLaunchFailure.invalidPackage("서명 식별자 또는 지정 요구사항 불일치")
             }
             return hash
