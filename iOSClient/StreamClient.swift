@@ -732,6 +732,9 @@ final class StreamClient: ObservableObject {
             revision: selectionRevision, epoch: sourceCatalogEpoch)
         pendingExtendedDesktop = pending
         viewport.extendedDesktopIntent = .request
+        // The work screen the Mac already keeps is reused, not made again: the request says so with the first viewport's
+        // native size (`extendedDesktop`, 1366×1024 pt on a 12.9-inch iPad).
+        if Self.workScreenSwitchOn { viewport.workScreen = true }
         let message = StreamMessage(kind: .viewport, timestamp: Date().timeIntervalSince1970,
             isKeyframe: false, payload: Wire.encode(viewport))
         let admission = extendedDesktopAdmission
@@ -758,6 +761,13 @@ final class StreamClient: ObservableObject {
             "확장 화면 응답이 지연되어 다시 연결합니다." :
             "확장 화면 응답을 확인하지 못했습니다. 다시 누르면 새로 요청합니다.")
         scheduleExtendedDesktopRecovery()
+        // The request gave up with nothing streaming: a display is picked anyway (the work screen itself when listed),
+        // never a black screen with no monitor chosen.
+        if extendedDesktopAttempts >= 3, active == .none, displaySelectionReady,
+           let pick = WorkScreenDefault.automaticPick(displays, wanted: true) {
+            PictureInPicture.log.notice("work screen: its request gave up with nothing streaming; display \(pick.id, privacy: .public) picked")
+            selectDisplay(pick)
+        }
     }
 
     private func suspendExtendedDesktopIntent() {
@@ -1722,7 +1732,8 @@ final class StreamClient: ObservableObject {
         if WorkScreenDefault.holdsMain(wanted: workScreenDefaultWanted, listed: extendedDesktopCandidate != nil,
                                        asked: workScreenDefaultAsked) {
             askDefaultWorkScreen()
-            return false
+            // Not selectable yet (the first viewport not out): the automatic pick below takes the work screen itself.
+            if workScreenDefaultAsked { return false }
         }
         #endif
         guard !Self.noAutoDesktop, automaticDisplaySelection == 1,
@@ -1740,11 +1751,11 @@ final class StreamClient: ObservableObject {
             chosen = displays.first { $0.id == remembered.displayID }
         } else {
             #if os(iOS)
-            let main = displays.filter { $0.isMain && $0.role == nil }
+            chosen = WorkScreenDefault.automaticPick(displays, wanted: workScreenDefaultWanted)
             #else
             let main = displays.filter(\.isMain)
-            #endif
             chosen = main.count == 1 ? main.first : nil
+            #endif
         }
         guard let chosen else { return false }
         return requestDisplay(chosen, origin: .automatic, ticket: ticket)

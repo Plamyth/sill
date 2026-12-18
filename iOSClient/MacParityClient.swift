@@ -91,4 +91,20 @@ enum WorkScreenDefault {
     static func holdsMain(wanted: Bool, listed: Bool, asked: Bool) -> Bool {
         wanted && listed && !asked
     }
+
+    /// The connection's automatic pick when nothing was remembered, never none while the Mac lists any display: the work
+    /// screen while it is wanted; else the one main monitor that is no device's own screen; else the work screen (a Mac
+    /// whose main display is the work screen, Host 486); else the one main display; else the first.
+    static func automaticPick(_ displays: [DisplayInfo], wanted: Bool) -> DisplayInfo? {
+        let work = displays.filter { $0.role == role }
+        let workScreen = work.count == 1 ? work.first : nil
+        if wanted, let workScreen { return workScreen }
+        let main = displays.filter { $0.isMain && $0.role == nil }
+        if main.count == 1 { return main.first }
+        let anyMain = displays.filter(\.isMain)
+        return workScreen ?? (anyMain.count == 1 ? anyMain.first : nil) ?? displays.first
+    }
+
+    /// The work screen's role in the Mac's display list.
+    static let role = "ipadExtendedDesktop"
 }

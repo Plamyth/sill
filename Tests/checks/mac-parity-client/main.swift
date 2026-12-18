@@ -177,5 +177,38 @@ do {
     }}}
 }
 
+// The automatic pick never leaves nothing picked (Host 486: the work screen is the Mac's main display).
+do {
+    let work = DisplayInfo(id: 9, name: "w", width: 2732, height: 2048, isMain: true, role: "ipadExtendedDesktop")
+    let workSide = DisplayInfo(id: 9, name: "w", width: 2732, height: 2048, isMain: false, role: "ipadExtendedDesktop")
+    let panel = DisplayInfo(id: 1, name: "p", width: 3024, height: 1964, isMain: true)
+    let panelSide = DisplayInfo(id: 1, name: "p", width: 3024, height: 1964, isMain: false)
+    let ext = DisplayInfo(id: 2, name: "e", width: 3840, height: 2160, isMain: false)
+    check(WorkScreenDefault.automaticPick([panelSide, work, ext], wanted: true) == work, "Host 486: the work screen, main, wanted")
+    check(WorkScreenDefault.automaticPick([panelSide, work, ext], wanted: false) == work, "Host 486: the work screen, main, even unwanted (no role-less main)")
+    check(WorkScreenDefault.automaticPick([panel, workSide, ext], wanted: true) == workSide, "the work screen beside the panel, wanted")
+    check(WorkScreenDefault.automaticPick([panel, workSide, ext], wanted: false) == panel, "unwanted: the panel")
+    check(WorkScreenDefault.automaticPick([panel, ext], wanted: true) == panel, "no work screen listed: the panel")
+    check(WorkScreenDefault.automaticPick([panelSide, ext], wanted: true) == panelSide, "no main at all: the first")
+    check(WorkScreenDefault.automaticPick([ext, panelSide], wanted: false) == ext, "no main at all: the first listed")
+    check(WorkScreenDefault.automaticPick([], wanted: true) == nil, "nothing listed: nothing")
+    check(WorkScreenDefault.automaticPick([panel, workSide, workSide], wanted: true) == panel, "two work screens: neither, the panel")
+    check(WorkScreenDefault.automaticPick([panelSide, ext, DisplayInfo(id: 3, name: "m", width: 1, height: 1, isMain: true, role: "other")], wanted: false)?.id == 3,
+          "a single main of another role beats the first listed")
+    let otherMain = DisplayInfo(id: 4, name: "o", width: 1, height: 1, isMain: true, role: "other")
+    check(WorkScreenDefault.automaticPick([otherMain, workSide], wanted: false) == workSide,
+          "no role-less main: the work screen before a main of another role")
+    var rng = SystemRandomNumberGenerator()
+    var ok = true
+    for _ in 0..<5_000 {
+        let n = Int.random(in: 0...5, using: &rng)
+        let list = (0..<n).map { DisplayInfo(id: UInt32($0), name: "", width: 1, height: 1, isMain: Bool.random(using: &rng),
+                                              role: [nil, nil, "ipadExtendedDesktop", "other"].randomElement(using: &rng)!) }
+        let pick = WorkScreenDefault.automaticPick(list, wanted: Bool.random(using: &rng))
+        if (pick == nil) != list.isEmpty || (pick.map { p in list.contains { $0 == p } } == false) { ok = false; break }
+    }
+    check(ok, "5,000 random lists: a pick whenever any display is listed, always one of them")
+}
+
 print("mac-parity-client: \(checks) checks, \(failures) failed")
 exit(failures == 0 ? 0 : 1)
