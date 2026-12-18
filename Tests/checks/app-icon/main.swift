@@ -214,14 +214,17 @@ func pngHeader(_ p: String) -> (width: Int, height: Int, depth: Int)? {
 // CCR: the original is CCR Sill's own icon, the asset catalog's AppIcon set; Packaging/AppIcon.icon stays Sill for Mac's.
 check("the original is the CCR icon set iOSClient/Assets.xcassets/AppIcon.appiconset",
       exists("iOSClient/Assets.xcassets/AppIcon.appiconset/Contents.json"))
-for choice in C.allCases where choice != C.standard {
+for choice in C.allCases {
     let doc = "Packaging/\(choice.iconName).icon"
-    let ref = pbx.split(separator: "\n").first { $0.contains("/* \(choice.iconName).icon */ = {isa = PBXFileReference;") }.map(String.init) ?? ""
-    check("\(doc) is in the project as an Icon Composer document at ../\(doc)",
-          ref.contains("lastKnownFileType = folder.iconcomposer.icon;") && ref.contains("path = ../\(doc);") && ref.contains("sourceTree = SOURCE_ROOT;"))
-    check("\(doc) is one of the app's resources", resourcesPhase.contains("/* \(choice.iconName).icon in Resources */"))
-    check("no asset catalog icon set takes \(choice.iconName)'s name from its document",
-          !exists("iOSClient/Assets.xcassets/\(choice.iconName).appiconset"))
+    // CCR: the original's document is Sill for Mac's only; the iPad app's original is the AppIcon set above.
+    if choice != C.standard {
+        let ref = pbx.split(separator: "\n").first { $0.contains("/* \(choice.iconName).icon */ = {isa = PBXFileReference;") }.map(String.init) ?? ""
+        check("\(doc) is in the project as an Icon Composer document at ../\(doc)",
+              ref.contains("lastKnownFileType = folder.iconcomposer.icon;") && ref.contains("path = ../\(doc);") && ref.contains("sourceTree = SOURCE_ROOT;"))
+        check("\(doc) is one of the app's resources", resourcesPhase.contains("/* \(choice.iconName).icon in Resources */"))
+        check("no asset catalog icon set takes \(choice.iconName)'s name from its document",
+              !exists("iOSClient/Assets.xcassets/\(choice.iconName).appiconset"))
+    }
     let json = (try? Data(contentsOf: URL(fileURLWithPath: path("\(doc)/icon.json"))))
         .flatMap { try? JSONSerialization.jsonObject(with: $0) as? [String: Any] }
     check("\(doc)/icon.json reads as an Icon Composer document (its groups)", (json?["groups"] as? [[String: Any]])?.isEmpty == false)
