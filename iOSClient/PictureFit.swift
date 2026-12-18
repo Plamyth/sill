@@ -61,6 +61,12 @@ enum PictureFit {
 
     // MARK: Filling the pane
 
+    /// Whether the picture fills its pane (`StreamClient.pictureFillPan`): the iPad's main scene, a Mac screen, on the
+    /// iPad's own screen. `role` is the Mac's display's role (the work screen's `ipadExtendedDesktop`), nil for a monitor.
+    static func fills(onIPad: Bool, mainScene: Bool, desktop: Bool, onExternalDisplay: Bool, role: String?) -> Bool {
+        onIPad && mainScene && desktop && !onExternalDisplay && role == nil
+    }
+
     /// How much of the pane's length the pointer must come within, at an edge of what shows, before the pan follows it
     /// (a tenth of the pane): inside it the picture stays where it is, so a tap in the middle never moves what was tapped.
     static let edgeBand: CGFloat = 0.1

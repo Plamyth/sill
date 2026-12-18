@@ -7720,10 +7720,10 @@ final class StreamClient: ObservableObject {
     /// Main thread.
     var pictureFillPan: PicturePan? {
         #if os(iOS)
-        guard UIDevice.current.userInterfaceIdiom == .pad, !isSecondaryScene, active == .desktop,
-              displayView.externalScreenID == nil else { return nil }
         let role = activeDisplayID.flatMap { id in displays.first { $0.id == id } }?.role
-        guard role == nil else { return nil }
+        guard PictureFit.fills(onIPad: UIDevice.current.userInterfaceIdiom == .pad, mainScene: !isSecondaryScene,
+                               desktop: active == .desktop, onExternalDisplay: displayView.externalScreenID != nil,
+                               role: role) else { return nil }
         var pan = picturePan
         pan.fit = edgeFit.amount
         return pan

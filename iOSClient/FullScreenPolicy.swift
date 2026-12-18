@@ -461,7 +461,7 @@ enum FullScreenPolicy {
     /// An iPhone: the left edge, its swipe in. An iPad (build 112): the bottom edge, where the Mac's Dock is: a
     /// finger along it is the Mac's (DockScrub), and iPadOS's own Dock and home swipe come at the second swipe. The
     /// top stays the system's: Control Center and the notifications come at once, and two fingers bring the menu in.
-    enum SystemEdge: Hashable { case leading, bottom }
+    enum SystemEdge: Hashable { case leading, top, bottom }
     static func deferredEdges(hidden: Bool, onIPad: Bool) -> Set<SystemEdge> {
         guard hidden else { return [] }
         return onIPad ? [.bottom] : [.leading]

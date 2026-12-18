@@ -494,7 +494,11 @@ do {
 
 // MARK: - The system's edges while the menu is away (build 112)
 
-check(FullScreenPolicy.deferredEdges(hidden: true, onIPad: true) == [.bottom], "an iPad defers its bottom edge (the Mac's Dock), not the left or the top")
+// The top too (build 117's field report: two fingers from the top rarely brought the menu in): a top edge left to iPadOS
+// is the system's first (UIKit's preferredScreenEdgesDeferringSystemGestures), so Notification Center and Control Center
+// take or hold the strokes that start there, the two-finger menu swipe's and the Mac's own top swipes (MacEdgeSwipe).
+check(FullScreenPolicy.deferredEdges(hidden: true, onIPad: true) == [.top, .bottom],
+      "an iPad defers its top edge (Sill's menu, the Mac's menu bar and Control Center) and its bottom edge (the Mac's Dock), not the left")
 check(FullScreenPolicy.deferredEdges(hidden: true, onIPad: false) == [.leading], "an iPhone defers its left edge, its swipe in")
 check(FullScreenPolicy.deferredEdges(hidden: false, onIPad: true).isEmpty && FullScreenPolicy.deferredEdges(hidden: false, onIPad: false).isEmpty,
       "with the menu shown nothing is deferred")

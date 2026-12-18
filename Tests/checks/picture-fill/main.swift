@@ -229,5 +229,32 @@ do {
     }
 }
 
-if failures == 0 { print("PASS picture fill: \(checks) checks (rects, round trip, both ends reach the edges, band, same shape, letterbox without a pan, random walks)") }
+// The work screen (build 117: the Mac's 4:3 virtual display made its main display, role ipadExtendedDesktop) fills the
+// iPad's main scene as a monitor does. The fill is what the one-finger edge swipes (MacEdgeSwipe: the menu bar, Control
+// Center, Notification Center) hang on (InputOverlay's `fillPan`), so a work screen that did not fill had none of them.
+do {
+    func fills(onIPad: Bool = true, mainScene: Bool = true, desktop: Bool = true, external: Bool = false, role: String? = nil) -> Bool {
+        PictureFit.fills(onIPad: onIPad, mainScene: mainScene, desktop: desktop, onExternalDisplay: external, role: role)
+    }
+    check(fills(), "a monitor fills the iPad's main scene")
+    check(fills(role: "ipadExtendedDesktop"), "the work screen fills the iPad's main scene too: its edge swipes are on")
+    check(!fills(onIPad: false) && !fills(onIPad: false, role: "ipadExtendedDesktop"), "an iPhone's picture is letterboxed")
+    check(!fills(mainScene: false) && !fills(mainScene: false, role: "ipadExtendedDesktop"), "the second scene's picture is letterboxed")
+    check(!fills(desktop: false) && !fills(desktop: false, role: "ipadExtendedDesktop"), "a window's picture is letterboxed")
+    check(!fills(external: true) && !fills(external: true, role: "ipadExtendedDesktop"), "a screen on an external display is letterboxed")
+    // Filling changes nothing of how the work screen is drawn: its 2732 × 2048 pixels are the 1366 × 1024 pt pane at 2x.
+    let work = CGSize(width: 2732, height: 2048)
+    let letterbox = PictureFit.rect(in: ipad, videoSize: work, screenScale: 2)
+    for pan in pans {
+        for fit in [CGFloat(0), 0.5, 1] {
+            var p = pan; p.fit = fit
+            let r = PictureFit.rect(in: ipad, videoSize: work, screenScale: 2, pan: p)
+            check(near(r.minX, letterbox.minX) && near(r.minY, letterbox.minY) && near(r.width, letterbox.width) && near(r.height, letterbox.height)
+                  && near(r.width, ipad.width) && near(r.height, ipad.height), "the work screen filled is the pane itself \(p): \(r)")
+        }
+        check(PictureFit.follow(pan, cursor: CGPoint(x: 0.99, y: 0.01), in: ipad, videoSize: work) == pan, "the work screen never pans")
+    }
+}
+
+if failures == 0 { print("PASS picture fill: \(checks) checks (rects, round trip, both ends reach the edges, band, same shape, letterbox without a pan, random walks, the work screen fills)") }
 else { print("\(failures) of \(checks) FAILED"); exit(1) }
