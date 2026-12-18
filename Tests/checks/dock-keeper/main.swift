@@ -16,12 +16,14 @@ final class World {
     var record: DockKeeper.Record?
     var dockWrites: [Bool] = []
     var failDockWrite = false, failRecordStore = false, failRecordClear = false, failRead = false
+    /// A write that reports failure although the Dock took it (a read-back that came too late).
+    var dockTakesFailedWrite = false
     func keeper() -> DockKeeper {
         DockKeeper(
             readAutohide: { self.failRead ? nil : self.autohide },
             writeAutohide: { on in
                 self.dockWrites.append(on)
-                if self.failDockWrite { return false }
+                if self.failDockWrite { if self.dockTakesFailedWrite { self.autohide = on }; return false }
                 self.autohide = on; return true
             },
             loadRecord: { self.record },
@@ -44,19 +46,47 @@ do {
     check(k.apply(clients: 0) == .unchanged && w.dockWrites == [false, true], "a repeat of the restore writes nothing")
 }
 
-// A Dock already shown: nothing written, nothing recorded, nothing restored (the user may turn autohide on meanwhile).
+// A Dock already shown: nothing written, nothing recorded, nothing restored.
 do {
     let w = World(); w.autohide = false; let k = w.keeper()
     check(k.apply(clients: 1) == .unchanged && w.record == nil && w.dockWrites.isEmpty, "shown Dock left alone")
-    w.autohide = true      // the user hides it while connected: not ours to undo at the end
-    check(k.apply(clients: 0) == .unchanged && w.autohide == true, "restore without a record does not touch the Dock")
+    check(k.apply(clients: 0) == .unchanged && w.autohide == false && w.dockWrites.isEmpty, "restore without a record does not touch the Dock")
 }
 
-// The user shows the Dock again while connected, then another device joins: their choice is not undone.
+// 2026-12-18 user decision: while a device is connected the Dock is shown, whatever hides it meanwhile. A Dock that
+// was shown at the start and is hidden later is held from then on, and comes back hidden, as it was last.
+do {
+    let w = World(); w.autohide = false; let k = w.keeper()
+    _ = k.apply(clients: 1)
+    w.autohide = true
+    check(k.apply(clients: 1) == .holding && w.autohide == false && w.record == .init(originalAutohide: true), "hidden later: held")
+    check(k.apply(clients: 0) == .restored && w.autohide == true && w.record == nil, "and back hidden at the end")
+}
+
+// Hidden again while holding (the user, System Settings, the OS): the next call, another device or the host's
+// two-second look, shows it again; the record keeps the value from before the first device.
 do {
     let w = World(); let k = w.keeper(); _ = k.apply(clients: 1)
     w.autohide = true
-    check(k.apply(clients: 2) == .unchanged && w.autohide == true && w.dockWrites == [false], "a second device does not undo the user's choice")
+    check(k.apply(clients: 2) == .reshown && w.autohide == false && w.dockWrites == [false, false], "a hidden Dock is shown again: \(w.dockWrites)")
+    check(w.record == .init(originalAutohide: true), "the original is the one from before the first device")
+    check(k.apply(clients: 2) == .unchanged && w.dockWrites == [false, false], "a repeat writes nothing")
+    w.autohide = true; w.failDockWrite = true
+    if case .failed = k.apply(clients: 1) {} else { check(false, "a re-show that does not take is a failure") }
+    check(w.record == .init(originalAutohide: true), "a failed re-show keeps the record")
+    w.failDockWrite = false
+    check(k.apply(clients: 1) == .reshown && w.autohide == false, "the next look shows it")
+    check(k.apply(clients: 0) == .restored && w.autohide == true && w.record == nil, "the last device puts the user's value back")
+}
+
+// The Dock's read-back came too late: the write says it failed, yet the Dock reads shown. The record stays, so
+// the Dock still comes back hidden at the end.
+do {
+    let w = World(); w.failDockWrite = true; w.dockTakesFailedWrite = true; let k = w.keeper()
+    if case .failed = k.apply(clients: 1) {} else { check(false, "a write that says it failed is a failure") }
+    check(w.autohide == false && w.record == .init(originalAutohide: true), "a Dock that changed keeps its record")
+    w.failDockWrite = false; w.dockTakesFailedWrite = false
+    check(k.apply(clients: 0) == .restored && w.autohide == true, "and comes back hidden")
 }
 
 // A crash or a quit with a device connected: the record survives, the next launch (no clients) restores.

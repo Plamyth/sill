@@ -154,6 +154,7 @@ final class FakeDisplay {
                 return self.workResult
             }
             r.unwork = { self.unworks += 1; self.events.append("unwork") }
+            r.settle = { self.events.append("settle") }
         }
         return r
     }

@@ -7309,6 +7309,8 @@ package final class StreamCoordinator {
                     self.server.broadcast(StreamMessage(kind: .macState, timestamp: Date().timeIntervalSince1970,
                                                         isKeyframe: false, payload: Wire.encode(state)))
                 }
+                // H1: a Dock hidden while a device is connected (the user, System Settings, the OS) is shown again.
+                if tick % 8 == 0, self.catalog.clientCount > 0 { self.dockKeeper?.apply(clients: self.catalog.clientCount).say() }
                 tick += 1
                 try? await Task.sleep(nanoseconds: 250_000_000)
             }

@@ -614,6 +614,7 @@ struct Checks {
             expect(kept.displays.count == 1 && kept.displays[0].works == 1 && kept.displays[0].unworks == 0 && kd.displayID == 100,
                    "the iPad back: the same display, no arrangement made again")
             expect(kd.workRequesters == [aid] && kd.holdsWorkScreen, "it holds the work screen again")
+            expect(kept.displays[0].events.last == "settle", "and the Dock is brought to it: \(kept.displays[0].events)")
             kd.release(aid)
             kd.request(bid); kd.updateViewport(native, for: bid)
             expect(kept.displays[0].events.suffix(3) == ["unwork", "recover", "destroy"], "a device that does not ask for the work screen gets the displays back")

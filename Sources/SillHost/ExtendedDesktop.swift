@@ -43,6 +43,8 @@ final class ExtendedDesktop {
         var work: (@MainActor () async -> Bool)? = nil
         /// Puts the displays back as the user had them. Idempotent; called before the windows are recovered.
         var unwork: (@MainActor () -> Void)? = nil
+        /// Brings the Dock to the main display (DockKeeper.Placer) when a kept work screen is taken back as it was.
+        var settle: (@MainActor () -> Void)? = nil
     }
 
     private(set) var requesters: Set<ObjectIdentifier> = []
@@ -104,6 +106,7 @@ final class ExtendedDesktop {
                 kept = nil
                 grace?.cancel(); grace = nil
                 print("Work screen: an iPad came back; it takes the work screen as it was.")
+                resource?.settle?()     // the Dock to it, as when the work screen is made
                 return
             case .rebuild:
                 self.dimensions = nil
@@ -295,6 +298,7 @@ extension ExtendedDesktop {
                     keeper.apply(virtual: nil).say()
                     Self.settleDock(dock)
                 }
+                resource.settle = { Self.settleDock(dock) }
             }
             return resource
         }, publishID: { [weak catalog] in catalog?.setExtendedDesktopDisplay($0) },
