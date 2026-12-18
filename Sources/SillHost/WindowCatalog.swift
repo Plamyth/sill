@@ -251,10 +251,6 @@ final class WindowCatalog {
 
     /// Window list and thumbnails, while a client is connected.
     static let pollInterval: Duration = .seconds(2)
-    /// A window whose `WindowInfo` (title, app, size) has not changed since its last thumbnail,
-    /// and which is not the active source, is re-shot only this often. Most windows on a Mac are
-    /// static; re-screenshotting them every pass is the bulk of the catalog's cost in use.
-    static let staticThumbnailInterval: Duration = .seconds(6)
 
     private var seenOrder: [UInt32] = []
     private var icons: [String: Data] = [:]
@@ -783,10 +779,12 @@ final class WindowCatalog {
                                        name: VirtualStage.screen(for: id)?.localizedName)
     }
 
-    /// Thumbnail cadence, per window: every pass (2 s) if its `WindowInfo` changed since its last
-    /// thumbnail or it is the active source; otherwise every `staticThumbnailInterval` (6 s), which
-    /// still catches content changing inside a window of fixed size and title. A window is
-    /// stamped before the capture, so one that fails to capture also backs off to 6 s.
+    /// Thumbnail cadence, per window: due every pass (2 s) if its `WindowInfo` changed since its last
+    /// thumbnail or it is the active source; otherwise every `ThumbnailPace.staticInterval` (6 s), which
+    /// still catches content changing inside a window of fixed size and title. At most
+    /// `ThumbnailPace.perPass` captures a pass, and the pass ends at the first that fails: a burst of
+    /// captures made tccd refuse Sill and show macOS's Screen Recording alert (ThumbnailPace). A window
+    /// is stamped before the capture, so one that fails to capture also backs off to 6 s.
     private func refreshThumbnails() async {
         guard !Self.screenless else { return }      // TEST ONLY: no captures either
         // 2× the 104×66 pt tile in the client's bar. Fit each window's aspect inside that box.
@@ -794,11 +792,16 @@ final class WindowCatalog {
         let now = ContinuousClock.now
         let infoByID = Dictionary(uniqueKeysWithValues: infos.map { ($0.id, $0) })
         thumbStamps = thumbStamps.filter { infoByID[$0.key] != nil }      // forget closed windows
-        for w in windows {
+        let paced = windows.compactMap { w -> ThumbnailPace.Window? in
+            guard let info = infoByID[w.windowID] else { return nil }
+            let stamp = thumbStamps[w.windowID]
+            return ThumbnailPace.Window(id: w.windowID, age: stamp.map { CatalogLook.seconds(now - $0.at) },
+                                        changed: stamp.map { $0.info.withoutFrame != info.withoutFrame } ?? false)
+        }
+        let byID = Dictionary(windows.map { ($0.windowID, $0) }, uniquingKeysWith: { first, _ in first })
+        for id in ThumbnailPace.pick(paced, active: activeWindowID) {
             if Task.isCancelled || withholding { return }   // locked meanwhile: no more captures
-            guard let info = infoByID[w.windowID] else { continue }
-            if let stamp = thumbStamps[w.windowID], stamp.info.withoutFrame == info.withoutFrame, w.windowID != activeWindowID,
-               now - stamp.at < Self.staticThumbnailInterval { continue }
+            guard let w = byID[id], let info = infoByID[id] else { continue }
             thumbStamps[w.windowID] = (info, now)
             let sf = min(box.width / w.frame.width, box.height / w.frame.height)
             let config = SCStreamConfiguration()
@@ -806,8 +809,8 @@ final class WindowCatalog {
             config.height = max(2, Int(w.frame.height * sf))
             config.showsCursor = false
             let filter = SCContentFilter(desktopIndependentWindow: w)
-            guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config),
-                  let jpeg = Self.jpeg(image, quality: 0.6) else { continue }
+            guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) else { return }
+            guard let jpeg = Self.jpeg(image, quality: 0.6) else { continue }
             // Locked while it was taken: dropped (the unlock takes every thumbnail afresh).
             if withholding { return }
             onThumbnail?(w.windowID, jpeg)
