@@ -71,6 +71,13 @@ final class PictureInPicture: NSObject {
                     return
                 }
                 self.logSnapshot(when)
+                // Stage Manager: iOS's automatic start finds every condition met and still starts nothing,
+                // so as Sill reaches the background, ask for it.
+                if name == UIApplication.didEnterBackgroundNotification, self.offered,
+                   let c = self.controller, c.isPictureInPicturePossible, !c.isPictureInPictureActive {
+                    Self.trace("pip: asked to start as Sill reached the background")
+                    c.startPictureInPicture()
+                }
             })
         }
     }
