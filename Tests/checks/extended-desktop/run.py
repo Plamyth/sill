@@ -71,6 +71,10 @@ assert 'extendedDesktopControl: synthetic ? nil : 1' in block(coordinator, 'priv
 viewport_case = coordinator.split('case .viewport:', 1)[1].split('case .pairingWanted:', 1)[0]
 assert viewport_case.index('updateExtendedDesktopViewport(v, from: connection)') < viewport_case.index('viewport = v')
 assert 'extendedDesktop.checkDisplay()' in block(coordinator, 'private func displaysChanged(')
+for method in ['private func updateExtendedDesktopViewport(', 'private func requestExtendedDesktop(']:
+    body = block(coordinator, method)
+    assert body.index('extendedDesktop.setWork(') < body.index('extendedDesktop.updateViewport('), method
+assert 'old?.unwork?()' in block(desktop, 'private func retire(') and block(desktop, 'private func retire(').index('old?.unwork?()') < block(desktop, 'private func retire(').index('old?.recoverWindows()')
 assert 'ownedID: extendedDesktopID' in block(catalog, 'private func updateDisplays(')
 assert 'id == extendedDesktopID ? ExtendedDesktop.name' in block(catalog, 'private func updateDisplays(')
 assert 'catalog?.setExtendedDesktopDisplay($0)' in desktop

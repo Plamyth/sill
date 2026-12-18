@@ -129,6 +129,12 @@ list.macParity = MacParity.all
 let again = Wire.decode(WindowList.self, from: Wire.encode(list))
 check(again?.macParity == MacParity.all && again?.windows.first?.frame == back, "names and frames round trip")
 check(MacParity.all.allSatisfy { MacParity.has($0, in: again?.macParity) } && !MacParity.has("something else", in: again?.macParity), "has")
+// The work screen: asked for by a viewport key an older host skips, answered only by a host that names it.
+check(MacParity.all.contains(MacParity.workScreen) && MacParity.workScreen == "workScreen", "the work screen has its name")
+let asking = Viewport(width: 1366, height: 1024, scale: nil, workScreen: true)
+check(Wire.decode(Viewport.self, from: Wire.encode(asking))?.workScreen == true, "a viewport that asks round trips")
+check(Wire.decode(Viewport.self, from: Wire.encode(Viewport(width: 1366, height: 1024, scale: nil)))?.workScreen == nil, "a viewport that does not ask says nothing")
+check(Wire.decode(Viewport.self, from: Data(#"{"width":1366,"height":1024}"#.utf8))?.workScreen == nil, "an older device's viewport asks for nothing")
 check(WindowInfo(id: 1, title: "", appName: "", bundleID: "", width: 1, height: 1, frame: back).withoutFrame ==
       WindowInfo(id: 1, title: "", appName: "", bundleID: "", width: 1, height: 1), "a moved window is the same window for a thumbnail")
 // A device's Globe key, which an older host cannot decode (so a device sends it only to a host that names globeKey).

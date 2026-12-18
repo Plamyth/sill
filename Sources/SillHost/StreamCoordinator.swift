@@ -85,6 +85,11 @@ package final class StreamCoordinator {
     var nativeAudioBindingAuthorized: ((Data, PrivacyAudioScope) -> Bool)?
     /// H1 (DockKeeper): the Mac's Dock stays shown while a device is connected. Nil for the CLI and a test host.
     private let dockKeeper: DockKeeper?
+    /// The iPad's own-size screen becomes the Mac's main display while an iPad that asked is connected (WorkScreen). Nil
+    /// for the CLI and a test host, which leave it an extra display.
+    private let workScreen: WorkScreen?
+    /// The private virtual display API is all there, so a Mac may name the work screen in its window list. Read once.
+    private lazy var virtualDisplayAPIPresent = VirtualDisplay.checkPrivateAPI().isEmpty
     private var physicalAudioRoutesRetired = false
     private var localAudioReturnDrained = false
     private lazy var audioHardwareRoutes = AudioHardwareRoutes()
@@ -158,7 +163,7 @@ package final class StreamCoordinator {
     /// Every display Sill makes (SillDisplays, docs/virtual-desktop-plan.md §9): the stage's and the Desktop's.
     let displays: SillDisplays
     let stage: VirtualStage
-    private lazy var extendedDesktop = ExtendedDesktop(catalog: catalog)
+    private lazy var extendedDesktop = ExtendedDesktop(catalog: catalog, workScreen: workScreen)
     private var extendedDesktopEligible: Set<ObjectIdentifier> = []
     private var extendedDesktopViewports: [ObjectIdentifier: ExtendedDesktop.Dimensions] = [:]
     /// What the menu bar app shows. Written here, at the moment things happen; never read back.
@@ -752,7 +757,8 @@ package final class StreamCoordinator {
     package init(config: HostConfig, synthetic: Bool = false, appKitLoop: Bool, remote: RemoteAccess? = nil,
                  homePairing: Bool = false, testHooks: Bool = true, hostVersion: String? = nil,
                  microphoneOwner: (any HostMicrophoneOriginalOwner)? = nil,
-                 audioPrivacy: HostAudioPrivacy? = nil, displayGuard: Bool = false, dockKeeper: DockKeeper? = nil) throws {
+                 audioPrivacy: HostAudioPrivacy? = nil, displayGuard: Bool = false, dockKeeper: DockKeeper? = nil,
+                 workScreen: WorkScreen? = nil) throws {
         var config = config.validated()
         if !appKitLoop { config.virtualDisplay = false }
         self.config = config
@@ -764,6 +770,9 @@ package final class StreamCoordinator {
         self.dockKeeper = synthetic ? nil : dockKeeper
         // A record a crash or a force quit left (a device was connected): the Dock goes back as the user had it.
         self.dockKeeper?.apply(clients: 0).say()
+        self.workScreen = synthetic || !appKitLoop ? nil : workScreen
+        // The same for the displays: a record a crash left puts them back as the user had them.
+        self.workScreen?.apply(virtual: nil).say()
         microphoneReceiver = HostMicrophoneReceiver(provider: synthetic ? nil : microphoneOwner)
         let env = ProcessInfo.processInfo.environment
         let path = PointerTestHooks.pointerPath(synthetic: synthetic, environment: env)
@@ -5393,6 +5402,7 @@ package final class StreamCoordinator {
         guard !independentStreamsEnabled else { return }
         extendedDesktop.request(id)
         if let dimensions = extendedDesktopViewports[id] {
+            extendedDesktop.setWork(dimensions.work, for: id)
             extendedDesktop.updateViewport(dimensions, for: id)
         }
     }
@@ -5417,6 +5427,7 @@ package final class StreamCoordinator {
         guard !independentStreamsEnabled || extendedDesktop.requesters.contains(id),
               let dimensions = extendedDesktopViewports[id] ?? ExtendedDesktop.Dimensions(viewport: viewport) else { return }
         extendedDesktopViewports[id] = dimensions
+        extendedDesktop.setWork(viewport.workScreen == true, for: id)
         extendedDesktop.updateViewport(dimensions, for: id)
     }
 
@@ -7369,7 +7380,10 @@ package final class StreamCoordinator {
         list.pinch = Pinch.generation
         // What this Mac gives for an iPad to feel like its own screen (MacParity). Text focus needs Accessibility,
         // which is asked for elsewhere, never here; without it that one part is left out.
-        list.macParity = synthetic ? nil : MacParity.all.filter { $0 != MacParity.textFocus || AXIsProcessTrusted() }
+        list.macParity = synthetic ? nil : MacParity.all.filter {
+            ($0 != MacParity.textFocus || AXIsProcessTrusted())
+                && ($0 != MacParity.workScreen || (workScreen != nil && virtualDisplayAPIPresent))
+        }
         // This host repeats a device's held key (KeyRepeat), so a device sends it a hardware keyboard's
         // characters as keys.
         list.keyRepeat = KeyRepeat.generation

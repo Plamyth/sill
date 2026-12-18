@@ -18,9 +18,13 @@ public enum MacParity {
     public static let zoomState = "zoomState"
     /// The host takes kind 52 and answers with kind 53.
     public static let screenshot = "screenshot"
+    /// The host makes the screen the iPad's own pixels (`Viewport.extendedDesktop`) the Mac's main display, with the
+    /// built-in panel mirroring it, for a viewport that says `workScreen`. A device asks for it only of a host that
+    /// names this; the host that does not (Host 256) shows the Mac's own screen as before.
+    public static let workScreen = "workScreen"
 
     /// Every name this build takes, in the order a host lists them.
-    public static let all = [windowFrames, globeKey, textFocus, zoomState, screenshot]
+    public static let all = [windowFrames, globeKey, textFocus, zoomState, screenshot, workScreen]
 
     /// Whether a window list's `macParity` names `feature`; nil (every host before) names none.
     public static func has(_ feature: String, in list: [String]?) -> Bool { list?.contains(feature) ?? false }

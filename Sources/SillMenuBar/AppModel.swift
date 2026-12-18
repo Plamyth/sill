@@ -29,6 +29,8 @@ final class AppModel {
     /// H1: only the branded production app keeps the Dock shown (as `audioPrivacy`: the CLI and a test host stay inert).
     @ObservationIgnored private lazy var dockKeeper: DockKeeper? = Self.bundled && Bundle.main.bundleIdentifier == "com.ambrion.sillcanvas.mac"
         && Bundle.main.bundleURL.path == "/Applications/CCR Sill.app" && !synthetic ? DockKeeper.live(defaults: .standard) : nil
+    /// The iPad's own-size screen as the work screen: the production app only, as the Dock's keeper.
+    @ObservationIgnored private lazy var workScreen: WorkScreen? = dockKeeper != nil ? WorkScreen.live(defaults: .standard) : nil
     /// The coordinator could not be created (the listener refused its parameters). Shown in the
     /// menu; the app keeps running so the user can read it and quit.
     private(set) var startupError: String?
@@ -162,7 +164,7 @@ final class AppModel {
                                               homePairing: true, testHooks: !Self.bundled,
                                               hostVersion: SillVersion(Self.version) != nil ? Self.version : nil,
                                               microphoneOwner: microphoneOwner, audioPrivacy: audioPrivacy, displayGuard: Self.bundled,
-                                              dockKeeper: dockKeeper) }
+                                              dockKeeper: dockKeeper, workScreen: workScreen) }
                 c.keepRunningOnListenerFailure()
                 coordinator = c
                 await c.startAudioForwarding()

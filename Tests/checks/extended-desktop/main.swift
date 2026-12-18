@@ -566,6 +566,66 @@ struct Checks {
         expect(!ExtendedDesktop.ownsWindow(CGRect(x: 1450, y: 20, width: 80, height: 80), bounds: bounds), "physical-centered overlapping window is never recovered")
         expect(ExtendedDesktop.ownsWindow(CGRect(x: 1500, y: 20, width: 200, height: 100), bounds: bounds), "desktop-centered window may be recovered")
         expect(!ExtendedDesktop.ownsWindow(.zero, bounds: bounds), "empty window is never recovered")
+        // The work screen (WorkScreen): wanted by a device's viewport, made before the display is published, undone when the last
+        // device that wanted it goes, and never able to fail the display.
+        do {
+            let off = Rig(), od = off.desktop
+            off.canWork = true
+            od.request(aid); od.updateViewport(native, for: aid); await online(off.displays[0])
+            expect(off.displays[0].works == 0 && od.displayID == 100, "no device asked: the display stays an extra screen")
+            od.release(aid)
+            expect(off.displays[0].events == ["unwork", "recover", "destroy"], "the displays are put back before the windows are recovered and the display goes")
+
+            let on = Rig(), wd = on.desktop
+            on.canWork = true
+            wd.request(aid); wd.setWork(true, for: aid); wd.updateViewport(native, for: aid)
+            await online(on.displays[0])
+            expect(on.displays[0].works == 1 && on.displays[0].publishedAtWork == [0], "made once, before the display is published")
+            expect(wd.displayID == 100 && wd.phase == .ready, "ready and published after it")
+            wd.setWork(true, for: aid)
+            expect(on.displays[0].works == 1 && on.displays[0].unworks == 0, "asking again changes nothing")
+            wd.request(bid); wd.setWork(false, for: bid)
+            expect(wd.workRequesters == [aid], "a device that did not ask does not hold it")
+            wd.setWork(true, for: cid)
+            expect(wd.workRequesters == [aid], "a device that is not connected cannot ask")
+            wd.setWork(false, for: aid)
+            expect(on.displays[0].unworks == 1 && wd.displayID == 100, "the last device that asked gone: displays back, the picture stays")
+            wd.setWork(true, for: bid)
+            await settle()
+            expect(on.displays[0].works == 2, "asked later: made in place")
+            wd.release(bid)
+            expect(on.displays[0].unworks == 2 && wd.displayID == 100, "the one that asked leaves: displays back, the other device keeps its picture")
+            wd.release(aid)
+            expect(on.displays[0].events.suffix(3) == ["unwork", "recover", "destroy"], "the last device leaving puts the displays back first")
+            expect(wd.workRequesters.isEmpty && wd.phase == .idle, "nothing is held after the last device")
+
+            let failing = Rig(), fd = failing.desktop
+            failing.canWork = true
+            fd.request(aid); fd.setWork(true, for: aid); fd.updateViewport(native, for: aid)
+            failing.displays[0].workResult = false
+            await online(failing.displays[0])
+            expect(fd.phase == .ready && fd.displayID == 100, "a work screen that cannot be made leaves an extra screen, not a failure")
+            fd.shutdown()
+            expect(failing.displays[0].events.suffix(3) == ["unwork", "recover", "destroy"] && fd.workRequesters.isEmpty, "quitting puts the displays back")
+
+            let gone = Rig(), gd = gone.desktop
+            gone.canWork = true
+            gd.request(aid); gd.setWork(true, for: aid); gd.updateViewport(native, for: aid)
+            gone.displays[0].blockWork = true
+            await online(gone.displays[0])
+            expect(gone.displays[0].works == 1 && gd.displayID == nil, "not published while it is being made")
+            gd.setWork(false, for: aid)
+            gone.displays[0].workGate?.resume(); gone.displays[0].workGate = nil
+            await settle()
+            expect(gone.displays[0].unworks == 1 && gd.displayID == 100, "asked and withdrawn while it was made: put back, then published")
+
+            let lostRig = Rig(), ld = lostRig.desktop
+            lostRig.canWork = true
+            ld.request(aid); ld.setWork(true, for: aid); ld.updateViewport(native, for: aid)
+            await online(lostRig.displays[0])
+            lostRig.displays[0].lost()
+            expect(lostRig.displays[0].events.suffix(3) == ["unwork", "recover", "destroy"], "a display the system took away puts the displays back")
+        }
         print("Extended desktop: \(assertions) assertions passed. Pure policy/lifecycle and extracted coordinator/catalog methods only.")
     }
 }

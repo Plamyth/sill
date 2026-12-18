@@ -41,6 +41,11 @@ public struct Viewport: Codable, Hashable {
     public var extendedDesktop: ExtendedDesktopSize?
     /// A button's resource intent, independent of display selection. nil leaves ownership alone.
     public var extendedDesktopIntent: ExtendedDesktopIntent?
+    /// The device wants the extended desktop to be the Mac's working screen while it is connected: the main display,
+    /// with the built-in panel mirroring it (docs/ccr-ipad-mac-parity-plan.md). Sent only to a host that names
+    /// `MacParity.workScreen`; a host from before skips the key, so nothing changes for it. nil or false leaves the
+    /// Mac's displays alone.
+    public var workScreen: Bool?
 
     public enum ExtendedDesktopIntent: String, Codable, Hashable {
         case request, release
@@ -73,10 +78,12 @@ public struct Viewport: Codable, Hashable {
 
     public init(width: Double, height: Double, scale: Double?, localCursor: Bool? = nil, fps: Int? = nil,
                 room: ViewportRoom? = nil, screen: ViewportScreen? = nil,
-                extendedDesktop: ExtendedDesktopSize? = nil, extendedDesktopIntent: ExtendedDesktopIntent? = nil) {
+                extendedDesktop: ExtendedDesktopSize? = nil, extendedDesktopIntent: ExtendedDesktopIntent? = nil,
+                workScreen: Bool? = nil) {
         self.width = width; self.height = height; self.scale = scale; self.localCursor = localCursor; self.fps = fps
         self.extendedDesktop = extendedDesktop
         self.extendedDesktopIntent = extendedDesktopIntent
+        self.workScreen = workScreen
         self.room = room
         self.screen = screen
     }
