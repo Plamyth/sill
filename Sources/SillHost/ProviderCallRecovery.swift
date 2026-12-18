@@ -13,7 +13,7 @@ enum ProviderCallRecovery {
                       let bundle = Bundle(url: url), bundle.bundleIdentifier == "com.ambrion.sillcanvas.mac" else { return false }
                 var requirement: SecRequirement?
                 var code: SecStaticCode?
-                guard SecRequirementCreateWithString(LocalAudioRelayLaunch.designatedRequirement as CFString, [], &requirement) == errSecSuccess,
+                guard SecRequirementCreateWithString(PinnedSignature.designatedRequirement as CFString, [], &requirement) == errSecSuccess,
                       let requirement, SecStaticCodeCreateWithPath(url as CFURL, [], &code) == errSecSuccess,
                       let code else { return false }
                 let flags = SecCSFlags(rawValue: kSecCSStrictValidate | kSecCSCheckAllArchitectures | kSecCSCheckNestedCode)
