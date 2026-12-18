@@ -1291,7 +1291,7 @@ struct HostSettingsPanel: View {
         if PictureInPicture.supported {
             Rows {
                 Toggle(isOn: $pictureInPicture) {
-                    Text("화면 속 화면").foregroundStyle(Palette.text)
+                    Text(PictureInPicturePolicy.Copy.title).foregroundStyle(Palette.text)
                 }
                 .rowFrame()
                 .onChange(of: pictureInPicture) { _, on in
@@ -1302,7 +1302,7 @@ struct HostSettingsPanel: View {
                     #endif
                 }
             }
-            Footnote(text: "다른 앱을 사용할 때도 \(mac) 화면을 작은 창으로 봅니다. Mac 소리 전송이 켜져 있으면 소리도 들립니다. 창을 탭하면 Sill로 돌아옵니다. iOS 설정에서 ‘화면 속 화면 자동 시작’을 켜야 합니다.")
+            Footnote(text: PictureInPicturePolicy.Copy.footnote(mac: mac))
         }
         // Full Screen and Shake to Show Controls here only while the Mac's settings do not show (loading, or a
         // Mac without them): FullScreenPolicy.rowsPlace.

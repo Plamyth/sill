@@ -62,8 +62,8 @@ a flush (745840); one app was rejected under 2.5.4 for declaring the audio mode 
 
 ### In one paragraph
 
-A switch, Settings › This iPad (This iPhone) › **Picture in Picture**, off by default
-(`PictureInPicturePolicy.defaultOn`). With it on, while Sill's window shows the Mac's picture, Sill lets
+A switch, Settings › This iPad (This iPhone) › **다른 앱으로 갈 때 작은 화면(PiP)으로 연결 유지**, on by default since
+2026-12-18 (`PictureInPicturePolicy.defaultOn`; a device that chose keeps its choice). With it on, while Sill's window shows the Mac's picture, Sill lets
 iOS take that picture into PiP when the person leaves Sill (the automatic start; Sill never starts it
 itself). The PiP window shows the Mac's picture as Sill receives it, at its own shape, and the Mac's sound
 plays with it when Send Audio is on and this device's Mute is off. Nothing reaches the Mac from it, nor
@@ -414,3 +414,26 @@ review of the branch found nine things, each fixed (40dbfe6) before the first bu
 - 2026-11-12: main at 936d627 (#339, #349) merged in (61bbee7; CLAUDE.md alone conflicted; #349 changes the
   saved records and the remote dial's candidates, not the foreground rules). G1, G2, G3 done; G4 shows the
   simulator has no Picture in Picture. Next: Noah's devices (P1–P20).
+
+## 2026-12-18: on by default, and the return
+
+The user's decision: the iPad should feel like the MacBook, so leaving Sill keeps the Mac's picture in iOS's
+small window and the connection up, and coming back restores the full view without a reconnect. What the code
+already did (the automatic start, the audio session hold, `requiresLinearPlayback`, the `audio` background mode
+in both Info plists) stays; this change adds two things.
+
+- **On by default** (`defaultOn = true`), with the switch's title and footnote in the user's words
+  (`PictureInPicturePolicy.Copy`, which the Settings panel now reads instead of its own copy of the text). A
+  device that already turned it off or on keeps that (`pictureInPictureOn` reads the stored value first). No
+  popup or guide announces it.
+- **The return when the connection went anyway** (the window closed with Sill away, or Sill suspended without
+  it). Closed with Sill away: the session ends from this side and the reconnect starts the moment Sill is back
+  (#379, `reconnectAtReturn`). Suspended: the Mac drops a device that reads nothing for 4 s, but the dead socket
+  can stay silent (a radio that slept gets no FIN), and `resetLiveness` used to give it the whole 6 s window
+  after the return. Now a return after a stay of 4 s or more that Picture in Picture did not cover gives it 2 s
+  (`ReturnLivenessPolicy`, `Tests/checks/pip-return`); a live session answers the next ping within a round trip
+  and keeps it. Measured on a device: not yet (see the PR's device list). Reasoned: the dial of a listed row is
+  at once on the return (`cameForward`, the browsers' cached answers in milliseconds), the keyframe is asked at
+  connect, and `backgroundReturnPicture` shows the last picture meanwhile, so foreground to first frame is the
+  silence grace (at most 2 s when the socket said nothing) plus a connect (about 40 ms on the same network in
+  the #69 pass) plus the Mac's keyframe.

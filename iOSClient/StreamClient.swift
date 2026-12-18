@@ -1290,6 +1290,9 @@ final class StreamClient: ObservableObject {
     /// stay in the background that Picture in Picture covered throughout is no return from the background:
     /// iOS never suspended the app, so no browser is made again (`cameForward`). Main thread.
     private(set) var appInForeground = UIApplication.shared.applicationState != .background
+    /// When Sill began to run as in the background (`appInForeground` went false: suspended, no Picture in
+    /// Picture); nil while it runs. The return reads it (`resetLiveness`). Main thread.
+    private var unprotectedSince: Double?
     #if DEBUG
     /// `-SillBrowserFail N`: each of the first N network browsers is reported failed with
     /// kDNSServiceErr_DefunctConnection (-65569) half a second after it starts, as iOS reports a
@@ -3204,7 +3207,7 @@ final class StreamClient: ObservableObject {
             self?.endBackgroundReturnTask()
             self?.displayView.resumeFromAppBackground()
             if self?.appInBackground == true {
-                self?.resetLiveness()
+                self?.resetLiveness(afterReturn: true)
                 self?.cameForward()
             }
             #endif
@@ -3227,7 +3230,7 @@ final class StreamClient: ObservableObject {
             self?.setAppPresentationForeground(false, visible: true)
         }
         NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.resetLiveness()
+            self?.resetLiveness(afterReturn: true)
             self?.cameForward()
         }
         #if os(iOS)
@@ -3354,7 +3357,7 @@ final class StreamClient: ObservableObject {
     // MARK: - Picture in Picture (#291)
 
     /// This device's switch for Picture in Picture (the Settings panel's This iPad group;
-    /// docs/picture-in-picture-plan.md): `PictureInPicturePolicy.defaultOn` (off) unless set. The device's
+    /// docs/picture-in-picture-plan.md): `PictureInPicturePolicy.defaultOn` (on) unless set. The device's
     /// own preference, never sent to the Mac; PictureInPictureHub reads it at each look.
     static let pictureInPictureKey = "Sill.pictureInPicture"
     static var pictureInPictureOn: Bool {
@@ -3465,6 +3468,8 @@ final class StreamClient: ObservableObject {
         let running = PictureInPicturePolicy.running(appForeground: !appInBackground, pip: pictureInPictureState)
         guard running != appInForeground else { return }
         appInForeground = running
+        // The stay Picture in Picture did not cover starts here and ends on the return (`resetLiveness`).
+        unprotectedSince = running ? nil : ProcessInfo.processInfo.systemUptime
         if !running { revokeMenuRequests(); cancelApplicationActivation() }
         #if DEBUG
         if appInBackground, Self.pictureInPictureOn {
@@ -8585,11 +8590,20 @@ final class StreamClient: ObservableObject {
     /// its first report, and with a pong from before the trip DiscoveryPolicy.pathGone would move a
     /// working cable session to Wi-Fi, then back once the cable is listed again (issue #69's review).
     /// Main thread.
-    func resetLiveness() {
-        lastPongAt = ProcessInfo.processInfo.systemUptime
+    ///
+    /// After a stay iOS suspended Sill for (`afterReturn`, not one Picture in Picture covered), the Mac has
+    /// dropped the session, and a dead socket may stay silent: only `ReturnLivenessPolicy.returnGrace` seconds
+    /// of silence are allowed, then the connection counts as lost and the reconnect dials, instead of waiting
+    /// out `livenessFloor`. A live one answers the next ping at once.
+    func resetLiveness(afterReturn: Bool = false) {
+        let now = ProcessInfo.processInfo.systemUptime
+        lastPongAt = now
+        let away = afterReturn ? unprotectedSince.map { now - $0 } : nil
         queue.async { [weak self] in
             guard let self else { return }
-            self.lastReceivedAt = CACurrentMediaTime()
+            let limit = max(Self.livenessFloor, 4 * (self.worstRecentRttMs ?? 0) / 1000)
+            let allowed = ReturnLivenessPolicy.silenceAllowed(awayFor: away, limit: limit)
+            self.lastReceivedAt = CACurrentMediaTime() - (limit - allowed)
             self.unviableSince = nil
         }
     }

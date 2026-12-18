@@ -12,7 +12,7 @@ TIE = "if (w.lastUsedAt ?? -.infinity) > (b.lastUsedAt ?? -.infinity) { best = w
 STOPS = "case .sessionEnded, .backInFront, .deviceLocked: return pip.active"
 MUTANTS = [
     # The constants.
-    ("M1 on by default", "static let defaultOn = false", "static let defaultOn = true"),
+    ("M1 off by default", "static let defaultOn = true", "static let defaultOn = false"),
     ("M2 a pause stops it after 5 minutes", "static let pausedLimit: Double = 600", "static let pausedLimit: Double = 300"),
     # Offered.
     ("M3 offered with the switch off", Q, "s.supported && s.connected && s.streaming && s.pictureCame && !s.covered"),
@@ -71,7 +71,9 @@ MUTANTS = [
         "state = State(active: true, paused: false)"),
     # The words.
     ("M41 the footnote without iOS's own switch",
-        "\"iOS starts it only while its own Start PiP Automatically setting is on.\"", "\"\""),
+        "\"기기 설정에서 ‘화면 속 화면 자동 시작’을 켜야 합니다.\"", "\"\""),
+    ("M43 the footnote promises a reconnect on the way back", "다시 연결하지 않고 Sill로 돌아옵니다", "Sill로 돌아와 다시 연결합니다"),
+    ("M44 the switch's title back to the old name", "다른 앱으로 갈 때 작은 화면(PiP)으로 연결 유지", "화면 속 화면"),
 ]
 # The check must pass on the rule as it is first: a check that fails anyway catches every mutant for nothing.
 base = os.path.join(OUT, "unmutated")
