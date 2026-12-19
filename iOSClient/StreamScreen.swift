@@ -2848,6 +2848,8 @@ private struct IPadWorkspaceMenuTrigger: UIViewRepresentable {
 
     func updateUIView(_ button: MacMenuTriggerButton, context: Context) {
         button.onOpenChange = { open in DispatchQueue.main.async { onOpenChange(open) } }
+        // Opening it re-renders this view (onOpenChange): a new menu then would leave the shown one dead to taps.
+        guard !button.menuShown else { return }
         let title = settingsOpen ? "설정 닫기" : "설정"
         let attributes: UIMenuElement.Attributes = workspaceControlWindow == nil ? [] : [.disabled]
         var actions: [UIMenuElement] = [
