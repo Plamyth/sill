@@ -191,7 +191,7 @@ struct ControlRoomGrid: View {
     private func slotCard(_ slot: ControlRoomSlot, projection: ControlRoomProjection,
                           target: ControlRoomGridTarget, now: Date) -> some View {
         let matches = selection.filter.matches(slot)
-        let card = slot.availableCard
+        let card = slot.viewableCard
         let badges = projection.brainTrinityBadges(layoutID:target.layoutID,index:slot.index,now:now)
         return Button {
             if let card { expand(.slot(layoutID:target.layoutID,index:slot.index,threadId:card.id)) }
@@ -206,9 +206,12 @@ struct ControlRoomGrid: View {
                             if !matches { Text("필터 불일치").lineLimit(1) }
                         }
                         .font(.caption2).foregroundStyle(.secondary)
-                        Text(slot.displayTitle ?? projection.projectLabel(for:slot) ??
-                             (slot.threadId == nil ? "빈 슬롯" : "대화 확인 불가"))
-                            .font(.callout.weight(.semibold)).lineLimit(2)
+                        HStack(alignment:.firstTextBaseline,spacing:6) {
+                            if let external = card?.external { ExternalProviderBadge(external:external) }
+                            Text(slot.displayTitle ?? projection.projectLabel(for:slot) ??
+                                 (slot.threadId == nil ? "빈 슬롯" : "대화 확인 불가"))
+                                .font(.callout.weight(.semibold)).lineLimit(2)
+                        }
                         if !badges.activities.isEmpty || !badges.reviews.isEmpty {
                             brainTrinityBadges(badges)
                         }
@@ -229,6 +232,9 @@ struct ControlRoomGrid: View {
                             }
                             if let progress = card.latestProgress?.text {
                                 Text(progress).font(.caption).lineLimit(2)
+                            }
+                            if let readOnly = card.readOnlyLabel {
+                                Text(readOnly).font(.caption).foregroundStyle(.secondary).lineLimit(2)
                             }
                         } else if let reason = slot.availabilityLabel {
                             Text(reason).font(.caption).foregroundStyle(.orange).lineLimit(2)
@@ -429,6 +435,28 @@ private struct ControlRoomSourcePanel: View {
     }
 }
 
+/// A Claude or Cursor card's provider, as a colored word (CCR PR #377): Claude in its clay, Cursor in ink.
+struct ExternalProviderBadge: View {
+    let external: ControlRoomExternal
+
+    var body: some View {
+        Text(external.name)
+            .font(.caption2.weight(.bold))
+            .foregroundStyle(.white)
+            .padding(.horizontal,6).padding(.vertical,2)
+            .background(color,in:Capsule())
+            .accessibilityLabel("\(external.name) 대화")
+    }
+
+    private var color: Color {
+        switch external.known {
+        case .claude: return Color(red:0.85,green:0.47,blue:0.34)
+        case .cursor: return Color(white:0.15)
+        case nil: return Color.gray
+        }
+    }
+}
+
 struct ControlRoomCardDetail: View {
     let reference: ControlRoomCardReference
     let projection: ControlRoomProjection?
@@ -445,7 +473,16 @@ struct ControlRoomCardDetail: View {
                                 Text(message ?? "연결 또는 원본 관측이 오래되었습니다. 마지막 내용 · 읽기 전용")
                                     .font(.caption).foregroundStyle(.orange)
                             }
-                            Text(card.displayTitle).font(.title2)
+                            HStack(alignment:.firstTextBaseline,spacing:8) {
+                                if let external = card.external { ExternalProviderBadge(external:external) }
+                                Text(card.displayTitle).font(.title2)
+                            }
+                            if let readOnly = card.readOnlyLabel {
+                                // Read here only: no send, no rename for it on this device (CCR PR #377).
+                                Label(readOnly,systemImage:"lock")
+                                    .font(.callout).foregroundStyle(.secondary)
+                                    .accessibilityIdentifier("controlRoomCardReadOnly")
+                            }
                             Text("대화 \(card.id)").font(.caption).textSelection(.enabled)
                             Text(card.status ?? "상태 미제공")
                             if let project = card.project { Text("프로젝트 \(project)").font(.caption) }

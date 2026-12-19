@@ -62,8 +62,8 @@ a flush (745840); one app was rejected under 2.5.4 for declaring the audio mode 
 
 ### In one paragraph
 
-A switch, Settings › This iPad (This iPhone) › **Picture in Picture**, off by default
-(`PictureInPicturePolicy.defaultOn`). With it on, while Sill's window shows the Mac's picture, Sill lets
+A switch, Settings › This iPad (This iPhone) › **다른 앱으로 갈 때 작은 화면(PiP)으로 연결 유지**, on by default since
+2026-12-18 (`PictureInPicturePolicy.defaultOn`; a device that chose keeps its choice). With it on, while Sill's window shows the Mac's picture, Sill lets
 iOS take that picture into PiP when the person leaves Sill (the automatic start; Sill never starts it
 itself). The PiP window shows the Mac's picture as Sill receives it, at its own shape, and the Mac's sound
 plays with it when Send Audio is on and this device's Mute is off. Nothing reaches the Mac from it, nor
@@ -71,8 +71,11 @@ from the device by itself meanwhile (no pointer move, no viewport), and the Mac'
 the device's clipboard while the person is in another app. Its pause freezes the picture and the sound;
 the Mac keeps sending, so play brings the live picture back at once. Coming back to Sill (the PiP
 window's return button, or opening Sill) puts the picture back in Sill. The session's end, the device's
-lock and ten minutes paused end PiP; after that Sill is in the background as it is today. The Mac changes
-nothing: it keeps streaming to a device that keeps reading.
+lock and ten minutes paused end PiP; after that Sill is in the background as it is today. (With #379,
+2026-11-18: an end of PiP with Sill in the background, its ✕ and a failed start included, ends the session
+too, the device closing its connection half a second later, and the reconnect waits for Sill's return:
+`PictureInPicturePolicy.endsSession`, docs/steps/2026-11-18-pip-lock-379.md.) The Mac changes nothing: it
+keeps streaming to a device that keeps reading.
 
 ### The rule (`PictureInPicturePolicy`, pure, `Tests/checks/picture-in-picture`)
 
@@ -107,7 +110,9 @@ nothing: it keeps streaming to a device that keeps reading.
    the return button or any other way, and half a second after iOS started it with the window already
    back in front: home, then straight back, when the scene's activation came first); when the device
    locks (iOS says protected data is about to go, which needs a passcode); and at `pausedLimit` paused. A
-   move to another path (the cable, Wi-Fi, home) keeps it: the session goes on.
+   move to another path (the cable, Wi-Fi, home) keeps it: the session goes on. With Sill in the background,
+   its end ends the session as well (#379, `endsSession`: looked at again `endSettle` later, then the
+   connection closed from the device and the reconnect held until Sill is back).
 8. **Only there** (`onlyInPictureInPicture`: PiP active, its window not in front): iOS sends no touch or key
    to an app in the background, and keys and touches still down as Sill leaves are cancelled, so their ups
    reach the Mac (`pressesCancelled`, `touchesCancelled`, as today). Beside that, while the picture shows
@@ -283,10 +288,11 @@ Settings (the gear) › This iPad (This iPhone), turn **Picture in Picture** on.
 9. **The session ends.** In PiP, quit Sill on the Mac: PiP closes (`pip: stopping: the session ended (…)`).
    Open Sill: "‹Mac› quit Sill.", and the session comes back once Sill on the Mac is open again.
 10. **The device locks.** In PiP, press the top button, wait 15 seconds, unlock: no PiP (`pip: stopping: the
-    device locked`), and within a minute Sill.log says "Client left". Then leave PiP alone, untouched, with
+    device locked`), and within a minute Sill.log says "Client left" (with #379: about ten seconds after the
+    lock, within a second of PiP's end; PR #406's steps). Then leave PiP alone, untouched, with
     the window moving, for the device's Auto-Lock time: say whether the device locked by itself.
 11. **Ten minutes paused.** Pause PiP and wait ten minutes: PiP closes (`pip: stopping: paused for 10
-    minutes`), and within a minute Sill.log says "Client left".
+    minutes`), and within a minute Sill.log says "Client left" (with #379: within a second).
 12. **A move.** At home on Wi-Fi, in PiP, plug the USB cable in: PiP goes on, and Sill.log shows the new
     connection over the cable, then "Client left" for the Wi-Fi one. Pull it: PiP goes on over Wi-Fi.
 13. **Two Sill windows (iPad).** Two windows side by side, each streaming a different Mac window. Tap in the
@@ -306,7 +312,9 @@ Settings (the gear) › This iPad (This iPhone), turn **Picture in Picture** on.
     (`echo hi | pbcopy` in Terminal): paste in Notes: the device's own copy, not "hi" (`clipboard: a copy from
     the Mac not written: …`). Back in Sill, a new copy on the Mac reaches the device as before.
 19. **iOS's switch off.** Sill's switch on, iOS's Start PiP Automatically off: leave Sill: no PiP, and Sill.log
-    says "Client left" within about ten seconds (iOS suspended Sill as before).
+    says "Client left" within about ten seconds (iOS suspended Sill as before). (#379's review: "cannot carry"
+    or growing frame-age lines first would mean the audio session's hold keeps Sill running without PiP, a
+    case `endsSession` cannot see: it needs PiP to have been on.)
 20. **The iPhone.** P2, P4 and P7 on the iPhone 15 Pro, held upright and sideways, with Larger Picture on too:
     the PiP window keeps the window's shape whatever Sill's layout.
 
@@ -414,3 +422,44 @@ review of the branch found nine things, each fixed (40dbfe6) before the first bu
 - 2026-11-12: main at 936d627 (#339, #349) merged in (61bbee7; CLAUDE.md alone conflicted; #349 changes the
   saved records and the remote dial's candidates, not the foreground rules). G1, G2, G3 done; G4 shows the
   simulator has no Picture in Picture. Next: Noah's devices (P1–P20).
+
+## 2026-12-18: on by default, and the return
+
+The user's decision: the iPad should feel like the MacBook, so leaving Sill keeps the Mac's picture in iOS's
+small window and the connection up, and coming back restores the full view without a reconnect. What the code
+already did (the automatic start, the audio session hold, `requiresLinearPlayback`, the `audio` background mode
+in both Info plists) stays; this change adds two things.
+
+- **On by default** (`defaultOn = true`), with the switch's title and footnote in the user's words
+  (`PictureInPicturePolicy.Copy`, which the Settings panel now reads instead of its own copy of the text). A
+  device that already turned it off or on keeps that (`pictureInPictureOn` reads the stored value first). No
+  popup or guide announces it.
+- **The return when the connection went anyway** (the window closed with Sill away, or Sill suspended without
+  it). Closed with Sill away: the session ends from this side and the reconnect starts the moment Sill is back
+  (#379, `reconnectAtReturn`). Suspended: the Mac drops a device that reads nothing for 4 s, but the dead socket
+  can stay silent (a radio that slept gets no FIN), and `resetLiveness` used to give it the whole 6 s window
+  after the return. Now a return after a stay of 4 s or more that Picture in Picture did not cover gives it 2 s
+  (`ReturnLivenessPolicy`, `Tests/checks/pip-return`); a live session answers the next ping within a round trip
+  and keeps it. Measured on a device: not yet (see the PR's device list). Reasoned: the dial of a listed row is
+  at once on the return (`cameForward`, the browsers' cached answers in milliseconds), the keyframe is asked at
+  connect, and `backgroundReturnPicture` shows the last picture meanwhile, so foreground to first frame is the
+  silence grace (at most 2 s when the socket said nothing) plus a connect (about 40 ms on the same network in
+  the #69 pass) plus the Mac's keyframe.
+
+## 2026-12-18: the automatic start never came (build 118)
+
+On the iPad Pro 12.9 with build 118, iOS's Start PiP Automatically on and Sill's switch on, leaving Sill
+started nothing. Cause, inferred from the code (no device log yet): the CCR merge (#132, #136, #138) tears the
+display layer down when the app enters the background (`HEVCDisplayView.prepareForAppBackground`, the
+return's keyframe wait), and the scene's background phase stops feeding it (`canRenderNativeMedia`). AVKit's
+controller holds that layer, so the layer's change takes the controller with it (`displayLayerChanged`) at the
+moment iOS decides its automatic start. Upstream Sill kept one layer for good, and the same `.playback` +
+`.mixWithOthers` session started PiP on an iPad mini (the results above), so mixing is not the suspect.
+
+The fix: while the picture is offered, the layer stays in place and fed through the scene's leaving and for
+`PictureInPicturePolicy.handoffGrace` (2 s) after the background (`keepsLayer`, checked in
+`Tests/checks/picture-in-picture`); a start in that time keeps it as before, and without one the background's
+teardown runs as it did. Release builds now log to `me.saffer.sill` / `PictureInPicture`: each window's gates,
+the offer, the controller made or let go, `isPictureInPicturePossible`, the audio session (category, options,
+other audio), a snapshot at resign-active and at the background, the handoff, and every AVKit callback with a
+failed start's `localizedFailureReason`.

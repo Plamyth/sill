@@ -100,6 +100,8 @@ struct TourMoment: Equatable {
     var voiceOver: Bool
     /// Release: always; Debug: only with `-SillTourState`.
     var enabled: Bool
+    /// An iPad: the tour never comes by itself there (AutoGuide.tour); Settings' Take the Tour and What's New open it.
+    var onIPad: Bool
 }
 
 enum TourReason: String, Equatable {
@@ -267,9 +269,11 @@ enum TourPolicy {
     /// PhonePortraitLayout.largerPicture(switchOn:streaming:)); with the Desktop streaming the switch changes
     /// nothing, and the thumbnails show. Settings and What's New light the Settings button: What's New is
     /// mostly its switches.
-    static func targets(_ topic: TourTopic, _ layout: TourLayout, thumbnails: Bool = true) -> [TourTarget] {
+    /// An iPad's bar has no strip of windows (the Mac's own Dock and Mission Control switch them): `iPad` takes it out.
+    static func targets(_ topic: TourTopic, _ layout: TourLayout, thumbnails: Bool = true, iPad: Bool = false) -> [TourTarget] {
         switch topic {
         case .touch: return [.stream]
+        case .bar where iPad: return [.desktop]
         case .bar where layout == .phone && !thumbnails: return [.apps, .menus, .desktop]
         case .bar: return [.strip, .menus, .desktop]
         case .settings, .whatsNew: return [.settings]
@@ -288,7 +292,7 @@ enum TourPolicy {
     /// The automatic tour's one decision per session and layout (§4): at the picture, or at the
     /// first turn after it, a beat later and only if nothing has happened since.
     static func automatic(_ m: TourMoment, _ layout: TourLayout, _ memory: TourMemory) -> TourDecision {
-        guard m.enabled else { return .pass(.nothingOwed) }
+        guard m.enabled, AutoGuide.shows(.tour, onIPad: m.onIPad) else { return .pass(.nothingOwed) }
         guard !m.offered else { return .pass(.nothingOwed) }
         guard let picture = m.pictureAt else { return .wait(until: nil) }
         // Before the picture's decision every step owed in this layout, from the picture or from
@@ -687,9 +691,19 @@ enum TourPolicy {
             return TourCopy(title: "탭, 길게 누르기, 드래그와 확대", subtitle: "여기서 하는 동작이 \(mac)에 적용됩니다.", rows: rows, hint: hint)
         case .bar:
             var rows: [TourRow]
-            // A phone with Larger Picture has no thumbnails: windows come from Apps, which shows an
-            // open app's next window when it is chosen again (AppDrawer).
-            if layout == .phone && !thumbnails {
+            // The iPad has no strip of windows and no Sill bar of its own until asked for: the card says how to ask.
+            if iPad {
+                let ask = voiceOver ? "‘\(FullScreenPolicy.Copy.action)’ 동작이나 ⌃⌥⌘S를 누르면 표시됩니다." : "외장 키보드의 ⌃⌥⌘S를 누르거나 두 손가락으로 화면 위쪽 가장자리에서 아래로 쓸어내리면 표시됩니다."
+                let close = voiceOver ? "⌃⌥⌘S를 다시 누르면 됩니다." : "두 손가락으로 위로 쓸어올리거나 ⌃⌥⌘S, 메뉴의 닫기 버튼을 누르면 됩니다. 열어 둔 동안 화면을 눌러도 메뉴는 닫히지 않고 Mac을 클릭합니다."
+                rows = [row("rectangle.lefthalf.inset.filled", [strong("Sill 메뉴"), plain("는 평소에 숨겨져 있습니다. " + ask)]),
+                        row("hand.tap", [strong("메뉴 닫기"), plain("는 " + close)]),
+                        // Fingers by count (FingerMap, build 113): and where iPadOS's own are turned off.
+                        row("hand.raised.fingers.spread", [strong("세 손가락은 편집, 네 손가락은 Mac 화면 전환"), plain("입니다. iPad 설정 › 멀티태스킹 및 제스처에서 멀티태스킹 제스처, 생산성 제스처, ‘모서리에서 손가락으로 쓸어넘기기’를 끄세요. "
+                                                                         // The window held at the screen's size while connected (SceneSizeLock, build 114).
+                                                                         + FullScreenPolicy.Copy.stageManagerLine)])]
+            } else if layout == .phone && !thumbnails {
+                // A phone with Larger Picture has no thumbnails: windows come from Apps, which shows an
+                // open app's next window when it is chosen again (AppDrawer).
                 rows = [voiceOver
                     ? row("magnifyingglass", [strong("앱"), plain("에서 \(mac)의 앱 목록을 봅니다. 실행 중인 앱을 다시 선택하면 다음 창이 표시됩니다.")])
                     : row("magnifyingglass", [strong("앱"), plain("에서 \(mac)의 앱 목록을 봅니다. 실행 중인 앱을 다시 탭하면 다음 창이 표시됩니다.")])]
@@ -698,8 +712,8 @@ enum TourPolicy {
             } else {
                 rows = [row("hand.point.up.left", [strong("창을 길게 누르면"), plain(" 창을 닫거나 최소화하거나 이동할 수 있습니다.")])]
             }
-            // The Menus button (MacMenuButton): only while it is on screen.
-            if features.menus {
+            // The Menus button (MacMenuButton): only while it is on screen; never on an iPad's bar (build 112).
+            if features.menus && !iPad {
                 rows.append(row("filemenu.and.selection", [strong("메뉴"), plain("에서 사용 중인 앱의 메뉴 막대를 봅니다.")]))
             }
             // The Desktop button (DesktopDisplays, PR #355): with two stops or more, a tap while the Desktop
@@ -714,6 +728,9 @@ enum TourPolicy {
             }
             let hint: String
             switch layout {
+            case _ where iPad:
+                let place = layout == .landscape ? "상단" : "화면 아래"
+                hint = "\(place) 도구 막대에 앱과 데스크탑이 있습니다. 메뉴는 화면 속 Mac의 메뉴 막대를 사용하세요."
             case .landscape: hint = "상단 도구 막대에서 창 목록부터 데스크탑까지입니다."
             case .portrait: hint = "화면 아래 도구 막대에서 창 목록부터 데스크탑까지입니다."
             case .phone where !thumbnails: hint = features.menus ? "화면 아래 버튼 줄에 앱, 메뉴, 데스크탑이 있습니다."
@@ -721,14 +738,14 @@ enum TourPolicy {
             case .phone: hint = features.menus ? "화면 아래 첫 줄에 데스크탑, 둘째 줄에 창 목록과 메뉴가 있습니다."
                                                : "화면 아래 첫 줄에 데스크탑, 둘째 줄에 창 목록이 있습니다."
             }
-            return TourCopy(title: "창과 데스크탑", subtitle: nil, rows: rows, hint: hint)
+            return TourCopy(title: iPad ? "Sill 메뉴와 데스크탑" : "창과 데스크탑", subtitle: nil, rows: rows, hint: hint)
         case .settings:
             // Settings is a whole-screen pane (#393): the Mac's part, then this device's. Full Screen (#360) and its
             // way back, while it can hide the controls here; where Disconnect is; the tour's own rows.
             var rows: [TourRow] = []
             // Its row's and its hint's own words (FullScreenPolicy.Copy), VoiceOver's way back for VoiceOver.
             if features.fullScreen {
-                let back = voiceOver ? "‘\(FullScreenPolicy.Copy.action)’ 동작이나 이스케이프 제스처로 다시 표시합니다." : FullScreenPolicy.Copy.hintLine
+                let back = voiceOver ? "‘\(FullScreenPolicy.Copy.action)’ 동작이나 이스케이프 제스처로 다시 표시합니다." : FullScreenPolicy.Copy.hint(onIPad: iPad)
                 rows.append(row("arrow.up.left.and.arrow.down.right", [strong(FullScreenPolicy.Copy.rowTitle), plain("으로 전환하면 Sill 조작 버튼이 숨겨집니다. " + back)]))
             }
             rows.append(row("xmark.circle", [strong("연결 해제"), plain("는 설정 맨 아래에 있습니다.")]))

@@ -50,6 +50,13 @@ public enum InputEvent: Codable, Hashable {
     /// turns the other way). Under the same `pinch` as `magnify`, and only while the device's Rotate on
     /// ‹Mac› is on as well. The review of #261, 2026-11-18.
     case rotate(PinchPhase, x: Double, y: Double, degrees: Double)
+
+    /// The Globe (fn) key, with a key pressed while it is held, the Mac's 🌐 shortcuts (🌐C Control Center,
+    /// 🌐N Notification Center, 🌐Q Quick Note): the Globe goes down, `hidUsage`'s key goes down and up with
+    /// the fn flag, the Globe goes up, all at once. 0 is the Globe alone, down and up. A device sends it only
+    /// to a host whose window list names `MacParity.globeKey`: an older host cannot decode the case and
+    /// would drop the message.
+    case globe(hidUsage: UInt16)
 }
 
 /// Where a two-finger pinch or turn is (`InputEvent.magnify`, `.rotate`): NSEvent's phases of a gesture.

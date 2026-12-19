@@ -562,7 +562,7 @@ final class StreamClient: ObservableObject {
     private var choicesSent = 0
     @Published var active: StreamSource = .none {
         didSet {
-            if oldValue != active { revokeMenuRequests(); cancelApplicationActivation(clearCatalog: true) }
+            if oldValue != active { revokeMenuRequests(); cancelApplicationActivation(clearCatalog: true); pictureFillMayHaveChanged() }
             #if os(visionOS)
             if oldValue != active { revokeVisionTextDrafts() }
             #endif
@@ -582,7 +582,7 @@ final class StreamClient: ObservableObject {
     @Published var icons: [String: UIImage] = [:]      // by bundle ID
     @Published var apps: [AppInfo] = []                // installed apps, for "All apps"
     @Published private(set) var displays: [DisplayInfo] = [] { didSet { refreshExtendedDesktopAdmission() } }
-    @Published private(set) var activeDisplayID: UInt32?
+    @Published private(set) var activeDisplayID: UInt32? { didSet { if oldValue != activeDisplayID { pictureFillMayHaveChanged() } } }
     @Published private(set) var supportsDisplaySelection = false { didSet { refreshExtendedDesktopAdmission() } }
     private var displayInventoryID: UUID? { didSet { refreshExtendedDesktopAdmission() } }
     private var automaticDisplaySelection: Int?
@@ -732,6 +732,9 @@ final class StreamClient: ObservableObject {
             revision: selectionRevision, epoch: sourceCatalogEpoch)
         pendingExtendedDesktop = pending
         viewport.extendedDesktopIntent = .request
+        // The work screen the Mac already keeps is reused, not made again: the request says so with the first viewport's
+        // native size (`extendedDesktop`, 1366×1024 pt on a 12.9-inch iPad).
+        if Self.workScreenSwitchOn { viewport.workScreen = true }
         let message = StreamMessage(kind: .viewport, timestamp: Date().timeIntervalSince1970,
             isKeyframe: false, payload: Wire.encode(viewport))
         let admission = extendedDesktopAdmission
@@ -758,6 +761,13 @@ final class StreamClient: ObservableObject {
             "확장 화면 응답이 지연되어 다시 연결합니다." :
             "확장 화면 응답을 확인하지 못했습니다. 다시 누르면 새로 요청합니다.")
         scheduleExtendedDesktopRecovery()
+        // The request gave up with nothing streaming: a display is picked anyway (the work screen itself when listed),
+        // never a black screen with no monitor chosen.
+        if extendedDesktopAttempts >= 3, active == .none, displaySelectionReady,
+           let pick = WorkScreenDefault.automaticPick(displays, wanted: true) {
+            PictureInPicture.log.notice("work screen: its request gave up with nothing streaming; display \(pick.id, privacy: .public) picked")
+            selectDisplay(pick)
+        }
     }
 
     private func suspendExtendedDesktopIntent() {
@@ -818,6 +828,7 @@ final class StreamClient: ObservableObject {
     private func observeExtendedDesktopCatalog(_ list: WindowList, peer: NWConnection) {
         guard connection === peer else { return }
         extendedDesktopControl = list.extendedDesktopControl
+        askDefaultWorkScreen()
         reconcileExtendedDesktopIntent()
         guard let pending = pendingExtendedDesktop else { return }
         guard pending.peer === peer, pending.macID == authenticatedDisplayMacID(),
@@ -1290,6 +1301,9 @@ final class StreamClient: ObservableObject {
     /// stay in the background that Picture in Picture covered throughout is no return from the background:
     /// iOS never suspended the app, so no browser is made again (`cameForward`). Main thread.
     private(set) var appInForeground = UIApplication.shared.applicationState != .background
+    /// When Sill began to run as in the background (`appInForeground` went false: suspended, no Picture in
+    /// Picture); nil while it runs. The return reads it (`resetLiveness`). Main thread.
+    private var unprotectedSince: Double?
     #if DEBUG
     /// `-SillBrowserFail N`: each of the first N network browsers is reported failed with
     /// kDNSServiceErr_DefunctConnection (-65569) half a second after it starts, as iOS reports a
@@ -1714,6 +1728,13 @@ final class StreamClient: ObservableObject {
         guard !isSecondaryScene else { return false }
         #if os(iOS)
         if wantsExtendedDesktop { return false }
+        // The work screen is listed and wanted: it is asked for instead (askDefaultWorkScreen), never the main monitor first.
+        if WorkScreenDefault.holdsMain(wanted: workScreenDefaultWanted, listed: extendedDesktopCandidate != nil,
+                                       asked: workScreenDefaultAsked) {
+            askDefaultWorkScreen()
+            // Not selectable yet (the first viewport not out): the automatic pick below takes the work screen itself.
+            if workScreenDefaultAsked { return false }
+        }
         #endif
         guard !Self.noAutoDesktop, automaticDisplaySelection == 1,
               let macID = authenticatedDisplayMacID(), let launchID = sessionHost, !launchID.isEmpty,
@@ -1730,11 +1751,11 @@ final class StreamClient: ObservableObject {
             chosen = displays.first { $0.id == remembered.displayID }
         } else {
             #if os(iOS)
-            let main = displays.filter { $0.isMain && $0.role == nil }
+            chosen = WorkScreenDefault.automaticPick(displays, wanted: workScreenDefaultWanted)
             #else
             let main = displays.filter(\.isMain)
-            #endif
             chosen = main.count == 1 ? main.first : nil
+            #endif
         }
         guard let chosen else { return false }
         return requestDisplay(chosen, origin: .automatic, ticket: ticket)
@@ -1857,6 +1878,8 @@ final class StreamClient: ObservableObject {
         if !preservingExtendedDesktop {
             preservesDisplayChoice = false
             wantsExtendedDesktop = false
+            workScreenPicked = false
+            workScreenDefaultAsked = false
             resumeSource = nil
             expectedSourceIntent = nil
         }
@@ -2109,6 +2132,123 @@ final class StreamClient: ObservableObject {
     /// (`WindowList.pinch`: `InputEvent.magnify` and `.rotate`, PinchRouting); nil from a Mac before it,
     /// which is sent neither. Cleared with the session.
     @Published var hostPinch: Int?
+    /// Sill's magnifier (the iPad menu's 돋보기, MacMagnifier): whether the Mac's Accessibility Zoom is on: as the Mac
+    /// says (`MacState.zoomOn`, H6d), else whether Sill last turned it on. Kept for the app's life, as the Mac's zoom
+    /// outlives a session.
+    @Published private(set) var macMagnifier = MacMagnifier()
+    /// What this session's Mac names of `MacParity` (`WindowList.macParity`); nil from a Mac before it, which gets
+    /// what the device always sent. Cleared with the session.
+    @Published var hostMacParity: [String]? {
+        didSet {
+            // The Mac names the work screen after the first viewport went out: say we want it, once, in place.
+            if !MacParity.has(MacParity.workScreen, in: oldValue), workScreenWanted, let v = lastViewport { sendViewport(v) }
+        }
+    }
+
+    /// 2026-12-18: the iPad shows the Mac as a screen of its own size, so the picture fills it with no letterbox, no
+    /// crop and no pan. The Mac makes that screen at this iPad's pixel size and, while the iPad is connected, works on
+    /// it (the Mac's `WorkScreen`). A switch in the Mac screen settings turns it off from the next connection (default
+    /// on); a Mac that does not name `MacParity.workScreen` (Host 256 and before) gets what it always did.
+    static let workScreenKey = "Sill.workScreen"
+    static var workScreenSwitchOn: Bool { UserDefaults.standard.object(forKey: workScreenKey) as? Bool ?? true }
+    /// Whether this connection asks for the work screen: an iPad, the switch on, and a Mac that names it.
+    var workScreenWanted: Bool {
+        #if os(iOS)
+        UIDevice.current.userInterfaceIdiom == .pad && !isSecondaryScene && Self.workScreenSwitchOn
+            && MacParity.has(MacParity.workScreen, in: hostMacParity)
+        #else
+        false
+        #endif
+    }
+
+    /// The iPad's own work screen is the first screen of every connection (WorkScreenDefault). A person's pick of another
+    /// monitor (`MacDisplayChooser`) holds for this connection; a new connection asks again. Nothing is stored.
+    var workScreenPicked = false
+    /// This connection has asked for the work screen by default (`askDefaultWorkScreen`).
+    private var workScreenDefaultAsked = false
+    #if os(iOS)
+    private var workScreenDefaultWanted: Bool {
+        WorkScreenDefault.wanted(pad: UIDevice.current.userInterfaceIdiom == .pad, primary: !isSecondaryScene,
+                                 switchOn: Self.workScreenSwitchOn, personPicked: workScreenPicked,
+                                 hostNames: MacParity.has(MacParity.workScreen, in: hostMacParity),
+                                 listed: extendedDesktopCandidate != nil)
+    }
+
+    /// Asks for the work screen once per connection, the moment it can (`canSelectIPadExtendedDesktop`): from each
+    /// window list, and from the stream screen as its first viewport goes out and the Mac's parts change.
+    func askDefaultWorkScreen() {
+        guard !workScreenDefaultAsked, workScreenDefaultWanted, canSelectIPadExtendedDesktop else { return }
+        workScreenDefaultAsked = true
+        PictureInPicture.log.notice("work screen: asked as this connection's first screen")
+        selectIPadExtendedDesktop()
+    }
+    #endif
+    /// The Mac's keyboard focus is in a text field (`MacState.textFocus`); nil until it says. Cleared with the session.
+    @Published private(set) var macTextFocus: Bool?
+    /// The Mac's "Use keyboard shortcuts to zoom" (`MacState.zoomHotkeys`); nil until it says. Cleared with the session.
+    @Published private(set) var macZoomHotkeys: Bool?
+    private var screenshotPending = ScreenshotPending()
+
+    /// The 돋보기 button and its indicator: ⌥⌘8 to the Mac, and the state flipped as sent (once the Mac reports its zoom,
+    /// only as it says). `off` only turns it off.
+    func toggleMacMagnifier(off: Bool = false) {
+        if off && !macMagnifier.on { return }
+        for e in SystemShortcuts.press(MacMagnifier.toggle) { sendInput(.key(hidUsage: e.usage, down: e.down, modifiers: e.modifiers)) }
+        macMagnifier.toggle()
+        if !off, !macMagnifier.on, let line = MacMagnifier.hotkeysOffLine(zoomHotkeys: macZoomHotkeys) { notice = Notice(text: line) }
+    }
+
+    /// A finger landing at (`x`, `y`), fractions of the picture, is on a window's title bar (TitleBarDrag, row 38).
+    func landsOnTitleBar(x: Double, y: Double) -> Bool {
+        TitleBarDrag.lands(x: x, y: y, display: displays.first { $0.id == activeDisplayID }, windows: windows,
+                           capable: MacParity.has(MacParity.windowFrames, in: hostMacParity))
+    }
+
+    /// Whether this session's Mac places windows into a preset's cells (`MacParity.windowPresets`, kind 54); the "창 배치" menu
+    /// is there only then (Host 256 and the hosts before this one do not).
+    var macOffersWindowPresets: Bool { MacParity.has(MacParity.windowPresets, in: hostMacParity) }
+
+    /// A preset's word (`WindowPreset.rawValue`) or `ArrangeWindows.undo`, for the display shown. Nothing goes to a Mac that
+    /// does not take it.
+    func arrangeWindows(_ action: String) {
+        guard macOffersWindowPresets else { return }
+        send(.arrangeWindows, payload: Wire.encode(ArrangeWindows(action: action, displayID: activeDisplayID)))
+    }
+
+    /// Whether this session's Mac takes the Globe key (`InputEvent.globe`).
+    var macTakesGlobe: Bool { MacParity.has(MacParity.globeKey, in: hostMacParity) }
+
+    /// H7: asks the Mac for one picture of the display shown, at its own pixels. False from a Mac that does not take it:
+    /// the caller sends ⌘⇧3 as it always did.
+    func requestScreenshot() -> Bool {
+        guard MacParity.has(MacParity.screenshot, in: hostMacParity) else { return false }
+        let id = UUID()
+        screenshotPending.request(id, at: Date())
+        send(.screenshotRequest, payload: Wire.encode(ScreenshotRequest(requestID: id, displayID: activeDisplayID)))
+        DispatchQueue.main.asyncAfter(deadline: .now() + ScreenshotPending.timeout + 0.5) { [weak self] in
+            guard let self, self.screenshotPending.expire(at: Date()) > 0 else { return }
+            self.notice = Notice(text: ScreenshotPending.timedOutNotice)
+        }
+        return true
+    }
+
+    private func receiveMacState(_ state: MacState) {
+        if let focus = state.textFocus, macTextFocus != focus { macTextFocus = focus }
+        if let hotkeys = state.zoomHotkeys, macZoomHotkeys != hotkeys { macZoomHotkeys = hotkeys }
+        if state.zoomOn != nil { var next = macMagnifier; next.mac(zoomOn: state.zoomOn); if next != macMagnifier { macMagnifier = next } }
+    }
+
+    private func receiveScreenshot(_ result: ScreenshotResult, _ file: Data) {
+        guard screenshotPending.settle(result.requestID, at: Date()) else { return }
+        if let words = ScreenshotPending.notice(for: result) { notice = Notice(text: words); return }
+        // The picture goes to the system share sheet (Save Image, Files, AirDrop, Markup): no library permission to ask.
+        let name = URL(fileURLWithPath: result.name ?? "").lastPathComponent
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(name.isEmpty ? "Mac Screenshot.png" : name)
+        guard (try? file.write(to: url, options: .atomic)) != nil else { notice = Notice(text: "Mac 스크린샷을 이 iPad에 저장하지 못했습니다."); return }
+        #if os(iOS)
+        ScreenshotShare.present(url)
+        #endif
+    }
     /// Whether this session's Mac repeats a key held down (`WindowList.keyRepeat`, KeyRepeat on the host):
     /// 1 from a Mac with key repeat, 2 from one that also has the ISO keyboards' two extra keys (ISOKeys),
     /// nil from one before key repeat. The stream's input view sends a hardware keyboard's characters as
@@ -3104,7 +3244,7 @@ final class StreamClient: ObservableObject {
             self?.endBackgroundReturnTask()
             self?.displayView.resumeFromAppBackground()
             if self?.appInBackground == true {
-                self?.resetLiveness()
+                self?.resetLiveness(afterReturn: true)
                 self?.cameForward()
             }
             #endif
@@ -3127,7 +3267,7 @@ final class StreamClient: ObservableObject {
             self?.setAppPresentationForeground(false, visible: true)
         }
         NotificationCenter.default.addObserver(forName: UIApplication.willEnterForegroundNotification, object: nil, queue: .main) { [weak self] _ in
-            self?.resetLiveness()
+            self?.resetLiveness(afterReturn: true)
             self?.cameForward()
         }
         #if os(iOS)
@@ -3254,7 +3394,7 @@ final class StreamClient: ObservableObject {
     // MARK: - Picture in Picture (#291)
 
     /// This device's switch for Picture in Picture (the Settings panel's This iPad group;
-    /// docs/picture-in-picture-plan.md): `PictureInPicturePolicy.defaultOn` (off) unless set. The device's
+    /// docs/picture-in-picture-plan.md): `PictureInPicturePolicy.defaultOn` (on) unless set. The device's
     /// own preference, never sent to the Mac; PictureInPictureHub reads it at each look.
     static let pictureInPictureKey = "Sill.pictureInPicture"
     static var pictureInPictureOn: Bool {
@@ -3365,6 +3505,8 @@ final class StreamClient: ObservableObject {
         let running = PictureInPicturePolicy.running(appForeground: !appInBackground, pip: pictureInPictureState)
         guard running != appInForeground else { return }
         appInForeground = running
+        // The stay Picture in Picture did not cover starts here and ends on the return (`resetLiveness`).
+        unprotectedSince = running ? nil : ProcessInfo.processInfo.systemUptime
         if !running { revokeMenuRequests(); cancelApplicationActivation() }
         #if DEBUG
         if appInBackground, Self.pictureInPictureOn {
@@ -3497,6 +3639,24 @@ final class StreamClient: ObservableObject {
         DispatchQueue.main.asyncAfter(deadline: .now() + DiscoveryPolicy.networkFirst) { [weak self] in
             self?.trySavedMacAutoConnect()
         }
+    }
+
+    /// Sill back in front with nothing connected and nothing that will dial by itself (a reconnect that
+    /// stopped, a session ended for good while away): the launch's automatic connection runs again
+    /// (ReturnReconnectPolicy.rearmsOnReturn), as the person's only other way back was to quit Sill and
+    /// open it again. From `cameForward`. Main thread.
+    private func rearmAutoConnectOnReturn() {
+        let preferred = UserDefaults.standard.string(forKey: Self.preferredTrustedMacKey)
+        guard ReturnReconnectPolicy.rearmsOnReturn(
+            primary: !isSecondaryScene, connected: connected, dialing: connection != nil || remoteDial != nil,
+            reconnectLive: reconnect?.remoteAllowed == true,
+            target: SavedMacs.automaticTarget(savedMacs, preferredID: preferred) != nil) else { return }
+        PictureInPicture.log.notice("return: nothing connected or dialing; the saved Mac's automatic connection starts again")
+        reconnectCheck?.cancel()
+        reconnectCheck = nil
+        reconnect = nil
+        startupAutoConnection = .unarmed
+        armSavedMacAutoConnect()
     }
 
     /// Called only after a formal pairing or an authenticated session with a saved Mac.
@@ -3815,6 +3975,9 @@ final class StreamClient: ObservableObject {
                 #endif
             }
         }
+        #if os(iOS)
+        rearmAutoConnectOnReturn()
+        #endif
         guard wasInBackground else { return }
         #if os(iOS)
         resumeOwnerBootstrapAfterForeground()
@@ -6323,7 +6486,13 @@ final class StreamClient: ObservableObject {
         #if DEBUG
         if connected { print("session: over; back to the connect screen") }
         #endif
+        #if os(iOS)
+        PictureInPicture.log.notice("session: ended, ran \(self.connected, privacy: .public), error \(error.map { "\($0)" } ?? "none", privacy: .public), end \(end.map { "\($0)" } ?? "none", privacy: .public), goodbye \(self.goodbye?.reason ?? "none", privacy: .public), app in front \(self.appInForeground, privacy: .public)")
+        #endif
         sessionEnded(error: error, end: end)
+        #if os(iOS)
+        PictureInPicture.log.notice("session: after its end, reconnect \(self.reconnect == nil ? "none" : (self.reconnect!.remoteAllowed ? "live" : "stopped"), privacy: .public)")
+        #endif
     }
 
     /// Starts one evaluation. Subsequent looks belong to the dial's end or the policy's due time.
@@ -6419,6 +6588,10 @@ final class StreamClient: ObservableObject {
         hostGestures = nil
         inputGeneration = nil
         hostPinch = nil
+        hostMacParity = nil
+        macTextFocus = nil
+        macZoomHotkeys = nil
+        screenshotPending.reset()
         hostPencil = nil
         hostKeyRepeat = nil
         hostRecordings = nil
@@ -7137,6 +7310,7 @@ final class StreamClient: ObservableObject {
         // (`pinch`, PinchRouting): an older Mac could not decode it. The surfaces ask first; this is the last word.
         switch event {
         case .magnify, .rotate: guard PinchRouting.macTakes(hostPinch) else { return }
+        case .globe: guard macTakesGlobe else { return }   // an older Mac cannot decode it
         default: break
         }
         guard let input = binding.capture(event) else { return }
@@ -7587,6 +7761,7 @@ final class StreamClient: ObservableObject {
     /// layout, `active` and the pad's fingers (PointerPresence.sprite). Runs when any of them changes,
     /// and at Q1's timer. Main thread.
     func renderPointer() {
+        followPictureCursor()
         presence.follow(pointerFeed.current)
         let now = ProcessInfo.processInfo.systemUptime
         onPointerChange?(presence.sprite(now: now))
@@ -7599,6 +7774,82 @@ final class StreamClient: ObservableObject {
             lingerRender = work
             DispatchQueue.main.asyncAfter(deadline: .now() + (ends - now) + 0.01, execute: work)
         }
+    }
+
+    // MARK: The picture filling the pane
+
+    /// The part of a filling picture that shows (`pictureFillPan`). Main thread; the middle until the pointer goes out
+    /// toward an edge, and again when the frame's size changes or the session ends.
+    private(set) var picturePan = PicturePan()
+
+    /// How the picture is drawn where its screen fills the pane (`StreamView.fills`: the iPad's main scene, landscape),
+    /// or nil for the picture letterboxed as it was. Noah, 2026-12-17: connecting shows the Mac's own screen filling
+    /// the iPad, with no letterbox. A monitor and the work screen fill (PictureFit.fills); a window or a phone's picture
+    /// is another matter, and a screen on an external display is left as it was. Main thread.
+    var pictureFillPan: PicturePan? {
+        #if os(iOS)
+        guard PictureFit.fills(onIPad: UIDevice.current.userInterfaceIdiom == .pad, mainScene: !isSecondaryScene,
+                               desktop: active == .desktop, onExternalDisplay: displayView.externalScreenID != nil) else { return nil }
+        var pan = picturePan
+        pan.fit = edgeFit.amount
+        return pan
+        #else
+        return nil
+        #endif
+    }
+
+    /// The Mac's pointer is where this device or the Mac last put it (the feed's anchor): the part of a filling
+    /// picture that shows follows it to the edge it goes toward (`PictureFit.follow`), so the Apple menu and the clock
+    /// at the Mac's far sides can be reached. Called after every pointer report and every position sent. Main thread.
+    func followPictureCursor() {
+        guard pictureFillPan != nil, let cursor = pointerFeed.current.anchor else { return }
+        // At the menu bar's or the Dock's band, the whole picture (EdgeFit): the frames run the change.
+        edgeFit.pointer(y: Double(cursor.y))
+        if edgeFit.moving { runEdgeFit() }
+        let next = PictureFit.follow(picturePan, cursor: cursor, in: displayView.bounds, videoSize: videoSize)
+        guard next != picturePan else { return }
+        picturePan = next
+        displayView.pictureFillChanged()
+    }
+
+    /// Fit at the edges only (EdgeFit, build 115): where the filling picture is in its change to fitted and back.
+    private(set) var edgeFit = EdgeFit()
+    /// Something is pressed on the picture (a finger, the Pencil, a click: InputOverlayView): the change waits until
+    /// it lifts, so nothing moves under a press. Main thread.
+    var pictureHeld = false {
+        didSet { if !pictureHeld, oldValue, edgeFit.moving { runEdgeFit() } }
+    }
+    private var edgeFitLink: CADisplayLink?
+    private var edgeFitLast: CFTimeInterval?
+
+    private func runEdgeFit() {
+        guard edgeFitLink == nil else { return }
+        edgeFitLast = nil
+        let link = CADisplayLink(target: EdgeFitTick(self), selector: #selector(EdgeFitTick.tick(_:)))
+        link.add(to: .main, forMode: .common)
+        edgeFitLink = link
+    }
+
+    fileprivate func edgeFitTick(_ link: CADisplayLink) {
+        let dt = edgeFitLast.map { link.timestamp - $0 } ?? 0
+        edgeFitLast = link.timestamp
+        if edgeFit.step(dt, held: pictureHeld) { displayView.pictureFillChanged() }
+        // Done, or held: the frames stop; a lift or the pointer's next move starts them again.
+        if !edgeFit.moving || pictureHeld {
+            link.invalidate()
+            edgeFitLink = nil
+        }
+    }
+
+    private func resetEdgeFit() {
+        edgeFitLink?.invalidate()
+        edgeFitLink = nil
+        edgeFit.reset()
+    }
+
+    /// The source or the monitor changed: whether the picture fills the pane may have too. Any thread.
+    private func pictureFillMayHaveChanged() {
+        DispatchQueue.main.async { [weak self] in self?.displayView.pictureFillChanged() }
     }
 
     /// This device's own pointer and what drew it (§7.5): the trackpad's cursor, the Pencil's
@@ -7647,6 +7898,8 @@ final class StreamClient: ObservableObject {
     /// before; the Mac's arrow waits for the host's next report, which is in the new geometry already
     /// (PointerPresence.recentresOnNewFrame). The display view calls it. Main thread.
     func pointerFrameChanged() {
+        picturePan = PicturePan()
+        resetEdgeFit()
         presence.follow(pointerFeed.current)
         guard presence.recentresOnNewFrame(now: ProcessInfo.processInfo.systemUptime) else { return }
         setOwnPointer(CGPoint(x: 0.5, y: 0.5), from: presence.origin)
@@ -7661,6 +7914,8 @@ final class StreamClient: ObservableObject {
     /// and again on `queue`, behind anything of the old connection still being handled there, so no
     /// late report of it outlives the reset. Main thread.
     private func resetPointerFeed() {
+        picturePan = PicturePan()
+        resetEdgeFit()
         pointerFeed.reset()
         queue.async {
             self.pointerFeed.reset()
@@ -7694,13 +7949,17 @@ final class StreamClient: ObservableObject {
         case .key(let usage, let down, _): pointerNote(.other, "key \(usage) \(down ? "down" : "up")")
         case .magnify(let phase, let x, let y, _): pointerNote(.scroll(CGPoint(x: x, y: y)), "a pinch's \(phase)")
         case .rotate(let phase, let x, let y, _): pointerNote(.scroll(CGPoint(x: x, y: y)), "a turn's \(phase)")
+        case .globe: pointerNote(.other, "the Globe key")
         }
     }
 
     /// The same for what was sent, whichever kind carried it (a Pencil's message is a pointer event at
     /// its last sample; its leave has no place). `what` names it for a debug build's console only.
     private func pointerNote(_ sent: PointerFeedState.Sent, _ what: @autoclosure () -> String) {
-        guard pointerFeed.sent(sent, now: CACurrentMediaTime()) else { return }
+        let came = pointerFeed.sent(sent, now: CACurrentMediaTime())
+        // A filling picture follows every position this device sends too, not only the one that takes the pointer.
+        if case .pointer = sent { DispatchQueue.main.async { [weak self] in self?.followPictureCursor() } }
+        guard came else { return }
         #if DEBUG
         // What took it, so a console says which input went (full screen's swipe in sends none).
         print("pointer: this device has it (\(what()))")
@@ -8015,6 +8274,7 @@ final class StreamClient: ObservableObject {
                 self.recordStartupCatalog(list)
                 #endif
                 if self.hostPinch != list.pinch { self.hostPinch = list.pinch }
+                if self.hostMacParity != list.macParity { self.hostMacParity = list.macParity }
                 self.hostKeyRepeat = list.keyRepeat
                 if self.hostRecordings != list.recordings { self.hostRecordings = list.recordings }
                 self.desktopStopsChanged(list)
@@ -8265,6 +8525,12 @@ final class StreamClient: ObservableObject {
             // A part of a file from the Mac (DeviceFiles writes it on its own queue, never this one or the main).
             guard connection === peer else { return }
             deviceFiles.receivedPart(data, from: peer)
+        case .macState:
+            guard connection === peer, let state = Wire.decode(MacState.self, from: data) else { return }
+            DispatchQueue.main.async { if self.connection === peer { self.receiveMacState(state) } }
+        case .screenshotResult:
+            guard connection === peer, let (result, file) = ScreenshotWire.decode(data) else { return }
+            DispatchQueue.main.async { if self.connection === peer { self.receiveScreenshot(result, file) } }
         case .macMenu:
             // The Mac's menus: a top level, or the answer to one of this connection's kind 27s or 25s
             // (MacMenuState). One that does not decode is dropped: its completion times out.
@@ -8388,11 +8654,20 @@ final class StreamClient: ObservableObject {
     /// its first report, and with a pong from before the trip DiscoveryPolicy.pathGone would move a
     /// working cable session to Wi-Fi, then back once the cable is listed again (issue #69's review).
     /// Main thread.
-    func resetLiveness() {
-        lastPongAt = ProcessInfo.processInfo.systemUptime
+    ///
+    /// After a stay iOS suspended Sill for (`afterReturn`, not one Picture in Picture covered), the Mac has
+    /// dropped the session, and a dead socket may stay silent: only `ReturnLivenessPolicy.returnGrace` seconds
+    /// of silence are allowed, then the connection counts as lost and the reconnect dials, instead of waiting
+    /// out `livenessFloor`. A live one answers the next ping at once.
+    func resetLiveness(afterReturn: Bool = false) {
+        let now = ProcessInfo.processInfo.systemUptime
+        lastPongAt = now
+        let away = afterReturn ? unprotectedSince.map { now - $0 } : nil
         queue.async { [weak self] in
             guard let self else { return }
-            self.lastReceivedAt = CACurrentMediaTime()
+            let limit = max(Self.livenessFloor, 4 * (self.worstRecentRttMs ?? 0) / 1000)
+            let allowed = ReturnLivenessPolicy.silenceAllowed(awayFor: away, limit: limit)
+            self.lastReceivedAt = CACurrentMediaTime() - (limit - allowed)
             self.unviableSince = nil
         }
     }
@@ -9003,5 +9278,15 @@ private extension Data {
         var v: UInt64 = 0
         _ = Swift.withUnsafeMutableBytes(of: &v) { copyBytes(to: $0, from: startIndex..<(startIndex + 8)) }
         return UInt64(bigEndian: v)
+    }
+}
+
+/// CADisplayLink keeps its target: this one keeps the client weakly, so a session's end lets it go.
+private final class EdgeFitTick: NSObject {
+    private weak var client: StreamClient?
+    init(_ client: StreamClient) { self.client = client }
+    @objc func tick(_ link: CADisplayLink) {
+        guard let client else { link.invalidate(); return }
+        client.edgeFitTick(link)
     }
 }

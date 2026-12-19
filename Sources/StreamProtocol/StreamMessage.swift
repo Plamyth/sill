@@ -155,7 +155,10 @@ public enum StreamMessageKind: UInt8 {
     //             host → device (`CameraDemand`)
     //   48        the microphone (#191, redone): device → host, type 1 its format and type 2 its packets (kind
     //             43's `AudioFormat` and `AudioPackets`), type 3 its end
-    //   51–59     free
+    //   51–53     the iPad's Mac parity (MacParity.swift, docs/ccr-ipad-mac-parity-plan.md H6, H7): `macState`,
+    //             `screenshotRequest`, `screenshotResult`
+    //   54        window presets (WindowPresets.swift): `arrangeWindows`, device → host
+    //   55–59     free
     //   60, 61    pull request #195's relay (`relayInvite`, `relayJoin`)
     //   62–249    free
     //   250–254   never a kind: kept for the checks' mutants to renumber kinds onto (docs/audio-plan.md §3.1)
@@ -165,6 +168,12 @@ public enum StreamMessageKind: UInt8 {
     case fileTransfer = 49   // both ways: JSON FileTransfer — a transfer's offer, answer, acknowledgements, each
                              // file's SHA-256, its result, a cancel, and a device's pick of the Mac's files; only
                              // where kind 34 may go (FilePolicy)
+    case macState = 51       // host → device: JSON MacState — text focus and Accessibility Zoom, on connect and on change.
+                             // Only to a device of a host whose list names the parts (MacParity); older devices skip it
+    case screenshotRequest = 52 // device → host: JSON ScreenshotRequest — the display it streams, one picture of it
+    case screenshotResult = 53  // host → device: ScreenshotWire — JSON ScreenshotResult, then the PNG's bytes on `ok`
+    case arrangeWindows = 54 // device → host: JSON ArrangeWindows — a preset's name (or `undo`) and the display it streams. Only to
+                             // a host whose list names `MacParity.windowPresets`; older hosts skip it
     case unknown = 255       // never sent: what parseHeader yields for a kind this build does not know
 }
 
@@ -227,6 +236,9 @@ public struct StreamMessage {
         case .providerCallState, .configuredCraftActionState, .forwardingState, .forwardingUplinkReserved, .forwardingDownlinkReserved: return -1
         case .fetchCatalog: return 256
         case .audioRoutes: return -1
+        case .macState, .screenshotResult: return -1
+        case .screenshotRequest: return 256
+        case .arrangeWindows: return ArrangeWindows.maximumPayload
         default: return maxClientPayload
         }
     }
@@ -245,6 +257,8 @@ public struct StreamMessage {
         case .audioRoutes: return AudioRoutingPolicy.maxStatePayload
         case .changeAudioRoute, .fetchAudioRoutes, .fetchCatalog: return -1
         case .epochFrame: return maxFramePayload
+        case .screenshotResult: return ScreenshotWire.maxPayload
+        case .screenshotRequest, .arrangeWindows: return -1
         default: return maxHostPayload(for: kind)
         }
     }

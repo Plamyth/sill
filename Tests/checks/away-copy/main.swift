@@ -179,5 +179,18 @@ do {
     check(!covered.visible && covered.text == nil, "…and something opened over it ends the linger: closed again, no line")
 }
 
+// An iPad's stream line is the status alone (build 115, AutoGuide.linkAdvice): no advice, no way to Settings; the
+// Settings panel's callout, opened by a person, keeps the suggestion.
+do {
+    let phone = AwayCopy.streamLine(link: link(), away: away(), mac: "Mac mini")
+    let pad = AwayCopy.streamLine(link: link(), away: away(), mac: "Mac mini", onIPad: true)
+    check(phone?.hasSuffix("설정에서 화질을 낮추세요.") == true && phone?.contains("⌃⌥⌘S") == false, "the iPhone's line as it was: \(phone ?? "nil")")
+    check(pad == "Mac mini 연결 속도가 스트리밍을 따라가지 못합니다.", "the iPad's line is the status alone: \(pad ?? "nil")")
+    check(AwayCopy.callout(link: link(), away: away(), mac: "Mac mini")?.button != nil, "…and Settings' callout still offers the lower quality")
+    check(AwayCopy.streamLine(link: nil, away: away(), mac: "Mac mini", onIPad: true) == nil, "an iPad keeping up: no line")
+    let none = AwayCopy.streamLine(link: link(bitrate: 4_000_000, suggested: nil, scale: nil), away: away(), mac: "Mac mini", onIPad: true)
+    check(none == "Mac mini 연결 속도가 스트리밍을 따라가지 못합니다.", "a line with nothing to pick in Settings is the same on an iPad")
+}
+
 print(failures == 0 ? "away-copy: all passed" : "away-copy: \(failures) FAILED")
 exit(failures == 0 ? 0 : 1)

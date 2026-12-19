@@ -265,7 +265,7 @@ struct TourOverlay: View {
     @State private var card: TourCardReport? = nil
     @State private var nudges = 0
 
-    private var stepTargets: [CGRect] { TourPolicy.targets(run.at, layout, thumbnails: thumbnails).compactMap { targets[$0] } }
+    private var stepTargets: [CGRect] { TourPolicy.targets(run.at, layout, thumbnails: thumbnails, iPad: UIDevice.current.userInterfaceIdiom == .pad).compactMap { targets[$0] } }
 
     private var geometry: TourGeometry {
         let found = stepTargets

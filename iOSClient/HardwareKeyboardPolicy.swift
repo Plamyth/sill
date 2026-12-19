@@ -81,6 +81,15 @@ struct HardwareKeyboardPolicy: Equatable {
         override ?? (coalesced || isiOSAppOnMac)
     }
 
+    /// Whether the software keyboard should come up by itself, with no Keyboard button (build 112, Noah: "블루투스
+    /// 키보드가 해제되면 알아서 가상 키보드가 올라오고"): never with a hardware keyboard attached (its keys reach the Mac
+    /// through `automatic`), and without one only while a text field on the Mac has the focus. `macTextFocus` nil:
+    /// the Mac has not said, which no Sill for Mac does yet (StreamProtocol has no such message), so the keyboard
+    /// stays down and the Keyboard button stays on the bar.
+    static func softwareKeyboardWanted(attached: Bool, macTextFocus: Bool?) -> Bool {
+        !attached && macTextFocus == true
+    }
+
     /// The hardware keyboard's hold is wanted: a session's input view in a window, a keyboard attached,
     /// nothing open that takes the keyboard.
     var wantsAutomatic: Bool { onScreen && attached && takers.isEmpty }
@@ -192,6 +201,13 @@ struct HardwareKeyboardPolicy: Equatable {
         return hold == .automatic && !wantsAutomatic ? [.letGo] : []
     }
 
+    /// The app came back to the front, or the input view's window became the key window again (a trip to another
+    /// app, Control Center, a Stage Manager window): a moment like any other, which takes the keyboard for the
+    /// hardware keyboard when it is wanted and nobody holds it. UIKit can refuse a first responder while the
+    /// window is not key yet, and the rule then holds nothing until a moment comes: a keyboard that typed to the
+    /// Mac before the trip must type to it after (docs/ccr-ipad-mac-parity-plan.md, P1).
+    mutating func foregrounded() -> [Action] { takeIfWanted }
+
     /// The current view resigned: let go of here, or another responder took the keyboard (a text field
     /// this rule does not know). Not fought: the next moment above takes it back.
     mutating func resigned() {
@@ -212,6 +228,33 @@ struct HardwareKeyboardPolicy: Equatable {
 /// overrides both for a run, on an iPad too (`claims`'s `override`).
 ///
 /// Pure: Foundation only, checked in Tests/checks/hardware-keyboard.
+/// Which of the stream's input views is the current one, the only one whose touches and keys reach the Mac
+/// (InputOverlayProxy). Each layout makes its own (landscape, the upright halves), and a window resized across a
+/// layout's threshold makes and drops them as it goes. The current one is the newest made that is in a window,
+/// and with none in one (a view made but not placed yet) the newest made, so the old layout's view leaving, after
+/// the new one is made, changes nothing. Before build 115 it was simply the last made: a Stage Manager window made
+/// smaller, then full screen and back (the owner, 2026-12-17) could make a view for a layout that went again at
+/// once, and the view left on screen was never the current one again, so no finger reached the Mac. Pure.
+enum CurrentInputView {
+    static func pick<ID>(made: [ID], inWindow: (ID) -> Bool) -> ID? { made.last(where: inWindow) ?? made.last }
+
+    enum Leaving<ID: Equatable>: Equatable {
+        /// Not the current one: nothing changes.
+        case notCurrent
+        /// The current one, and none is on screen after it: the keyboard's view is gone.
+        case gone
+        /// The current one, and this view on screen takes over (it joins as a new view would).
+        case handedTo(ID)
+    }
+
+    /// `leaving` has just left its window (`inWindow` already says no for it).
+    static func leaving<ID: Equatable>(_ leaving: ID, made: [ID], inWindow: (ID) -> Bool) -> Leaving<ID> {
+        guard pick(made: made, inWindow: { $0 == leaving || inWindow($0) }) == leaving else { return .notCurrent }
+        guard let next = made.last(where: inWindow), next != leaving else { return .gone }
+        return .handedTo(next)
+    }
+}
+
 enum MacKeyCommands {
     /// UserDefaults' key (`-Sill.macKeyCommands 0` turns it off for one run, in the normal app too).
     static let key = "Sill.macKeyCommands"

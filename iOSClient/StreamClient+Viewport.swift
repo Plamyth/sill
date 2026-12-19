@@ -23,6 +23,9 @@ extension StreamClient {
         guard var v = ViewportBounds.held(v) else { return }
         v.extendedDesktopIntent = nil
         v.extendedDesktop = lastViewport?.extendedDesktop ?? v.extendedDesktop
+        // Every viewport says whether the work screen is wanted: the Mac holds it for as long as a device's latest says so.
+        // Sent only to a Mac that names it, so an older one never sees the key.
+        v.workScreen = workScreenWanted ? true : nil
         if v.localCursor == nil { v.localCursor = localCursorState.wanted }
         // The screen the picture is on (2026-11-25): a Mac makes an iPhone's Virtual Desktop pixel for pixel from it.
         #if !os(visionOS)
