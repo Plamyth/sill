@@ -3373,9 +3373,9 @@ struct VaultMarkdownEditor: UIViewRepresentable {
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.parent = self
         context.coordinator.invalidateSelectionCorrection()
-        // Written only on a change: iPadOS 27 answers every write with another SwiftUI update, and the app froze.
-        let editable = context.environment.isEnabled && context.coordinator.isCurrent
-        if view.isEditable != editable { view.isEditable = editable }
+        // Not isEditable: turned off under the keyboard (a save), iPadOS 27 answered with SwiftUI updates
+        // without end and the app froze. The delegate refuses input instead, and the keyboard stays.
+        context.coordinator.accepting = context.environment.isEnabled && context.coordinator.isCurrent
         guard context.coordinator.isCurrent, view.markedTextRange == nil,
               !context.coordinator.scribbling, !context.coordinator.correcting,
               context.coordinator.pendingCorrection == nil else { return }
@@ -3419,6 +3419,8 @@ struct VaultMarkdownEditor: UIViewRepresentable {
         var parent: VaultMarkdownEditor
         var updating = false
         var scribbling = false
+        /// The editor takes input now (not while a save or a load runs).
+        var accepting = true
         private let session: UUID?
         private var active = true
         fileprivate weak var editor: UITextView?
@@ -3516,7 +3518,7 @@ struct VaultMarkdownEditor: UIViewRepresentable {
             refreshControls(view)
         }
         func refreshControls(_ view: UITextView) {
-            let ready = isCurrent && view.isEditable && view.markedTextRange == nil && !scribbling && !correcting && pendingCorrection == nil
+            let ready = isCurrent && accepting && view.markedTextRange == nil && !scribbling && !correcting && pendingCorrection == nil
             correction?.isEnabled = ready
             selectionCorrection?.isEnabled = ready &&
                 canvasSelectedCharacterRange(in:view.text,selection:view.selectedRange) == view.selectedRange && view.selectedRange.length > 0
@@ -3526,7 +3528,8 @@ struct VaultMarkdownEditor: UIViewRepresentable {
         }
         private func publishInputState(_ view: UITextView) {
             guard isCurrent else { return }
-            parent.inputBusy.wrappedValue = view.markedTextRange != nil || scribbling || correcting || pendingCorrection != nil
+            let busy = view.markedTextRange != nil || scribbling || correcting || pendingCorrection != nil
+            if parent.inputBusy.wrappedValue != busy { parent.inputBusy.wrappedValue = busy }
             refreshControls(view)
         }
         @objc private func toggleCorrection() {
@@ -3538,7 +3541,7 @@ struct VaultMarkdownEditor: UIViewRepresentable {
             (editor as? NodeTextView)?.correctionTrace.path = nil
         }
         func applyCorrection(_ points: [CGPoint], expectedText: String) {
-            guard isCurrent, correctionEnabled, let editor, editor.isEditable,
+            guard isCurrent, correctionEnabled, let editor, accepting,
                   editor.markedTextRange == nil, !scribbling, pendingCorrection == nil,
                   editor.text.utf8.elementsEqual(expectedText.utf8),
                   parent.text.utf8.elementsEqual(expectedText.utf8),
@@ -3625,7 +3628,7 @@ struct VaultMarkdownEditor: UIViewRepresentable {
             return targets[0].range
         }
         func beginSelectionCorrection() -> CanvasPencilTextSnapshot? {
-            guard isCurrent, let session, let editor, editor.isEditable,
+            guard isCurrent, let session, let editor, accepting,
                   editor.markedTextRange == nil, !scribbling, !correcting, pendingCorrection == nil,
                   editor.text.utf8.elementsEqual(parent.text.utf8), editor.selectedRange.length > 0,
                   canvasSelectedCharacterRange(in:editor.text,selection:editor.selectedRange) == editor.selectedRange else { return nil }
@@ -3657,7 +3660,7 @@ struct VaultMarkdownEditor: UIViewRepresentable {
             if let editor { publishInputState(editor) }
         }
         private func selectionCorrectionIsCurrent(_ snapshot: CanvasPencilTextSnapshot) -> Bool {
-            guard isCurrent, let editor, editor.isEditable, editor.markedTextRange == nil, !scribbling, !correcting else { return false }
+            guard isCurrent, let editor, accepting, editor.markedTextRange == nil, !scribbling, !correcting else { return false }
             return snapshot.matches(text:editor.text,session:parent.editSession(),selection:editor.selectedRange) &&
                 parent.text.utf8.elementsEqual(snapshot.text.utf8)
         }
@@ -3723,7 +3726,7 @@ struct VaultMarkdownEditor: UIViewRepresentable {
         @available(iOS 16.0, *)
         func textView(_ textView: UITextView, editMenuForTextIn range: NSRange,
                       suggestedActions: [UIMenuElement]) -> UIMenu? {
-            guard textView === editor, isCurrent, textView.isEditable, textView.markedTextRange == nil,
+            guard textView === editor, isCurrent, accepting, textView.markedTextRange == nil,
                   !scribbling, !correcting, pendingCorrection == nil,
                   range == textView.selectedRange, range.length > 0,
                   canvasSelectedCharacterRange(in:textView.text,selection:range) == range else {
@@ -3738,7 +3741,7 @@ struct VaultMarkdownEditor: UIViewRepresentable {
             return UIMenu(children:suggestedActions + [action])
         }
         @objc private func eraseSelection() {
-            guard isCurrent, let editor, editor.isEditable, editor.markedTextRange == nil, !scribbling, !correcting, pendingCorrection == nil,
+            guard isCurrent, let editor, accepting, editor.markedTextRange == nil, !scribbling, !correcting, pendingCorrection == nil,
                   let range = canvasSelectedCharacterRange(in:editor.text,selection:editor.selectedRange),
                   let start = editor.position(from:editor.beginningOfDocument,offset:range.location),
                   let end = editor.position(from:start,offset:range.length),
@@ -3748,14 +3751,18 @@ struct VaultMarkdownEditor: UIViewRepresentable {
             textViewDidChange(editor)
         }
         @objc private func undoEdit() {
-            guard isCurrent, let editor, editor.isEditable, editor.markedTextRange == nil, !scribbling, !correcting, pendingCorrection == nil else { return }
+            guard isCurrent, let editor, accepting, editor.markedTextRange == nil, !scribbling, !correcting, pendingCorrection == nil else { return }
             editor.undoManager?.undo()
             textViewDidChange(editor)
         }
         @objc private func redoEdit() {
-            guard isCurrent, let editor, editor.isEditable, editor.markedTextRange == nil, !scribbling, !correcting, pendingCorrection == nil else { return }
+            guard isCurrent, let editor, accepting, editor.markedTextRange == nil, !scribbling, !correcting, pendingCorrection == nil else { return }
             editor.undoManager?.redo()
             textViewDidChange(editor)
+        }
+        func textViewShouldBeginEditing(_ view: UITextView) -> Bool { isCurrent && accepting }
+        func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            isCurrent && accepting
         }
         func textViewDidChange(_ view: UITextView) {
             guard !updating, isCurrent, view === editor else { return }
@@ -3776,7 +3783,7 @@ struct VaultMarkdownEditor: UIViewRepresentable {
 #if !os(visionOS)
 extension VaultMarkdownEditor.Coordinator: UIScribbleInteractionDelegate {
     func scribbleInteraction(_ interaction: UIScribbleInteraction, shouldBeginAt location: CGPoint) -> Bool {
-        isCurrent && !correctionEnabled && pendingCorrection == nil && editor?.isEditable == true
+        isCurrent && !correctionEnabled && pendingCorrection == nil && accepting && editor != nil
     }
     func scribbleInteractionWillBeginWriting(_ interaction: UIScribbleInteraction) {
         guard isCurrent else { return }
