@@ -364,6 +364,9 @@ final class AppModel {
         return nil
     }
 
+    /// 자동 등록된 기기가 앱을 다시 설치한 뒤 코드 없이 다시 등록할 수 있게 한다. Nil이면 완료.
+    func allowReenrollment(_ id: String) -> String? { remote?.allowReenrollment(fingerprint: id) ?? nil }
+
     func renameDevice(_ id: String, to name: String) {
         remote?.rename(fingerprint: id, to: name)
     }

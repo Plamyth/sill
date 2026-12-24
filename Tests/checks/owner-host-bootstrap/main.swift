@@ -555,6 +555,31 @@ final class OwnerBootstrapChecks {
         }
     }
 
+    @MainActor func testOwnerCanAllowOneReenrollment() async throws {
+        let store = FaultStore(), host = remote(store)
+        let first = Base64URL.encode(binding().fingerprint), second = Base64URL.encode(binding(2).fingerprint)
+        assertOK(await host.judgeOwnerBootstrap(attempt(OwnerBootstrapSocket.fixture(binding: binding()))))
+        assertClosed(await host.judgeOwnerBootstrap(attempt(OwnerBootstrapSocket.fixture(binding: binding(2)))))
+        expectNil(host.allowReenrollment(fingerprint: first))
+        expectTrue(try store.loadPaired().isEmpty)
+        expectTrue(host.trust.snapshot.paired.isEmpty)
+        expectTrue(host.trust.snapshot.ownerAuthorized.isEmpty)
+        let restarted = remote(store)
+        assertOK(await restarted.judgeOwnerBootstrap(attempt(OwnerBootstrapSocket.fixture(binding: binding(2)))))
+        expectEqual(try store.loadPaired().map(\.fingerprint), [second])
+        assertClosed(await restarted.judgeOwnerBootstrap(attempt(OwnerBootstrapSocket.fixture(binding: binding()))))
+        expectNil(restarted.remove(fingerprint: second))
+        expectNotNil(restarted.allowReenrollment(fingerprint: second))
+        assertClosed(await restarted.judgeOwnerBootstrap(attempt(OwnerBootstrapSocket.fixture(binding: binding()))))
+        let failing = FaultStore(), owner = remote(failing)
+        assertOK(await owner.judgeOwnerBootstrap(attempt(OwnerBootstrapSocket.fixture(binding: binding()))))
+        failing.registryFailure = true
+        expectNotNil(owner.allowReenrollment(fingerprint: first))
+        expectTrue(owner.trust.snapshot.ownerAuthorized.isEmpty)
+        failing.registryFailure = false
+        assertClosed(await remote(failing).judgeOwnerBootstrap(attempt(OwnerBootstrapSocket.fixture(binding: binding(2)))))
+    }
+
     @MainActor func testRegistryFailureNeverProducesPairingSuccess() async throws {
         for drop in [false, true] {
             let store = FaultStore(); store.registryFailure = !drop; store.registryDrops = drop
@@ -2163,6 +2188,7 @@ private struct OwnerHostBootstrapCheck {
         do { try await checks.testCancellationDuringPairedWrite() } catch { fail("저장 중 취소 검사 예외") }
         do { try await checks.testPendingNeverAcceptsDifferentNodeOrKey() } catch { fail("node와 key 충돌 검사 예외") }
         do { try await checks.testActivationAndRemovalInterruptionPoints() } catch { fail("활성화와 철회 중단 검사 예외") }
+        do { try await checks.testOwnerCanAllowOneReenrollment() } catch { fail("다시 등록 허용 검사 예외") }
         do { try await checks.testLegacyRemovalTombstoneBlocksRecovery() } catch { fail("기존 paired 철회 검사 예외") }
         do { try await checks.testRegistrySchemaCompatibilityAndCorruption() } catch { fail("원장 schema 호환과 손상 검사 예외") }
         do { try await checks.testPendingWithoutPairedCanBeRevoked() } catch { fail("paired 없는 예약 철회 검사 예외") }

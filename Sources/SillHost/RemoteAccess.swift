@@ -550,6 +550,48 @@ package final class RemoteAccess {
         return removalProblem
     }
 
+    /// 자동 등록된 기기 하나의 등록 기록을 지워, 같은 소유 기기가 새 키로 한 번 더 자동 등록할 수 있게 한다.
+    /// 앱을 다시 설치하면 기기 키가 바뀌므로 코드 입력 없이 다시 등록할 때 쓴다. Mac의 사용자가
+    /// 목록에서 그 기기를 골라야만 실행된다. 다음 등록도 Tailscale 소유 확인을 처음과 같이 통과해야 하며,
+    /// Remove로 철회한 기기는 되살리지 않는다. 등록 기록이 남아 있는 채로 신뢰만 지워지는 순서로 저장한다.
+    package func allowReenrollment(fingerprint: String) -> String? {
+        guard let store, let identity else { return "호스트의 등록 저장소를 사용할 수 없습니다." }
+        do {
+            var registry = try OwnerBootstrapRegistry.load(store: store, identity: identity)
+            let saved = try store.loadPaired()
+            guard let device = saved.first(where: { $0.fingerprint == fingerprint }), let principal = device.ownerPrincipal,
+                  device.method == OwnerMacBootstrap.method,
+                  let index = registry.bindings.firstIndex(where: { $0.fingerprint == fingerprint && $0.principal == principal }),
+                  registry.bindings[index].state != .revoked else { return "자동 등록된 기기에서만 사용할 수 있습니다." }
+            let rest = saved.filter { $0.fingerprint != fingerprint }
+            if let fp = device.fingerprintData {
+                trust.update { $0.ownerCandidates[fp] = nil; $0.ownerAuthorized[fp] = nil }
+                onMicrophoneTrustRevoked?(fp)
+                lastSeen[RemoteIdentity.shortName(fp)] = nil
+            }
+            try store.savePaired(rest)
+            guard try store.loadPaired() == rest else { throw IdentityStoreError("기기 제거 저장을 확인하지 못했습니다.") }
+            paired = rest
+            registry.bindings.remove(at: index)
+            try registry.save(store: store, identity: identity)
+            ownerRegistry = registry
+            publishTrust()
+            publish()
+            let fp = device.fingerprintData
+            let removed: @Sendable (ClientRoute) -> Bool = { fp != nil && $0.fingerprint == fp }
+            onCutOff?(removed)
+            server?.closeSessions(Goodbye.removed, matching: removed)
+            print("다시 등록 허용: \(device.displayName).")
+            return nil
+        } catch {
+            ownerRegistry = try? OwnerBootstrapRegistry.load(store: store, identity: identity)
+            if let current = try? store.loadPaired() { paired = current }
+            publishTrust()
+            publish()
+            return "등록 기록을 바꾸지 못했습니다."
+        }
+    }
+
     /// Whether this Mac still serves a session admitted with `route`, by its settings and paired devices
     /// now (DoorPolicy.stillServes): false for one a change has cut off since its door admitted it. The
     /// coordinator asks as it registers a session, so one admitted while this Mac decided the change

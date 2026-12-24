@@ -43,6 +43,7 @@ struct LiveDevicesPane: View {
                     accessibility: model.permissions.accessibility,
                     actions: DevicesPane.Actions(pair: { model.pairDevice() },
                                                  remove: { model.removeDevice($0) },
+                                                 reenroll: { model.allowReenrollment($0) },
                                                  rename: { model.renameDevice($0, to: $1) }))
             .onAppear { model.coordinator?.lookAtDisplaysForLock() }
     }
@@ -60,6 +61,8 @@ struct DevicesPane: View {
         var pair: () -> Void = {}
         /// Nil when the device was removed; otherwise why it is still paired.
         var remove: (String) -> String? = { _ in nil }
+        /// 자동 등록된 기기의 다시 등록을 허용한다. Nil이면 완료, 아니면 이유.
+        var reenroll: (String) -> String? = { _ in nil }
         var rename: (String, String) -> Void = { _, _ in }
     }
 
@@ -108,6 +111,7 @@ struct DevicesPane: View {
     /// "Last connected 2 minutes ago" counts from here (fixed in the previews).
     var now: Date?
 
+    @State private var reenrollNote: String?
     @State private var removedName: String?
     /// A Remove the keychain did not keep: the device's name and why.
     @State private var removeProblem: (name: String, reason: String)?
@@ -249,8 +253,13 @@ struct DevicesPane: View {
                                         removeProblem = nil
                                     }
                                 },
-                                rename: { actions.rename(device.id, $0) })
+                                rename: { actions.rename(device.id, $0) },
+                                reenroll: device.method == OwnerMacBootstrap.method ? {
+                                    reenrollNote = actions.reenroll(device.id)
+                                        ?? "\(device.name)에서 Sill을 다시 열면 코드 없이 자동으로 등록됩니다."
+                                } : nil)
             }
+            if let reenrollNote { Text(reenrollNote).foregroundStyle(.secondary) }
             Button("Pair iPhone or iPad…") { actions.pair() }
                 .disabled(unavailable != nil)
         } header: {
@@ -269,6 +278,7 @@ struct PairedDeviceRow: View {
     let now: Date?
     let remove: () -> Void
     let rename: (String) -> Void
+    var reenroll: (() -> Void)? = nil
 
     @State private var editing = false
     @State private var text = ""
@@ -276,7 +286,13 @@ struct PairedDeviceRow: View {
 
     var body: some View {
         LabeledContent {
-            Button("Remove", action: remove)
+            HStack {
+                if let reenroll {
+                    Button("다시 등록 허용", action: reenroll)
+                        .help("이 기기에 Sill을 다시 설치했을 때 사용합니다. 본인 소유 기기인지 다시 확인한 뒤 자동으로 등록합니다.")
+                }
+                Button("Remove", action: remove)
+            }
         } label: {
             if editing {
                 TextField("Name", text: $text)
