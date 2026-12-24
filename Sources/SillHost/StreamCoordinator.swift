@@ -83,6 +83,7 @@ package final class StreamCoordinator {
     }
     private var forwardingClients: [ObjectIdentifier: ForwardingClient] = [:]
     var nativeAudioBindingAuthorized: ((Data, PrivacyAudioScope) -> Bool)?
+    private var remoteAudioPrivacyReadAt: ContinuousClock.Instant?
     /// H1 (DockKeeper): the Mac's Dock stays shown while a device is connected. Nil for the CLI and a test host.
     private let dockKeeper: DockKeeper?
     /// The iPad's own-size screen becomes the Mac's main display while an iPad that asked is connected (WorkScreen). Nil
@@ -7612,6 +7613,19 @@ package final class StreamCoordinator {
         return nativeAudioBindingAuthorized?(fingerprint, direction) == true
     }
 
+    /// 소리 한 묶음(초당 100개)마다의 관문. 전체 장치를 다시 읽는 확인은 메인 스레드에서 수십 ms가 걸려
+    /// 묶음마다 하면 중계 응답 기한을 넘긴다. 그래서 1초에 한 번만 다시 읽고, 그 사이에는 장치 변경 감시가
+    /// 바꾸는 게시 상태를 본다. 보호가 풀리면 `audioPrivacyChanged`가 구독을 바로 끊는다.
+    private func remoteAudioPacketAdmitted() -> Bool {
+        guard let audioPrivacy, !physicalAudioRoutesRetired, audioPrivacy.state.protected else {
+            remoteAudioPrivacyReadAt = nil; return false
+        }
+        if let read = remoteAudioPrivacyReadAt, read.duration(to: .now) < .seconds(1) { return true }
+        guard audioPrivacyReady() else { remoteAudioPrivacyReadAt = nil; return false }
+        remoteAudioPrivacyReadAt = .now
+        return true
+    }
+
     private func audioPrivacyReady() -> Bool {
         guard let audioPrivacy else { return false }
         return !physicalAudioRoutesRetired && (audioPrivacy.verify() ||
@@ -7642,10 +7656,11 @@ package final class StreamCoordinator {
         // Fence first, then join its single consumer before claiming quiescence.
         await microphoneIngressDrainTask?.value
         guard !microphoneIngressDraining, microphoneIngressDrainTask == nil, !Task.isCancelled else { return false }
-        let drained = await withCheckedContinuation { continuation in
+        let drained: UInt64? = await withCheckedContinuation { continuation in
             server.drainRemoteAudio { continuation.resume(returning: $0) }
         }
-        guard drained, !Task.isCancelled else { return false }
+        guard let drained, !Task.isCancelled else { return false }
+        remoteAudioEpoch = max(remoteAudioEpoch, drained)
         localAudioReturnDrained = true
         return localAudioReturnFacts().quiescent
     }
@@ -7762,7 +7777,9 @@ package final class StreamCoordinator {
                                                epoch: epoch) else { return }
                     remoteAudioCapture.onPacket = { [weak self] payload, sequence in
                         Task { @MainActor in
-                            guard let self, self.audioPrivacyReady(), !self.physicalAudioRoutesRetired else { return }
+                            guard let self else { return }
+                            Stats.shared.bump("raud.in")
+                            guard self.remoteAudioPacketAdmitted() else { Stats.shared.bump("raud.held"); return }
                             guard self.remoteAudioSubscribers.allSatisfy({ id in
                                 self.connections[id].map { self.nativeAudioBindingReady($0) } == true
                             }) else {

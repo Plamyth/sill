@@ -73,9 +73,11 @@ final class HostAudioForwardingRuntime {
         let session: Session
         let relay: LocalAudioRelay
         let ownership: UUID
+        let retiredBinding: UUID?
         var detached = false
-        init(intent: AudioForwardingSnapshot.Intent, session: Session, relay: LocalAudioRelay, ownership: UUID) {
+        init(intent: AudioForwardingSnapshot.Intent, session: Session, relay: LocalAudioRelay, ownership: UUID, retiredBinding: UUID?) {
             self.intent = intent; self.session = session; self.relay = relay; self.ownership = ownership
+            self.retiredBinding = retiredBinding
         }
     }
     private var ownershipRevision = UUID()
@@ -330,6 +332,7 @@ final class HostAudioForwardingRuntime {
         let wasVoiceOwner = !session.context.connectionIsCurrent() && intent?.localMutedDesired == true &&
             intent?.pairedDeviceId == session.context.peer.id && wasResponsible
         responsibility?.sessions.removeValue(forKey: connectionID)
+        let retiredBinding = active?.binding.bindingEpoch ?? preparingBinding?.bindingEpoch ?? snapshot?.binding?.bindingEpoch
         ownershipWillChange()
         if (active?.binding.pairedDeviceId ?? preparingBinding?.pairedDeviceId) == session.context.peer.id,
            !sessions.values.contains(where: { $0.context.peer.id == session.context.peer.id && $0.context.connectionIsCurrent() }) {
@@ -337,7 +340,7 @@ final class HostAudioForwardingRuntime {
         }
         retiringSessions[connectionID] = session
         if wasVoiceOwner, let intent, sessions.isEmpty, enrollments.isEmpty {
-            normalDisconnect = NormalDisconnect(intent: intent, session: session, relay: relay, ownership: ownershipRevision)
+            normalDisconnect = NormalDisconnect(intent: intent, session: session, relay: relay, ownership: ownershipRevision, retiredBinding: retiredBinding)
         }
         Task { @MainActor [weak self] in await self?.retireEvidence(session) }
     }
@@ -431,6 +434,9 @@ final class HostAudioForwardingRuntime {
     private func observe(_ value: AudioForwardingSnapshot) {
         guard running else { return }
         if let responsibility, !responsibility.matches(value.intent) { self.responsibility = nil }
+        // 끊긴 연결이 쓰던 바인딩을 담은 늦은 응답은 새 소유가 아니다. 버리지 않으면 로컬 복귀가 취소된다.
+        if let candidate = normalDisconnect, let retired = candidate.retiredBinding,
+           value.binding?.bindingEpoch == retired, value.intent?.intentGeneration == candidate.intent.intentGeneration { return }
         if snapshot?.intent?.intentGeneration != value.intent?.intentGeneration ||
             (normalDisconnect != nil && value.binding != nil) { ownershipWillChange() }
         snapshot = value

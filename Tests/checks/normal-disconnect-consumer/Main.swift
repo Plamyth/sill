@@ -63,6 +63,12 @@ import StreamProtocol
         check(f.consumer.normalDrains > 0 && f.consumer.manualDrains > 0 && f.authentications == 0 && f.intentClears == 0 && f.relay.localReturns == 0 && f.relay.value.intent != nil, "normal 전용 quiesce와 인증0 및 Node 재연결 intent 보존")
         f.runtime.stop();f.privacy.stop()
         #if NORMAL_CONSUMER
+        let late = Fixture(), lateOwner = Peer()
+        _ = await late.runtime.start();check(late.privacy.armAndVerify(), "늦은 응답 fixture 보호")
+        late.install(lateOwner);let staleValue = late.relay.value
+        lateOwner.live = false;late.runtime.disconnected(lateOwner.connection);late.runtime.fixtureObserve(staleValue);await settle()
+        check(late.hal.restores == 1 && !late.privacy.latched, "끊긴 연결의 바인딩을 담은 늦은 응답은 자동 복귀를 취소하지 않음")
+        late.runtime.stop();late.privacy.stop()
         for mode in ["other-device", "same-device-window", "stale-peer", "failed-detach", "binding-remains", "new-enrollment", "new-intent", "sentry-on", "sentry-failure", "sentry-returning", "new-background-window", "revived-connection", "live-disconnect-call"] {
             let f = Fixture(), owner = Peer(), other = Peer(mode == "same-device-window" ? "ab" : "cd")
             _ = await f.runtime.start();check(f.privacy.armAndVerify(), "\(mode) fixture 보호")

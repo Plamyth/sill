@@ -90,7 +90,7 @@ struct Capture { var retirementConfirmed = true; var hasStream = false }
 struct Participants { var isFenced = true }
 struct Privacy { var participants = Participants() }
 @MainActor final class Server {
-    func drainRemoteAudio(_ completion: (Bool) -> Void) { completion(true) }
+    func drainRemoteAudio(_ completion: (UInt64?) -> Void) { completion(1) }
 }
 @MainActor final class Harness {
     let microphoneIngress = Ingress(), microphoneReceiver = Receiver()

@@ -2433,13 +2433,14 @@ final class StreamServer {
         }
     }
 
-    func drainRemoteAudio(completion: @escaping (Bool) -> Void) {
-        resetRemoteAudio { [self] _ in
+    /// 끝나면 새 세대를 돌려준다. 받은 쪽이 이 값을 쓰지 않으면 그 뒤에 보내는 소리가 모두 지난 세대로 버려진다.
+    func drainRemoteAudio(completion: @escaping (UInt64?) -> Void) {
+        resetRemoteAudio { [self] epoch in
             var finished = false
             let finish: (Bool) -> Void = { success in
                 guard !finished else { return }
                 finished = true
-                completion(success)
+                completion(success ? epoch : nil)
             }
             remoteAudioDrain.notify(queue: queue) { finish(true) }
             queue.asyncAfter(deadline: .now() + 5) { finish(false) }
@@ -2453,11 +2454,12 @@ final class StreamServer {
         let data = StreamMessage(kind: .audio, timestamp: Date().timeIntervalSince1970,
                                  isKeyframe: false, payload: payload).serialized()
         queue.async { [self] in
-            guard epoch == remoteAudioEpoch, !lockGate.withholds(.audio) else { return }
+            guard epoch == remoteAudioEpoch, !lockGate.withholds(.audio) else { Stats.shared.bump("raud.stale"); return }
             for client in clients.values where client.remoteAudioEnabled &&
                 sequence > client.remoteAudioAfterSequence && client.connection.state == .ready {
-                guard client.pendingBytes < 512_000 else { continue }
+                guard client.pendingBytes < 512_000 else { Stats.shared.bump("raud.full"); continue }
                 send(data, to: client)
+                Stats.shared.bump("raud.sent")
             }
         }
     }

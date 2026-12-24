@@ -126,7 +126,8 @@ final class SystemAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         sampleSequence &+= 1
         let sequence = sampleSequence
         if packer?.matches(rate: value.mSampleRate, channels: channels) != true {
-            packer = RemoteAudioPCM(rate: value.mSampleRate, channels: channels)
+            packer = RemoteAudioPCM(rate: value.mSampleRate, channels: channels,
+                                    gain: Self.downmixGain(deviceChannels: Self.defaultOutputChannels(), channels: channels))
         }
         var needed = 0
         guard CMSampleBufferGetAudioBufferListWithRetainedBlockBuffer(sampleBuffer,
@@ -151,6 +152,29 @@ final class SystemAudioCapture: NSObject, SCStreamOutput, SCStreamDelegate, @unc
         }
     }
 
+    /// ScreenCaptureKit은 출력 장치의 모든 채널을 평균해 두 채널로 줄인다. 보호 중의 출력은 16채널 가상 장치이고
+    /// 앱의 소리는 그중 두 채널에만 있어서 1/8로 작아진다(2026-12-24 실측 -18.1 dB). 줄어든 만큼 되돌린다.
+    static func downmixGain(deviceChannels: Int, channels: Int) -> Float {
+        guard channels > 0, deviceChannels > channels, deviceChannels <= 64 else { return 1 }
+        return Float(deviceChannels) / Float(channels)
+    }
+
+    private static func defaultOutputChannels() -> Int {
+        var device = AudioObjectID(0), size = UInt32(MemoryLayout<AudioObjectID>.size)
+        var address = AudioObjectPropertyAddress(mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+            mScope: kAudioObjectPropertyScopeGlobal, mElement: kAudioObjectPropertyElementMain)
+        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &address, 0, nil, &size, &device) == noErr else { return 0 }
+        address.mSelector = kAudioDevicePropertyStreamConfiguration
+        address.mScope = kAudioDevicePropertyScopeOutput
+        guard AudioObjectGetPropertyDataSize(device, &address, 0, nil, &size) == noErr,
+              size >= UInt32(MemoryLayout<AudioBufferList>.size), size < 65_536 else { return 0 }
+        let raw = UnsafeMutableRawPointer.allocate(byteCount: Int(size), alignment: MemoryLayout<AudioBufferList>.alignment)
+        defer { raw.deallocate() }
+        guard AudioObjectGetPropertyData(device, &address, 0, nil, &size, raw) == noErr else { return 0 }
+        let list = UnsafeMutableAudioBufferListPointer(raw.assumingMemoryBound(to: AudioBufferList.self))
+        return list.reduce(0) { $0 + Int($1.mNumberChannels) }
+    }
+
     func stream(_ stream: SCStream, didStopWithError error: Error) {
         guard let generation = streamLock.withLock({ () -> Generation? in
             guard let current, stream === current.stream, !current.retiring else { return nil }
@@ -172,7 +196,10 @@ private final class RemoteAudioPCM {
     private var pending: [Int16] = []
     private var pendingSequence: UInt64?
 
-    init(rate: Double, channels: Int) {
+    private let gain: Float
+
+    init(rate: Double, channels: Int, gain: Float = 1) {
+        self.gain = gain
         self.rate = rate
         self.channels = channels
         framesPerPacket = max(1, Int(rate / 100))
@@ -193,7 +220,7 @@ private final class RemoteAudioPCM {
             let source = firstData.assumingMemoryBound(to: Float.self)
             for frame in 0..<frames {
                 for channel in 0..<channels {
-                    pending.append(Self.int16(source[frame * available + min(channel, available - 1)]))
+                    pending.append(Self.int16(gain * source[frame * available + min(channel, available - 1)]))
                 }
             }
         } else {
@@ -202,7 +229,7 @@ private final class RemoteAudioPCM {
                 buffers[min($0, buffers.count - 1)].mData?.assumingMemoryBound(to: Float.self)
             }
             for frame in 0..<frames {
-                for channel in 0..<channels { pending.append(Self.int16(sources[channel]?[frame] ?? 0)) }
+                for channel in 0..<channels { pending.append(Self.int16(gain * (sources[channel]?[frame] ?? 0))) }
             }
         }
         let count = framesPerPacket * channels
