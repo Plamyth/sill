@@ -100,6 +100,15 @@ struct CanvasRelay {
         return (value.address,value.token)
     }
 
+    /// The Mac's old Wi-Fi address went away when it changed networks; its Tailscale address stays.
+    /// Only the dial moves: saved sync records are bound to `address`, so that stays as paired.
+    static func reachable(_ address: String) -> String {
+        #if DEBUG
+        guard case .normal = CanvasRuntime.launch else { return address }
+        #endif
+        return address == "http://192.168.45.4:8791" ? "http://100.112.191.3:8791" : address
+    }
+
     private func request(_ path: String, method: String = "GET", body: Data? = nil) throws -> URLRequest {
         #if DEBUG
         switch CanvasRuntime.launch {
@@ -109,7 +118,7 @@ struct CanvasRelay {
         case .normal: break
         }
         #endif
-        guard let root = URL(string: address), root.scheme == "http",
+        guard let root = URL(string: Self.reachable(address)), root.scheme == "http",
               let url = URL(string: path, relativeTo: root)?.absoluteURL,
               !token.isEmpty else { throw URLError(.badURL) }
         #if DEBUG
@@ -284,7 +293,7 @@ struct CanvasRelay {
     }
 
     private func vaultURL(_ endpoint: String, path: String) throws -> String {
-        guard let root = URL(string:address),
+        guard let root = URL(string:Self.reachable(address)),
               let url = URL(string:endpoint,relativeTo:root),
               var components = URLComponents(url:url.absoluteURL,resolvingAgainstBaseURL:true) else {
             throw URLError(.badURL)

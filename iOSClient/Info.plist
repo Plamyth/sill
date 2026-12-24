@@ -17,6 +17,15 @@
 	<dict>
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
+		<!-- The canvas relay on the owner's Mac, reached inside Tailscale's encrypted tunnel. -->
+		<key>NSExceptionDomains</key>
+		<dict>
+			<key>100.112.191.3</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+		</dict>
 	</dict>
 	<!-- The Debug configuration builds from Info-Debug.plist: this file plus the test service type
 	     (docs/home-pairing-plan.md §7.9). A key added here goes there too. -->

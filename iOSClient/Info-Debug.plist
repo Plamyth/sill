@@ -17,6 +17,15 @@
 	<dict>
 		<key>NSAllowsLocalNetworking</key>
 		<true/>
+		<!-- The canvas relay on the owner's Mac, reached inside Tailscale's encrypted tunnel. -->
+		<key>NSExceptionDomains</key>
+		<dict>
+			<key>100.112.191.3</key>
+			<dict>
+				<key>NSExceptionAllowsInsecureHTTPLoads</key>
+				<true/>
+			</dict>
+		</dict>
 	</dict>
 	<!-- DEBUG ONLY: Info.plist (the Release configuration's) plus `_silltest._tcp`, which the Debug
 	     build browses for with -SillServiceType _silltest._tcp: the simulator refuses a browse for
