@@ -282,7 +282,7 @@ final class OwnerBootstrapChecks {
 
     func testMachineAuthorizationEvidenceAndDiagnostics() async {
         let cases: [(Any?, TailnetDeviceAccess.Failure?, String?)] = [
-            (nil, .machineAuthorizationUnavailable, "[TailnetDeviceAccess] stage=whois code=machineAuthorizationUnavailable"),
+            (nil, .machineAuthorizationUnavailable, "[TailnetDeviceAccess] stage=validation code=machineAuthorizationUnavailable"),
             (false, .unauthorizedNode, "[TailnetDeviceAccess] stage=validation code=unauthorizedNode"),
             (NSNull(), .malformedEvidence, "[TailnetDeviceAccess] stage=whois code=malformedEvidence"),
             ("true", .malformedEvidence, "[TailnetDeviceAccess] stage=whois code=malformedEvidence"),
@@ -305,10 +305,30 @@ final class OwnerBootstrapChecks {
                 expectTrue(sensor.isCurrent(proof))
                 expectNotNil(proof.binding)
             }
-            let decoded = failure == nil || failure == .unauthorizedNode
+            let decoded = failure == nil || failure == .unauthorizedNode || failure == .machineAuthorizationUnavailable
             expectEqual(fixture.commands, decoded ? [.status, .whois("100.64.0.2"), .status] : [.status, .whois("100.64.0.2")])
             await sensor.drainDiagnosticsForTesting()
             expectEqual(lines.snapshot, log.map { [$0] } ?? [])
+        }
+        // MachineAuthorized 부재 + status Peer 네트워크맵 증거가 있으면 승인한다.
+        let peerFixture = SensorFixture()
+        peerFixture.node["MachineAuthorized"] = nil
+        peerFixture.status["Peer"] = ["nodekey:peer": ["ID": "peer-node", "UserID": 7,
+            "TailscaleIPs": ["100.64.0.2"], "InNetworkMap": true, "Online": true]]
+        let peerSensor = peerFixture.sensor()
+        guard case .success(let peerProof) = await peerSensor.principal(for: binding()) else {
+            fail("peer 증거가 있는데도 거부했습니다."); return
+        }
+        expectTrue(peerSensor.isCurrent(peerProof))
+        // peer 증거가 어긋나면 거부한다.
+        for mutate in [{ (f: SensorFixture) in f.status["Peer"] = ["k": ["ID": "other", "UserID": 7, "TailscaleIPs": ["100.64.0.2"], "InNetworkMap": true]] },
+                       { (f: SensorFixture) in f.status["Peer"] = ["k": ["ID": "peer-node", "UserID": 8, "TailscaleIPs": ["100.64.0.2"], "InNetworkMap": true]] },
+                       { (f: SensorFixture) in f.status["Peer"] = ["k": ["ID": "peer-node", "UserID": 7, "TailscaleIPs": ["100.64.0.2"], "InNetworkMap": false]] },
+                       { (f: SensorFixture) in f.status["Peer"] = ["k": ["ID": "peer-node", "UserID": 7, "TailscaleIPs": ["100.64.0.9"], "InNetworkMap": true]] }] {
+            let bad = SensorFixture()
+            bad.node["MachineAuthorized"] = nil
+            mutate(bad)
+            await assertDenied(bad)
         }
     }
 

@@ -1,5 +1,9 @@
 # Delayed input across source switches
 
+**Checks:** 화면 전환 중 입력과 이전 화면에 대한 지연 입력은 거부하고 새 화면의 입력은 허용한다.
+
+**Compiles:** 실제 iPad 전송과 맥 처리 분기, 메시지 인코딩, 입력 제한 로직. 장치나 운영 연결은 사용하지 않는다.
+
 ## Current staged rollout
 
 The correction after `19b672bc7485c4b79f2c6f0b356307fe53896796` keeps legacy Sill input functional by pinning the host's source while any legacy or unnegotiated connection remains. The host accepts that connection's original InputEvent payload only for the pinned source. A different source selection is refused before capture or focus changes, and the current catalog is re-sent. Stopping a stream preserves the pin. Same-source restarts remain available.
@@ -124,3 +128,11 @@ The separate `codex/host-release-on-loss` work is not included. Integration with
 
 
 The current comparison driver also runs one legacy source-pinning case through the same fixture API for every selected revision. It does not skip that requirement when an older revision lacks `SourceInputFence`. The current-source count is 88. Earlier recorded 54- and 87-check receipts remain historical. The documented prior candidates must fail the new source-pinning assertion through runtime behavior, rather than an emitter or compiler exception. Modern presentation-input behavior belongs to the separate presentation-epoch suite; this driver keeps `requiresPresentation` false.
+
+## 현재 맥·iPad 소스에서 실행
+
+`Tests/checks/run-all.sh delayed-source-input`로 실행합니다.
+이 검사는 현재 소스에서 iPad 전송·대기 입력 처리와 맥 수신 분기를 가져오며,
+실제 메시지 인코딩과 화면 전환 입력 제한 로직을 사용합니다. 대기열과 클릭
+출력만 모의 처리하므로, 운영 연결·실기기·화면 제어 없이 실행할 수 있습니다.
+이전 테스트의 결과나 기기 시험을 대체하지 않습니다.

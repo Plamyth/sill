@@ -29,8 +29,11 @@ func header(_ kind: UInt8) -> StreamHeader? {
 }
 check(StreamMessageKind.clipboard.rawValue == 32 && StreamMessageKind(rawValue: 32) == .clipboard, "kind 32 is clipboard")
 check(header(32)?.kind == .clipboard && header(32)?.payloadLength == 2, "a kind 32 header parses")
-check([29, 30, 31, 33].allSatisfy { StreamMessageKind(rawValue: $0) == nil && header($0)?.kind == .unknown },
-      "29, 30 and 31 (#66's side streams) and 33 are not this build's (the sound, once planned at 29, is 43)")
+check([29, 30, 31].allSatisfy { StreamMessageKind(rawValue: $0) == nil && header($0)?.kind == .unknown },
+      "29, 30 and 31 remain unknown on this host")
+check(StreamMessageKind(rawValue: 33) == .audio && header(33)?.kind == .audio &&
+      StreamMessageKind(rawValue: 43) == .upstreamAudio && header(43)?.kind == .upstreamAudio,
+      "CCR audio at 33 and upstream audio at 43 stay distinct from clipboard at 32")
 check(StreamMessageKind(rawValue: 28) == .gesture, "28 is still the gesture")
 let message = StreamMessage(kind: .clipboard, timestamp: 1, isKeyframe: false, payload: P.subscription(images: true)).serialized()
 check(message.first == 32 && StreamMessage.parseHeader(message)?.kind == .clipboard && message.count == StreamMessage.headerLength + 13,

@@ -248,7 +248,8 @@ final class TailnetDeviceAccess: @unchecked Sendable {
                 try after.validate()
                 attempt.setStage(.validation)
                 guard before == after else { throw Failure.snapshotChanged }
-                let expiry = try who.validate(source: source, user: before.selfNode.UserID)
+                let expiry = try who.validate(source: source, user: before.selfNode.UserID,
+                                              peer: after.peerEvidence(id: who.Node.StableID))
                 try check()
                 let deadline = attempt.deadline, current = now()
                 guard current < deadline else { throw Failure.deadlineExceeded }
@@ -287,16 +288,12 @@ final class TailnetDeviceAccess: @unchecked Sendable {
         guard data.count <= outputLimit else { throw Failure.outputLimit }
         do {
             if let object = try JSONSerialization.jsonObject(with: data) as? [String: Any],
-               let node = object["Node"] as? [String: Any], ["KeyExpiry", "Expired", "Sharer", "Tags", "UnsignedPeerAPIOnly", "IsJailed", "IsWireGuardOnly"].contains(where: { node[$0] is NSNull }) {
+               let node = object["Node"] as? [String: Any], ["KeyExpiry", "Expired", "Sharer", "Tags", "UnsignedPeerAPIOnly", "IsJailed", "IsWireGuardOnly", "MachineAuthorized"].contains(where: { node[$0] is NSNull }) {
                 throw Failure.malformedEvidence
             }
             return try JSONDecoder().decode(type, from: data)
         }
-        catch DecodingError.keyNotFound(let key, let context)
-            where type == WhoIs.self && key.stringValue == "MachineAuthorized"
-                && context.codingPath.count == 1 && context.codingPath.first?.stringValue == "Node" {
-            throw Failure.machineAuthorizationUnavailable
-        }
+        catch let failure as Failure { throw failure }
         catch { throw Failure.malformedEvidence }
     }
 
@@ -309,9 +306,23 @@ final class TailnetDeviceAccess: @unchecked Sendable {
             let Tags: [String]?
             let ShareeNode: Bool?
         }
+        struct PeerNode: Decodable, Equatable {
+            let ID: String?
+            let UserID: UInt64?
+            let TailscaleIPs: [String]?
+            let InNetworkMap: Bool?
+            let Online: Bool?
+            let Expired: Bool?
+            let ShareeNode: Bool?
+        }
         let BackendState: String
         let selfNode: LocalNode
-        enum CodingKeys: String, CodingKey { case BackendState; case selfNode = "Self" }
+        let peers: [String: PeerNode]?
+        enum CodingKeys: String, CodingKey { case BackendState; case selfNode = "Self"; case peers = "Peer" }
+
+        func peerEvidence(id: String) -> PeerNode? {
+            peers?.values.first { $0.ID == id }
+        }
 
         func validate() throws {
             guard BackendState == "Running" else { throw Failure.backendNotRunning }
@@ -329,7 +340,7 @@ final class TailnetDeviceAccess: @unchecked Sendable {
         struct NodeValue: Decodable {
             let StableID: String
             let User: UInt64
-            let MachineAuthorized: Bool
+            let MachineAuthorized: Bool?
             let Addresses: [String]
             let KeyExpiry: String?
             let Expired: Bool?
@@ -342,9 +353,17 @@ final class TailnetDeviceAccess: @unchecked Sendable {
         let Node: NodeValue
         let UserProfile: UserProfileValue
 
-        func validate(source: String, user: UInt64) throws -> Date {
+        func validate(source: String, user: UInt64, peer: Status.PeerNode?) throws -> Date {
             guard Node.User == user, UserProfile.ID == user else { throw Failure.differentUser }
-            guard Node.MachineAuthorized, TailnetDeviceAccess.validID(Node.StableID),
+            // tailscale 1.106 whois JSON은 peer 노드에서 MachineAuthorized를 생략한다.
+            // 부재 시에는 status Peer의 네트워크맵 포함 증거로 대체하고, 명시적 false는 거부한다.
+            if Node.MachineAuthorized == nil {
+                guard let peer, peer.ID == Node.StableID, peer.UserID == user,
+                      peer.InNetworkMap == true, peer.Expired != true, peer.ShareeNode != true,
+                      (peer.TailscaleIPs ?? []).contains(source)
+                else { throw Failure.machineAuthorizationUnavailable }
+            }
+            guard Node.MachineAuthorized != false, TailnetDeviceAccess.validID(Node.StableID),
                   (Node.Sharer ?? 0) == 0, (Node.Tags ?? []).isEmpty,
                   Node.UnsignedPeerAPIOnly != true, Node.IsJailed != true,
                   Node.IsWireGuardOnly != true else { throw Failure.unauthorizedNode }
