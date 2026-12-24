@@ -335,7 +335,7 @@ private extension EnvironmentValues {
 
 struct StreamScreen: View {
     @ObservedObject var client: StreamClient
-    @State private var canvasPresented = false
+    @State private var canvasPresented = CanvasLaunch.opensCanvas
 
     private func openCanvasWorkspace() {
         guard !client.isSecondaryScene else { return }

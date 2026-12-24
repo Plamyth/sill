@@ -42,6 +42,7 @@ struct SillApp: App {
         }
         // What a quit left of the files waiting to go to a Mac (Sill's own copies: DeviceFiles.outbox), and of
         // files from a Mac that never came whole (SillDocuments.incoming).
+        Task { @MainActor in await CanvasLaunch.checkSaveWhenAsked() }
         DeviceFiles.cleanOutbox()
         DeviceFiles.cleanIncoming()
     }
