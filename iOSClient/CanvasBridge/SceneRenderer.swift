@@ -163,7 +163,17 @@ enum CanvasLaunch {
             do {
                 _ = try await relay.saveVaultCanvas(scene:scene,imagePNG:image,baseSha256:first.noteSha256)
                 say("FAIL stale save accepted")
-            } catch { say("stale save refused \((error as NSError).code)"); say("PASS") }
+            } catch { say("stale save refused \((error as NSError).code)") }
+            var document = try CanvasDocument(legacy:CanvasScene())
+            _ = try document.addBlankPage(after:document.activePageID,expectedRevision:document.revision)
+            say("document \(document.id.uuidString.lowercased())")
+            var previews: [UUID:Data] = [:]
+            for page in document.pages { previews[page.id] = await SceneRenderer.png(scene:page) }
+            let bytes = try document.bytes()
+            let saved = try await relay.saveVaultDocument(documentJSON:bytes,previews:previews,base:nil,isCurrent:{ true })
+            guard saved.documentJSON == bytes, saved.summary.pages.count == 2 else { say("FAIL document readback"); return }
+            say("two-page document saved and read back")
+            say("PASS")
         } catch { say("FAIL \((error as NSError).domain) \((error as NSError).code) \(error.localizedDescription)") }
     }
 }

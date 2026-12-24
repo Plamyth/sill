@@ -133,6 +133,13 @@ struct PencilCanvas: UIViewRepresentable {
         host.accessibilityElementsHidden = !isVisible
         host.isHidden = !isVisible
         host.isUserInteractionEnabled = isVisible
+        // The grid is drawn behind this view, so ink on squared paper needs a clear ground.
+        let plain = (try? CanvasPagePaper.pattern(in:store.scene)) != .grid
+        if canvas.isOpaque != plain {
+            canvas.isOpaque = plain
+            canvas.backgroundColor = plain ? CanvasPalette.background : .clear
+            host.backgroundColor = canvas.backgroundColor
+        }
         host.accessibilityValue = "확대 \(Int(store.zoom * 100))%"
         if context.coordinator.renderedOwner != store.nativeHistoryOwner || context.coordinator.renderedGeneration != store.inkHistory.generation ||
            context.coordinator.renderedModelDrawing != store.drawing ||

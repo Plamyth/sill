@@ -29,6 +29,7 @@ struct CanvasWorkspace: View {
     private var inkTextEditing: CanvasInkTextEditing { store.isDocumentSource ? store.documentGlyphEditor : legacyInkTextEditing }
     private var inkSpacing: CanvasInkSpacingProposal { store.isDocumentSource ? store.documentSpacingEditor : legacyInkSpacing }
     @State private var documentFilesMode = false
+    @State private var pdfControlsOpen = false
     @State private var pageManagerOpen = false
     @State private var documentConflictOpen = false
     @State private var documentConflictConfirm = false
@@ -404,7 +405,7 @@ struct CanvasWorkspace: View {
         .sheet(isPresented:$dictationOpen,onDismiss:{ dictation.cancel() }) {
             dictationSheet
         }
-        .sheet(isPresented:$vaultOpen,onDismiss:{ noteConflictGeneration &+= 1; noteConflict = nil }) { vaultSheet }
+        .sheet(isPresented:$vaultOpen,onDismiss:{ noteConflictGeneration &+= 1; noteConflict = nil }) { vaultSheet.presentationSizing(.page) }
         .sheet(item:$expandedCard) { reference in
             ControlRoomCardDetail(reference:reference,projection:readProjection,message:projectionMessage)
         }
@@ -1137,9 +1138,14 @@ struct CanvasWorkspace: View {
                 } else if let reader = pdfReader {
                     VaultPDFPageControls(reader:reader).id(ObjectIdentifier(reader))
                         .disabled(store.vaultSaving || pdfLoading).padding(.horizontal)
-                    VaultPDFViewEditingControls(store:store,reader:reader,
-                        onSave:{ request in Task { await savePDFView(request,reader:reader) } },
-                        onReload:{ let connection = relay; Task { await store.reloadPDFView(reader:reader,load:connection.vaultNote) } })
+                    DisclosureGroup("보기 설정 · 책갈피 · 자르기",isExpanded:$pdfControlsOpen) {
+                        ScrollView {
+                            VaultPDFViewEditingControls(store:store,reader:reader,
+                                onSave:{ request in Task { await savePDFView(request,reader:reader) } },
+                                onReload:{ let connection = relay; Task { await store.reloadPDFView(reader:reader,load:connection.vaultNote) } })
+                                .frame(maxWidth:.infinity)
+                        }.frame(maxHeight:240)
+                    }.padding(.horizontal).accessibilityIdentifier("pdfViewSettings")
                     if store.hasPendingPDFView || store.pdfViewChoice?.closed == false {
                         Button("보기 설정 충돌 원문 비교") {
                             let connection = relay
@@ -1179,7 +1185,7 @@ struct CanvasWorkspace: View {
                             }.padding()
                         }.frame(maxHeight:320)
                     }
-                    VaultPDFView(reader:reader).frame(maxWidth:.infinity,maxHeight:.infinity)
+                    VaultPDFView(reader:reader).frame(maxWidth:.infinity,minHeight:200,maxHeight:.infinity)
                         .accessibilityLabel("PDF 원문 · 보기 설정")
                     Text(reader.snapshot.path).font(.caption).textSelection(.enabled)
                     Button("선택 텍스트를 발췌 노트로 저장하고 카드 연결") {
@@ -1323,6 +1329,7 @@ struct CanvasWorkspace: View {
                 }
             }
             .navigationTitle(epubReader != nil ? "EPUB 원문" : pdfReader == nil ? (store.vaultNote == nil ? "Obsidian 노트" : "노트 편집") : "PDF 원문 · 보기 설정")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.topBarLeading) {
                     if noteConflict != nil { EmptyView() }
@@ -3366,7 +3373,9 @@ struct VaultMarkdownEditor: UIViewRepresentable {
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.parent = self
         context.coordinator.invalidateSelectionCorrection()
-        view.isEditable = context.environment.isEnabled && context.coordinator.isCurrent
+        // Written only on a change: iPadOS 27 answers every write with another SwiftUI update, and the app froze.
+        let editable = context.environment.isEnabled && context.coordinator.isCurrent
+        if view.isEditable != editable { view.isEditable = editable }
         guard context.coordinator.isCurrent, view.markedTextRange == nil,
               !context.coordinator.scribbling, !context.coordinator.correcting,
               context.coordinator.pendingCorrection == nil else { return }
