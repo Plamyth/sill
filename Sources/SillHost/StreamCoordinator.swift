@@ -9019,6 +9019,7 @@ extension StreamCoordinator {
             isCurrent: { exchange.isCurrent && current() })
         guard context.isCurrent() else { return }
         let reply = await forwardingRuntime?.exchange(exchange.control, context: context)
+        if reply == nil, context.isCurrent() { server.forwardingUnavailable(to: connection, ticket: exchange.ticket); return }
         server.sendForwardingState(context.isCurrent() ? reply : nil, to: connection, ticket: exchange.ticket)
     }
 

@@ -25,7 +25,7 @@ def hashes():
     return {str(p.relative_to(root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
 before = hashes()
 source = (here / 'Main.swift').read_text()
-for marker in ['final class ForwardingExchange:', 'private func receiveForwarding(', 'func sendForwardingState(']:
+for marker in ['final class ForwardingExchange:', 'private func receiveForwarding(', 'func sendForwardingState(', 'func forwardingUnavailable(']:
     source = source.replace('// ' + marker, block(server.read_text(), marker).removeprefix('private '))
 source = source.replace('// JSON', block(relay.read_text(), 'enum LocalAudioRelayJSON {'))
 with tempfile.TemporaryDirectory(prefix='forwarding-control-') as temporary:

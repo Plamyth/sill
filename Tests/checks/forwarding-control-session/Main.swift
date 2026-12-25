@@ -11,7 +11,9 @@ struct ClientRoute {
     var pairedName: String? = "검사 기기"
 }
 // JSON
+final class HostLog { static let shared = HostLog(); func append(_: String) {} }
 final class Server {
+    var forwardingTracesRemaining = 0
     final class Client {
         let connection = NWConnection()
         var route = ClientRoute()
@@ -37,6 +39,7 @@ final class Server {
     }
     // private func receiveForwarding(
     // func sendForwardingState(
+    // func forwardingUnavailable(
 }
 
 @main struct Checks {
@@ -107,6 +110,27 @@ final class Server {
                 check(c.forwardingObserved, "수신 완료 뒤에만 submit 허용")
                 server.queue.sync { server.receiveForwarding(Wire.encode(submit), from: c) }
                 check(calls == 2, "확인된 연결의 submit 전달")
+            }
+        }
+        // The relay has no answer (2026-12-25 17:05): the picture stays for an observe; a refusal still ends it.
+        for scenario in ["observe", "submit", "unpaired", "expired", "stale"] {
+            let server = Server(), c = server.client()
+            server.onForwardingControl = { _, _, _, _ in }
+            c.forwardingObserved = scenario == "submit"
+            let data = Wire.encode(scenario == "submit" ? submit : observe)
+            server.queue.sync { server.receiveForwarding(data, from: c) }
+            let exchange = c.forwardingExchange!
+            if scenario == "unpaired" { c.route.pairedName = nil }
+            if scenario == "expired" { exchange.invalidate() }
+            server.forwardingUnavailable(to: c.connection, ticket: scenario == "stale" ? UUID() : exchange.ticket)
+            server.queue.sync {}
+            let stays = scenario == "observe" || scenario == "stale"
+            check((c.connection.state == .ready) == stays, "음성 응답이 없는 관찰만 연결 유지: \(scenario)")
+            check(server.sent.isEmpty, "없는 음성 상태를 보내지 않음")
+            if scenario == "observe" {
+                check(c.forwardingExchange == nil && !exchange.isCurrent && !c.forwardingObserved, "교환만 끝나고 submit은 계속 금지")
+                server.queue.sync { server.receiveForwarding(data, from: c) }
+                check(c.connection.state == .ready && c.forwardingExchange != nil, "다시 관찰할 수 있음")
             }
         }
         print("관찰 연결·인증·전환 검사 \(checks)개 통과. 실제 화면·입력·오디오 조작 0.")

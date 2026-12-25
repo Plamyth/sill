@@ -2715,6 +2715,21 @@ final class StreamServer {
         }
     }
 
+    /// The sound relay has no answer for a connection that is still who it was: an observe goes unanswered and the
+    /// picture stays (the device gives up on its sound alone). Anything else ends the connection, as a refusal does.
+    func forwardingUnavailable(to connection: NWConnection, ticket: UUID) {
+        queue.async { [self] in
+            guard let client = clients[ObjectIdentifier(connection)],
+                  let exchange = client.forwardingExchange, exchange.ticket == ticket else { return }
+            guard connection.state == .ready, client.route.encrypted && client.route.pairedName != nil,
+                  exchange.isCurrent, exchange.control.operation == .observe else {
+                client.connection.cancel(); return
+            }
+            client.forwardingExchange = nil
+            exchange.invalidate()
+        }
+    }
+
     func sendForwardingState(_ state: AudioForwardingState?, to connection: NWConnection, ticket: UUID) {
         let replyQueuedAt = DispatchTime.now().uptimeNanoseconds
         queue.async { [self] in

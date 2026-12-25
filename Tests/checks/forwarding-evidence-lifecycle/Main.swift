@@ -22,6 +22,8 @@ import StreamProtocol
     var children: [Process] = []
     var count = 0, fences = 0
     var replacementFails = false
+    /// Relays from the second on that end before they answer.
+    var deadStarts = 0
     var nativeReceipt: LocalAudioParticipantReceipt?
     lazy var relay = makeRelay()
     lazy var runtime: HostAudioForwardingRuntime = {
@@ -57,7 +59,7 @@ import StreamProtocol
     func makeRelay() -> LocalAudioRelay {
         count += 1
         let process = Process()
-        process.executableURL = URL(fileURLWithPath: CommandLine.arguments[1])
+        process.executableURL = URL(fileURLWithPath: count > 1 && count <= 1 + deadStarts ? "/usr/bin/true" : CommandLine.arguments[1])
         process.arguments = [CommandLine.arguments[2], CommandLine.arguments[4], folder.path, String(count)]
         children.append(process)
         return LocalAudioRelay(participants: registry, process: process,
@@ -275,6 +277,21 @@ import StreamProtocol
             let journal = try JSONSerialization.jsonObject(with: Data(contentsOf: f.folder.appendingPathComponent("journal.json"))) as! [String: Any]
             check((journal["intent"] as! NSDictionary).isEqual(to: savedIntent as! [AnyHashable: Any]))
             check(!f.runtime.allows(Data(repeating: 0xab, count: 32), direction: .input))
+            await f.finish()
+        }
+        for dead in [HostAudioForwardingRuntime.recoveryStarts - 1, HostAudioForwardingRuntime.recoveryStarts] {
+            let f = try Fixture("late-start-\(dead)"), b = Peer("cd")
+            f.deadStarts = dead
+            check(await f.runtime.start()); check(await f.observe(b) != nil)
+            f.relay.lost()
+            await f.runtime.checkRefresh()
+            if dead < HostAudioForwardingRuntime.recoveryStarts {
+                await wait("a late start is tried again") { f.count == 2 + dead && f.runtime.checkSessionCount == 1 }
+                check(!f.runtime.checkRecoveryBlocked); check(await f.observe(b) != nil)
+            } else {
+                await wait("starts are bounded") { f.runtime.checkRecoveryBlocked }
+                check(f.count == 1 + HostAudioForwardingRuntime.recoveryStarts && f.runtime.checkSessionCount == 0)
+            }
             await f.finish()
         }
         for method in ["forwardingBootstrap", "forwardingSnapshot"] {

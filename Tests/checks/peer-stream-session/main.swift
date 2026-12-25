@@ -222,7 +222,7 @@ struct Checks {
         let moved = PeerStreamSession(driver: movedDriver, configuration: { .standard }, inventory: { layout }, startRetryDelay: .milliseconds(50))
         moved.standIn = { $0 == 1 ? shown : nil }
         movedDriver.suspendResolve = true
-        moved.selectDisplay(DisplaySelection(displayID: 1, inventoryID: layout.revision!, origin: .automatic)); await settle()
+        moved.selectDisplay(DisplaySelection(displayID: 1, inventoryID: layout.revision!, origin: .human)); await settle()
         layout.invalidate()
         layout.update([DisplayInfo(id: 15, name: "작업 화면", width: 800, height: 600, isMain: true, role: "ipadExtendedDesktop")], signatures: ["work/rect"])
         movedDriver.suspendResolve = false
