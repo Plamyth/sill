@@ -275,7 +275,7 @@ final class WindowCatalog {
     /// Send every thumbnail kept, at the next pass.
     private var thumbsOwed = false
     private var lastThumbAt: ContinuousClock.Instant?
-    /// No capture before this: the last one failed (ThumbnailPace.failedRest, refusedRest).
+    /// No capture before this: a device just connected, or the last one failed (ThumbnailPace's rests).
     private var thumbsRestUntil: ContinuousClock.Instant?
     /// The window server's list as the last poll's look began, and when that look landed (CatalogGlance).
     private var glanced: (rows: [CatalogGlance.Row], at: ContinuousClock.Instant)?
@@ -472,8 +472,7 @@ final class WindowCatalog {
 
     private func startPolling() {
         guard started, pollTask == nil else { return }
-        thumbsOwed = true
-        glanced = nil
+        oweThumbnails()
         // A look from before a spell with no device is none to judge a tab switch by: anything happened
         // meanwhile (a tab moved out and another shown where it was read as a switch, #368's review), so
         // the first look after it sees none. The switches held from before are judged by that look
@@ -532,11 +531,18 @@ final class WindowCatalog {
         }
     }
 
+    /// The next pass looks afresh and sends every thumbnail kept, but none is taken for a while: one taken as the
+    /// displays turned for a device took ScreenCaptureKit 3.6 s, and the device's picture waited behind it (2026-12-25).
+    private func oweThumbnails() {
+        thumbsOwed = true
+        glanced = nil
+        thumbsRestUntil = max(thumbsRestUntil ?? .now, .now + .seconds(ThumbnailPace.connectRest))
+    }
+
     /// Send every thumbnail kept, in a pass now (or right after the current one).
     private func resendAllThumbnails() {
         guard pollTask != nil else { return }
-        thumbsOwed = true
-        glanced = nil
+        oweThumbnails()
         passOwed = true
         sleeper?.cancel()
     }

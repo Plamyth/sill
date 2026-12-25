@@ -19,6 +19,7 @@ MUTANTS = [
     ('all due', 'late($0) >= 0', 'late($0) > -.infinity'),
     ('the least late first', '.max { late($0) < late($1) }', '.min { late($0) < late($1) }'),
     ('no rest after a failure', 'failedRest: TimeInterval = 60', 'failedRest: TimeInterval = 0'),
+    ('no rest after a connect', 'connectRest: TimeInterval = 10', 'connectRest: TimeInterval = 0'),
     ('no rest after a refusal', 'refusedRest: TimeInterval = 600', 'refusedRest: TimeInterval = 0'),
 ]
 caught = 0

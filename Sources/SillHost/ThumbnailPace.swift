@@ -35,6 +35,8 @@ enum ThumbnailPace {
     static let staticInterval: TimeInterval = 600
     /// No capture after one that failed; and after one macOS refused, which may have put its alert up.
     static let failedRest: TimeInterval = 60, refusedRest: TimeInterval = 600
+    /// Nor just after a device connected, while its picture starts.
+    static let connectRest: TimeInterval = 10
 
     /// The window to shoot now, if any. `windows` in the catalog's order; `active`: the streamed window's ID;
     /// `sinceLast`: seconds since the last capture of any window, nil when there was none.

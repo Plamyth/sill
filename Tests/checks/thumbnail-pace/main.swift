@@ -32,6 +32,7 @@ eq(pick([w(1, 610), w(2, 90, changed: true), w(3, 700)]), 3, "the longest past d
 eq(pick([w(1, 610), w(2, 90, changed: true), w(3, 605)]), 2, "a changed one by its own minute")
 eq(ThumbnailPace.failedRest, 60, "a minute's rest after a failure")
 eq(ThumbnailPace.refusedRest, 600, "ten after a refusal")
+eq(ThumbnailPace.connectRest, 10, "10 s after a device connected")
 
 /// Captures in the first minute, and in the hour after it. `changing`: windows whose title changes all the time.
 func hour(windows n: Int, changing: Int, active: UInt32?) -> (Int, Int) {
