@@ -46,6 +46,11 @@ final class PictureInPicture: NSObject {
     /// The Sill menu asks for Picture in Picture now.
     static let startRequested = Notification.Name("SillPictureInPictureStartRequested")
 
+    /// Launch arguments that compare ways to leave on a device (`devicectl … launch <bundle> -SillPiPLeave auto`):
+    /// auto (iOS's start only), manual (Sill's only), both; `-SillPiPExclusive 1`: a session that does not mix.
+    static let leaveWay = UserDefaults.standard.string(forKey: "SillPiPLeave") ?? "both"
+    static let exclusiveSession = UserDefaults.standard.bool(forKey: "SillPiPExclusive")
+
     init(client: StreamClient) {
         self.client = client
         super.init()
@@ -165,7 +170,7 @@ final class PictureInPicture: NSObject {
         offered = on
         client?.displayView.setPictureInPictureOffered(on)
         if on, controller == nil { makeController() }
-        controller?.canStartPictureInPictureAutomaticallyFromInline = on
+        controller?.canStartPictureInPictureAutomaticallyFromInline = on && Self.leaveWay != "manual"
         holdSession(on || state.active)
         logSnapshot(on ? "offered: iOS may take this window's picture into Picture in Picture as Sill leaves" : "not offered")
         #if DEBUG
@@ -218,7 +223,7 @@ final class PictureInPicture: NSObject {
         let made = AVPictureInPictureController(contentSource: source)
         made.delegate = self
         made.requiresLinearPlayback = true
-        made.canStartPictureInPictureAutomaticallyFromInline = offered
+        made.canStartPictureInPictureAutomaticallyFromInline = offered && Self.leaveWay != "manual"
         controller = made
         controllerLayer = ObjectIdentifier(layer)
         pausedLock.withLock { playbackController = ObjectIdentifier(made) }
@@ -239,7 +244,7 @@ final class PictureInPicture: NSObject {
     // MARK: Endings
 
     private func startAsSillLeaves(_ scene: UIScene) {
-        guard offered, let c = controller, !c.isPictureInPictureActive, !state.active else { return }
+        guard Self.leaveWay != "auto", offered, let c = controller, !c.isPictureInPictureActive, !state.active else { return }
         Self.trace("pip: leaving: possible \(c.isPictureInPicturePossible), scene \(scene.activationState.rawValue)")
         guard c.isPictureInPicturePossible else { return }
         c.startPictureInPicture()
@@ -447,7 +452,7 @@ extension PictureInPicture: AVPictureInPictureControllerDelegate {
 
     func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         guard controller === pictureInPictureController else { return }
-        Self.log.notice("pip: willStop")
+        Self.log.notice("pip: willStop"); Self.trace("pip: willStop")
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
@@ -495,6 +500,7 @@ extension PictureInPicture: AVPictureInPictureSampleBufferPlaybackDelegate {
 
     func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController,
                                     didTransitionToRenderSize newRenderSize: CMVideoDimensions) {
+        Self.trace("pip: render size \(newRenderSize.width)×\(newRenderSize.height)")
         #if DEBUG
         print("pip: the window shows the picture at \(newRenderSize.width)×\(newRenderSize.height) px")
         #endif
