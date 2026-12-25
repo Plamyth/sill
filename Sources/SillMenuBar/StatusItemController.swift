@@ -233,12 +233,15 @@ enum MenuBuilder {
 /// (NSApp.terminate): see AppDelegate.
 @MainActor
 final class StatusItemController: NSObject, NSMenuDelegate {
-    private let item: NSStatusItem
+    /// The icon in a process of its own, or, where the app has none to start (a bare build), its own status item.
+    private var icon: MenuIconProcess?
+    private var item: NSStatusItem?
     private let menu = NSMenu()
     private let model: AppModel
     private let card: NSHostingView<LiveStatusCard>
     private var glyph: StatusGlyph.State?
     private var menuOpen = false
+    private var menuClosed = ContinuousClock.now
 
     private static let attentionImage: NSImage? = {
         let config = NSImage.SymbolConfiguration(paletteColors: [.systemOrange])
@@ -251,26 +254,45 @@ final class StatusItemController: NSObject, NSMenuDelegate {
     init(model: AppModel) {
         self.model = model
         card = NSHostingView(rootView: LiveStatusCard(model: model))
-        item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         super.init()
-        item.autosaveName = "SillStatusItem"
         menu.delegate = self
         menu.autoenablesItems = false
+        if let executable = MenuIconProcess.executable {
+            icon = MenuIconProcess(executable: executable, onClick: { [weak self] in self?.clicked(at: $0) },
+                                   onGivenUp: { [weak self] in self?.showOwnItem() })
+            show(model.presentation)
+        } else { showOwnItem() }
+    }
+
+    private func showOwnItem() {
+        icon = nil
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
+        item.autosaveName = "SillStatusItem"
         item.menu = menu
+        self.item = item
         show(model.presentation)
+    }
+
+    /// The icon was clicked, `point` its lower left corner: the menu opens there, or closes when it is open. A click on the
+    /// icon closes an open menu by itself, and arrives here a moment after.
+    private func clicked(at point: CGPoint) {
+        guard !menuOpen else { menu.cancelTracking(); return }
+        guard ContinuousClock.now - menuClosed > .milliseconds(300) else { return }
+        menu.popUp(positioning: nil, at: point, in: nil)
     }
 
     /// The glyph, tooltip and accessibility label for a new presentation.
     func show(_ p: StatusPresentation) {
-        guard let button = item.button else { return }
+        // A device joining while the menu is open makes the card taller.
+        defer { if menuOpen { card.frame.size = card.fittingSize } }
+        icon?.show(MenuIconLook(glyph: "\(p.glyph)", toolTip: p.tooltip, label: p.accessibilityLabel, menuOpen: menuOpen))
+        guard let button = item?.button else { return }
         if glyph != p.glyph {
             glyph = p.glyph
             button.image = StatusGlyph.image(p.glyph)
         }
         button.toolTip = p.tooltip
         button.setAccessibilityLabel(p.accessibilityLabel)
-        // A device joining while the menu is open makes the card taller.
-        if menuOpen { card.frame.size = card.fittingSize }
     }
 
     // MARK: NSMenuDelegate
@@ -286,8 +308,8 @@ final class StatusItemController: NSObject, NSMenuDelegate {
         rebuild()
     }
 
-    func menuWillOpen(_ menu: NSMenu) { menuOpen = true }
-    func menuDidClose(_ menu: NSMenu) { menuOpen = false }
+    func menuWillOpen(_ menu: NSMenu) { menuOpen = true; show(model.presentation) }
+    func menuDidClose(_ menu: NSMenu) { menuOpen = false; menuClosed = .now; show(model.presentation) }
 
     private func rebuild() {
         menu.removeAllItems()

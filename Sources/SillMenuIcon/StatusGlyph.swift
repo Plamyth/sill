@@ -1,0 +1,1 @@
+../SillMenuBar/StatusGlyph.swift

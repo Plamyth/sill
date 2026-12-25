@@ -20,6 +20,7 @@ python3 Scripts/package-local-audio-runtime.py --verify "$CCR_SILL_AUDIO_RUNTIME
 export DEVELOPER_DIR="${DEVELOPER_DIR:-/Applications/Xcode.app/Contents/Developer}"
 swift build -c release --product SillMenuBar --jobs 2
 swift build -c release --product ProviderPeerVerifier --jobs 2
+swift build -c release --product SillMenuIcon --jobs 2
 bin="$(swift build -c release --product SillMenuBar --show-bin-path)/SillMenuBar"
 app="$PWD/.build/CCR Sill.app"
 stage="$PWD/.build/CCR Sill.app.partial"
@@ -42,6 +43,12 @@ cp "$(dirname "$bin")/ProviderPeerVerifier" "$stage/Contents/Helpers/ProviderPee
 codesign --force --options runtime --timestamp=none \
     --identifier com.ambrion.sillcanvas.provider-peer-verifier \
     --sign "$CCR_SILL_SIGN_IDENTITY" "$stage/Contents/Helpers/ProviderPeerVerifier"
+# The menu bar icon's process (MenuIconProcess), stamped with the SDK in use like the app, for the same look.
+xcrun vtool -set-build-version macos "$minos" "$sdk" \
+    -output "$stage/Contents/Helpers/SillMenuIcon" "$(dirname "$bin")/SillMenuIcon"
+codesign --force --options runtime --timestamp=none \
+    --identifier com.ambrion.sillcanvas.menu-icon \
+    --sign "$CCR_SILL_SIGN_IDENTITY" "$stage/Contents/Helpers/SillMenuIcon"
 cp Packaging/Info.plist "$stage/Contents/Info.plist"
 cp -R "$CCR_SILL_AUDIO_RUNTIME" "$stage/Contents/Resources/LocalAudioRelay"
 python3 Scripts/package-local-audio-runtime.py --verify "$stage/Contents/Resources/LocalAudioRelay"
