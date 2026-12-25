@@ -13,9 +13,9 @@ import os
 /// object exists until the window's picture is first offered, so with the switch off (the default) nothing
 /// of this runs.
 ///
-/// Sill never starts Picture in Picture itself in a Release build: iOS does, as the person leaves Sill
-/// (`canStartPictureInPictureAutomaticallyFromInline`, while PictureInPictureHub says the picture is
-/// offered); App Review rejects an app that starts it on its way to the background. It stops it (the
+/// Sill starts Picture in Picture itself as the person leaves it (`startAsSillLeaves`), and from its menu:
+/// iOS's automatic start (`canStartPictureInPictureAutomaticallyFromInline`) never came on the owner's iPad.
+/// App Review rejects an app that does this, so an App Store build has to drop it. It stops it (the
 /// session's end, the window back in front, the device's lock, ten minutes paused), which is allowed.
 /// Main thread, as AVKit calls its delegates.
 final class PictureInPicture: NSObject {
@@ -70,7 +70,15 @@ final class PictureInPicture: NSObject {
                 Self.trace("pip: menu start: no controller or already on"); return
             }
             Self.trace("pip: menu start: possible \(c.isPictureInPicturePossible)")
+            self.startedInFront = true
             c.startPictureInPicture()
+        })
+        // This window's scene is about to stop being active, and still is: the last moment iOS takes a start
+        // (once it is in the background, AVKit -1001). Something over Sill for a moment (Control Center) starts
+        // it too; the scene's coming back ends it, as any return does.
+        observers.append(center.addObserver(forName: UIScene.willDeactivateNotification, object: nil, queue: .main) { [weak self] note in
+            guard let self, let scene = note.object as? UIScene, scene === self.client?.displayView.window?.windowScene else { return }
+            self.startAsSillLeaves(scene)
         })
         // As Sill leaves, what iOS's automatic start will find.
         for (name, when) in [(UIApplication.willResignActiveNotification, "Sill resigns active"),
@@ -230,6 +238,13 @@ final class PictureInPicture: NSObject {
 
     // MARK: Endings
 
+    private func startAsSillLeaves(_ scene: UIScene) {
+        guard offered, let c = controller, !c.isPictureInPictureActive, !state.active else { return }
+        Self.trace("pip: leaving: possible \(c.isPictureInPicturePossible), scene \(scene.activationState.rawValue)")
+        guard c.isPictureInPicturePossible else { return }
+        c.startPictureInPicture()
+    }
+
     /// One of Sill's endings (PictureInPicturePolicy.Ending): stops Picture in Picture when the rule says.
     /// Main thread.
     func end(_ ending: PictureInPicturePolicy.Ending, why: String) {
@@ -256,8 +271,8 @@ final class PictureInPicture: NSObject {
         pausedLock.withLock { pausedForAVKit = now.paused }
         #if DEBUG
         print("pip: \(now.active ? (now.paused ? "paused" : "playing") : "off") (\(why))")
-        if !now.active { startedInFront = false }
         #endif
+        if !now.active { startedInFront = false }
         holdSession(offered || now.active)
         client?.pictureInPictureChanged(from: old, to: now)
         forgetIfUnused()
@@ -327,13 +342,15 @@ final class PictureInPicture: NSObject {
         #endif
     }
 
+    /// The menu (or `-SillPiPStartAt`) started it with Sill in front, on purpose: no stop for that
+    /// (`pictureInPictureControllerDidStart`).
+    private var startedInFront = false
+
     // MARK: DEBUG stand-ins for what a test cannot do
 
     #if DEBUG
     private var debugStartScheduled = false
     private var debugAfterStartScheduled = false
-    /// The stand-in started it with Sill in front: no stop for that (`pictureInPictureControllerDidStart`).
-    private var startedInFront = false
 
     /// `-SillPiPStartAt <s>`: s seconds after this window's picture is first offered, Picture in Picture
     /// starts as iOS's automatic start would as Sill leaves (startPictureInPicture, with Sill in front: a
@@ -405,9 +422,7 @@ extension PictureInPicture: AVPictureInPictureControllerDelegate {
         // settled (a scene in the middle of leaving can still read active).
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.settle) { [weak self] in
             guard let self, self.controller === pictureInPictureController, self.state.active, self.windowInFront else { return }
-            #if DEBUG
-            if self.startedInFront { return }      // -SillPiPStartAt starts it with Sill in front, on purpose
-            #endif
+            if self.startedInFront { return }      // the menu starts it with Sill in front, on purpose
             self.end(.backInFront, why: "its window was in front as it started")
         }
     }
@@ -426,6 +441,7 @@ extension PictureInPicture: AVPictureInPictureControllerDelegate {
         let e = error as NSError
         Self.log.error("pip: failed to start: \(e.domain, privacy: .public) \(e.code, privacy: .public) \(e.localizedDescription, privacy: .public) reason \(e.localizedFailureReason ?? "none", privacy: .public)")
         Self.trace("pip: failed to start: \(e.domain) \(e.code) \(e.localizedDescription) reason \(e.localizedFailureReason ?? "none")")
+        startedInFront = false
         event("it failed to start") { $0.ended() }
     }
 
