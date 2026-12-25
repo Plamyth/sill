@@ -1,19 +1,23 @@
 import CoreGraphics
 import Foundation
 
-// The standing work screen (ExtendedDesktop): the iPad's own-size screen is up before any iPad connects and stays when
-// the last one leaves, as the Mac's main display with the built-in panel mirroring it, so a connecting iPad takes it as
-// it is and the host changes no display. On 2026-12-18 making it at connect took 8 to 17 s to the first frame, most of
-// it ScreenCaptureKit not answering after the displays changed; a display that is already there gives its first frame
-// about 1 s after a connect. The person at the Mac sees the same screen on the built-in panel, so no window is left on
-// a display nobody sees. Sill makes it at launch at the size an iPad last asked for (`sizeKey`), and again when the
-// system takes it away; at quit and after a crash (the WorkScreen record) the displays go back as before.
+// The standing work screen (ExtendedDesktop): the iPad's own-size screen is made before any iPad connects and is not
+// destroyed when the last one leaves, because making it at connect took 8 to 17 s to the first frame (2026-12-18).
+// It has the Mac only while an iPad has it. `restAfter` seconds after the last one leaves it rests: every display goes
+// back as the Mac's user had it, the built-in panel at its own shape with no letterbox (the user's decision of
+// 2026-12-25), and the resting display mirrors the panel, so it is no place for a window or the pointer to be lost on.
+// An iPad that comes back within `restAfter` takes the work screen with no display change; a later one turns it back.
+// Sill makes it at launch at the size an iPad last asked for (`sizeKey`), resting, and again when the system takes it
+// away; at quit and after a crash (the WorkScreen record) the displays go back as before.
 //
 // Pure: checked in Tests/checks/work-screen-grace.
 
 package enum WorkScreenGrace {
     /// Where Sill.app keeps the size in points an iPad last asked its work screen at, as "1366x1024".
     package static let sizeKey = "CCRHostWorkScreenSize.v1"
+    /// How long the last iPad may be gone before the Mac gets its own screen back: past a dropped connection's own
+    /// reconnect, short for someone who sits down at the Mac.
+    package static let restAfter: Duration = .seconds(5)
     /// How many times in a row a work screen with no device on it is made again after it went away.
     package static let standAgainLimit = 3
 
@@ -28,7 +32,7 @@ package enum WorkScreenGrace {
     package static func record(_ size: CGSize) -> String { "\(Int(size.width))x\(Int(size.height))" }
 
     package enum Leave: Equatable {
-        /// Keep the display and the arrangement until an iPad comes back.
+        /// Keep the display: as it is for `restAfter`, then resting.
         case keep
         /// Put the displays back and remove the display now.
         case retire
@@ -41,7 +45,7 @@ package enum WorkScreenGrace {
     }
 
     package enum Return: Equatable {
-        /// The device takes the kept display as it is: nothing on the Mac changes.
+        /// The device takes the kept display.
         case reuse
         /// The kept display goes (the displays back first) and one is made for what the device asks.
         case rebuild
@@ -53,10 +57,18 @@ package enum WorkScreenGrace {
         askedWork && kept == asked ? .reuse : .rebuild
     }
 
-    /// Whether a display just made becomes the work screen: a device that asked for it is connected, or none is and the
-    /// display stands for the next one.
-    package static func wantsWork(workDevices: Bool, anyDevice: Bool) -> Bool {
-        workDevices || !anyDevice
+    package enum Place: Equatable {
+        /// The Mac's main display, the built-in panel mirroring it.
+        case work
+        /// A screen of its own beside the Mac's.
+        case extra
+        /// Mirrors the built-in panel; the Mac's own displays are as its user had them.
+        case rest
+    }
+
+    /// Where the display belongs for who is connected.
+    package static func place(workDevices: Bool, anyDevice: Bool) -> Place {
+        workDevices ? .work : anyDevice ? .extra : .rest
     }
 
     /// A display with no device on it went away (the system took it, or it could not be made or arranged): made again

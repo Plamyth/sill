@@ -15,7 +15,8 @@ extension WorkScreen {
         WorkScreen(
             readScreens: { Live.screens(excluding: $0) },
             applyPlan: { Live.apply($0, virtual: $1) },
-            restore: { Live.restore($0) },
+            restore: { Live.restore($0, resting: nil) },
+            restoreResting: { Live.restore($0, resting: $1) },
             loadRecord: { defaults.data(forKey: recordKey).flatMap { try? JSONDecoder().decode(Record.self, from: $0) } },
             storeRecord: { record in
                 if let record, let data = try? JSONEncoder().encode(record) {
@@ -60,6 +61,8 @@ extension WorkScreen {
             let ids = online()
             guard let virtualID = displayID(for: virtual.key, in: ids) else { return false }
             return configure { config in
+                // Resting, it mirrors the panel that is about to mirror it.
+                guard CGConfigureDisplayMirrorOfDisplay(config, virtualID, kCGNullDirectDisplay) == .success else { return false }
                 for key in plan.mirrors {
                     guard let id = displayID(for: key, in: ids),
                           CGConfigureDisplayMirrorOfDisplay(config, id, virtualID) == .success else { return false }
@@ -75,12 +78,21 @@ extension WorkScreen {
 
         /// One configuration: every misplaced display that is online leaves its mirror set (or joins the one it was
         /// in) and goes to its recorded place, and a display of Sill's own that the record does not hold (the iPad's
-        /// screen, which was the origin) goes to the right of them all, so nothing overlaps.
-        static func restore(_ record: Record) -> Bool {
+        /// screen, which was the origin) goes to the right of them all, so nothing overlaps; the one named `resting`
+        /// mirrors the built-in panel instead.
+        static func restore(_ asked: Record?, resting: String?) -> Bool {
             let ids = online()
-            let moved = misplaced(record, now: screens(excluding: nil))
-            guard !moved.isEmpty else { return true }
-            let recorded = Set(record.placed.map(\.key))
+            let now = screens(excluding: resting)
+            let record = asked ?? WorkScreen.record(of: now)
+            let moved = misplaced(record, now: now)
+            var rest: (id: CGDirectDisplayID, panel: CGDirectDisplayID)?
+            if let resting {
+                guard let id = displayID(for: resting, in: ids), let panel = ids.first(where: { CGDisplayIsBuiltin($0) != 0 }),
+                      record.placed.contains(where: { $0.key == WorkScreen.key(of: panel) && $0.mirrors == nil }) else { return false }
+                rest = (id, panel)
+            }
+            guard !moved.isEmpty || rest != nil else { return true }
+            let recorded = Set(record.placed.map(\.key) + [resting].compactMap { $0 })
             // Called on the main thread (ExtendedDesktop, the exit path), where the stage's identity is read.
             let sill = MainActor.assumeIsolated { VirtualStage.vendorID }
             let own = ids.filter { id in
@@ -101,6 +113,7 @@ extension WorkScreen {
                     guard let id = displayID(for: p.key, in: ids) else { continue }
                     guard CGConfigureDisplayOrigin(config, id, Int32(p.x.rounded()), Int32(p.y.rounded())) == .success else { return false }
                 }
+                if let rest, CGConfigureDisplayMirrorOfDisplay(config, rest.id, rest.panel) != .success { return false }
                 if let edge {
                     for id in own {
                         guard CGConfigureDisplayOrigin(config, id, Int32(edge.x.rounded(.up)), Int32(edge.y.rounded())) == .success else { return false }

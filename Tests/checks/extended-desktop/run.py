@@ -79,7 +79,7 @@ assert 'old?.unwork?()' in block(desktop, 'private func retire(') and block(desk
 assert 'ownedID: extendedDesktopID' in block(catalog, 'private func updateDisplays(')
 assert 'id == extendedDesktopID ? ExtendedDesktop.name' in block(catalog, 'private func updateDisplays(')
 assert 'catalog?.setExtendedDesktopDisplay($0)' in desktop
-assert 'self.publishID(display.id)' in desktop
+assert 'publishID(display.id)' in desktop
 assert 'CGConfigureDisplayMirrorOfDisplay(config, display.displayID, kCGNullDirectDisplay)' in desktop
 assert 'CGDisplayMirrorsDisplay(id) == kCGNullDirectDisplay' in desktop
 assert 'widthPt: dimensions.widthPt, heightPt: dimensions.heightPt' in desktop

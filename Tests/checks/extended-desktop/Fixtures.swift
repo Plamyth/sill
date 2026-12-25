@@ -133,7 +133,10 @@ final class FakeDisplay {
     var canWork = false
     var workResult = true
     var blockWork = false
-    var works = 0, unworks = 0
+    var works = 0, unworks = 0, rests = 0
+    var restResult = true
+    var blockRest = false
+    var restGate: CheckedContinuation<Void, Never>?
     var workGate: CheckedContinuation<Void, Never>?
     var publishedCount: () -> Int = { 0 }
     var publishedAtWork: [Int] = []
@@ -155,6 +158,11 @@ final class FakeDisplay {
                 return self.workResult
             }
             r.unwork = { self.unworks += 1; self.events.append("unwork") }
+            r.rest = {
+                self.rests += 1; self.events.append("rest")
+                if self.blockRest { await withCheckedContinuation { self.restGate = $0 } }
+                return self.restResult
+            }
             r.settle = { self.events.append("settle") }
         }
         return r
@@ -170,6 +178,7 @@ final class Rig {
     var failures: [String] = []
     var throwOnCreate = false
     var canWork = false
+    var restAfter: Duration = .milliseconds(150)
     lazy var desktop = ExtendedDesktop(makeDisplay: { dimensions, lost in
         if self.throwOnCreate { throw TestFailure.creation }
         let display = FakeDisplay(id: UInt32(self.displays.count + 100), dimensions: dimensions, lost: lost)
@@ -177,5 +186,5 @@ final class Rig {
         display.publishedCount = { self.published.count }
         self.displays.append(display)
         return display.resource
-    }, publishID: { self.published.append($0) }, reportFailure: { self.failures.append($0) })
+    }, publishID: { self.published.append($0) }, reportFailure: { self.failures.append($0) }, restAfter: self.restAfter)
 }

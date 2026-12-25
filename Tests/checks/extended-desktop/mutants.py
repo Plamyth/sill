@@ -5,13 +5,19 @@ root=os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '.
 S=os.path.join(root, '.build', 'checks', 'extended-desktop')
 os.makedirs(S, exist_ok=True)
 p=os.path.join(root,'Sources/SillHost/ExtendedDesktop.swift'); orig=open(p).read()
-M={'E1 not kept when stood':('if self.requesters.isEmpty { self.kept = token }',''),
+M={'E1 not kept when stood':('if place == .rest { kept = .resting } else { publishID(display.id) }','publishID(display.id)'),
    'E2 no stand again after leave':('if let standing { standUp(standing) }       // the work screen stands again for the next iPad',''),
    'E3 failed, not idle, with no device':('retire(to: anyDevice ? .failed(bounded) : .idle)','retire(to: .failed(bounded))'),
-   'E4 extra screen kept with no device':('if self.requesters.isEmpty && !working {','if false {'),
-   'E5 no work with no device':('anyDevice: !self.requesters.isEmpty) }','anyDevice: true) }'),
+   'E4 extra screen kept with no device':('guard rests else { fail("the work screen could not rest behind the built-in panel", token: token); return }',''),
+   'E5 no rest with no device':('anyDevice: !requesters.isEmpty)','anyDevice: true)'),
    'E6 no remade after loss':('self?.standUp(standing)','_ = self'),
-   'E7 kept display reused never':('            case .reuse:\n                kept = nil\n','            case .reuse:\n                kept = nil; retire(to: .idle)\n')}
+   'E7 kept display reused never':('            case .reuse:\n','            case .reuse:\n                retire(to: .idle)\n'),
+   'E8 the Mac never gets its screen back':('            self.kept = .resting\n            self.publishID(nil)\n','            return\n'),
+   'E9 a resting display is still a source':('            self.kept = .resting\n            self.publishID(nil)\n','            self.kept = .resting\n'),
+   'E10 a turning display is a lost one':('guard creation == nil else { return } ',''),
+   'E11 a resting display is taken as it is':('if was == .resting, let resource {','if false, let resource {'),
+   'E12 a rest ends after a device is back':('                    creation?.cancel()\n                    let token','                    let token'),
+   'E13 leaving without a size drops the display':('if kept != nil { return }       // it left before it took the kept display','')}
 caught=0
 try:
   for n,(a,b) in M.items():

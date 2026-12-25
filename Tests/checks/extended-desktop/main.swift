@@ -607,7 +607,7 @@ struct Checks {
             await online(kept.displays[0])
             kd.release(aid)
             expect(kept.displays[0].unworks == 0 && !kept.displays[0].events.contains("destroy") && kd.displayID == 100,
-                   "the last iPad leaving keeps its work screen, with no timer")
+                   "the last iPad leaving keeps its work screen at first")
             expect(kd.holdsWorkScreen && kd.workRequesters.isEmpty && kd.phase == .ready, "kept: still the Mac's work screen, no device holds it")
             kd.request(aid); kd.setWork(true, for: aid); kd.updateViewport(native, for: aid)
             await settle()
@@ -615,6 +615,35 @@ struct Checks {
                    "the iPad back: the same display, no arrangement made again")
             expect(kd.workRequesters == [aid] && kd.holdsWorkScreen, "it holds the work screen again")
             expect(kept.displays[0].events.last == "settle", "and the Dock is brought to it: \(kept.displays[0].events)")
+            // Gone longer: the Mac's displays go back, the same display resting; an iPad then turns it back.
+            kd.release(aid)
+            try? await Task.sleep(for: .milliseconds(300)); await settle()
+            expect(kept.displays[0].rests == 1 && kept.displays[0].destroys == 0 && kd.phase == .ready, "the Mac gets its own screen back, the display kept: \(kept.displays[0].events)")
+            expect(!kd.holdsWorkScreen && kd.displayID == nil && kept.published.last == .some(nil), "resting it is no work screen and no source")
+            kd.checkDisplay()
+            expect(kd.phase == .ready && kept.displays[0].destroys == 0, "a valid resting display stays")
+            kd.request(bid); kd.release(bid)
+            expect(kept.displays.count == 1 && kept.displays[0].destroys == 0 && kd.phase == .ready, "a device that left before it asked for a size changes nothing")
+            kd.request(aid); kd.setWork(true, for: aid); kd.updateViewport(native, for: aid)
+            expect(kd.displayID == nil, "not published while it turns")
+            await settle()
+            expect(kept.displays.count == 1 && kept.displays[0].works == 2 && kd.displayID == 100 && kept.published.last == .some(100) && kd.holdsWorkScreen,
+                   "an iPad much later: the same display, the work screen again")
+            // Back while it turns to its rest: it is turned back, and the rest's late end undoes nothing.
+            kept.displays[0].blockRest = true
+            kd.release(aid)
+            try? await Task.sleep(for: .milliseconds(300)); await settle()
+            kept.displays[0].valid = false
+            kd.checkDisplay()
+            expect(kd.phase == .ready && kept.displays[0].destroys == 0, "a display that is turning is not taken for a lost one")
+            kept.displays[0].valid = true
+            kd.request(aid); kd.setWork(true, for: aid); kd.updateViewport(native, for: aid)
+            await settle()
+            kept.displays[0].restResult = false
+            kept.displays[0].restGate?.resume(); kept.displays[0].restGate = nil; kept.displays[0].blockRest = false
+            await settle()
+            expect(kd.displayID == 100 && kd.holdsWorkScreen && kept.displays[0].destroys == 0, "back while it turned: it has the work screen")
+            kept.displays[0].restResult = true
             kd.release(aid)
             kd.request(bid); kd.updateViewport(native, for: bid)
             expect(kept.displays[0].events.suffix(3) == ["unwork", "recover", "destroy"], "a device that does not ask for the work screen gets the displays back")
@@ -626,6 +655,17 @@ struct Checks {
             await online(quit.displays[0])
             qd.release(aid); qd.shutdown()
             expect(quit.displays[0].events.suffix(3) == ["unwork", "recover", "destroy"] && !qd.holdsWorkScreen, "quitting with the work screen kept puts the displays back")
+
+            // A Mac whose displays cannot rest: the display goes, the displays back first.
+            let restless = Rig(), rd = restless.desktop
+            restless.canWork = true
+            rd.request(aid); rd.setWork(true, for: aid); rd.updateViewport(native, for: aid)
+            await online(restless.displays[0])
+            restless.displays[0].restResult = false
+            rd.release(aid)
+            try? await Task.sleep(for: .milliseconds(300)); await settle()
+            expect(restless.displays[0].events.suffix(4) == ["rest", "unwork", "recover", "destroy"] && rd.phase == .idle, "it cannot rest: it goes, the displays back")
+            rd.shutdown()
 
             let failing = Rig(), fd = failing.desktop
             failing.canWork = true
@@ -653,29 +693,29 @@ struct Checks {
             sd.standUp(native)
             expect(sd.phase == .creating && sd.displayID == nil, "standing up: made, not yet published")
             await online(stand.displays[0])
-            expect(stand.displays[0].works == 1 && stand.displays[0].publishedAtWork == [0] && sd.displayID == 100,
-                   "it stands as the work screen before it is published")
-            expect(sd.holdsWorkScreen && sd.requesters.isEmpty && sd.phase == .ready, "it holds the work screen with no device")
+            expect(stand.displays[0].works == 0 && stand.displays[0].rests == 1 && sd.displayID == nil && !stand.published.contains(100),
+                   "it stands resting: the Mac keeps its own screen and nothing is published")
+            expect(!sd.holdsWorkScreen && sd.requesters.isEmpty && sd.phase == .ready, "no work screen with no device")
             sd.standUp(native)
             expect(stand.displays.count == 1, "standing up again while it stands makes nothing")
             sd.request(aid); sd.setWork(true, for: aid); sd.updateViewport(native, for: aid)
             await settle()
             expect(stand.displays.count == 1 && stand.displays[0].works == 1 && stand.displays[0].unworks == 0 && sd.displayID == 100,
-                   "the first iPad takes the standing work screen with no display change")
-            expect(sd.workRequesters == [aid] && stand.displays[0].events.last == "settle", "it holds it, the Dock brought to it")
+                   "the first iPad takes the standing display, none is made")
+            expect(sd.workRequesters == [aid] && stand.displays[0].publishedAtWork == [0], "it holds it, made the work screen before it is published")
             sd.release(aid)
             expect(sd.holdsWorkScreen && sd.displayID == 100 && stand.displays.count == 1, "and it stays when the iPad leaves")
             sd.request(bid); sd.updateViewport(native, for: bid)
             sd.release(bid)
             await online(stand.displays[2])
-            expect(stand.displays.count == 3 && stand.displays[2].works == 1 && sd.holdsWorkScreen && sd.requesters.isEmpty,
-                   "after a device's extra display the work screen stands again")
+            expect(stand.displays.count == 3 && stand.displays[2].rests == 1 && !sd.holdsWorkScreen && sd.requesters.isEmpty && sd.phase == .ready,
+                   "after a device's extra display it stands again, resting")
             stand.displays[2].lost()
             expect(stand.displays[2].events.suffix(3) == ["unwork", "recover", "destroy"] && sd.phase == .idle,
                    "taken away with no device: the displays back, idle, not failed")
             try? await Task.sleep(for: .milliseconds(2300))
             await online(stand.displays[3])
-            expect(stand.displays.count == 4 && sd.holdsWorkScreen && sd.displayID == 103, "and it is made again")
+            expect(stand.displays.count == 4 && stand.displays[3].rests == 1 && sd.phase == .ready, "and it is made again")
             sd.shutdown()
             try? await Task.sleep(for: .milliseconds(2300))
             expect(stand.displays.count == 4 && stand.displays[3].events.suffix(3) == ["unwork", "recover", "destroy"],
@@ -684,7 +724,7 @@ struct Checks {
             let unworkable = Rig(), ud = unworkable.desktop
             unworkable.canWork = true
             ud.standUp(native)
-            unworkable.displays[0].workResult = false
+            unworkable.displays[0].restResult = false
             await online(unworkable.displays[0])
             expect(ud.phase == .idle && ud.displayID == nil && unworkable.displays[0].events.contains("destroy"),
                    "with no device an extra screen nobody sees is not kept")

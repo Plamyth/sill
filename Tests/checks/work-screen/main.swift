@@ -87,6 +87,7 @@ final class World {
     var record: WorkScreen.Record?
     var plans: [WorkScreen.Plan] = []
     var restores = 0
+    var resting: String?
     var recordSeenByApply: Bool?
     var failApply = false, failRestore = false, failStore = false, failClear = false
     let original: [S]
@@ -116,6 +117,17 @@ final class World {
                 }
                 return true
             },
+            restoreResting: { record, key in
+                self.restores += 1
+                if self.failRestore { return false }
+                for p in record?.placed ?? [] {
+                    guard let i = self.screens.firstIndex(where: { $0.key == p.key }) else { continue }
+                    self.screens[i].mirrors = p.mirrors
+                    self.screens[i].frame.origin = CGPoint(x: p.x, y: p.y)
+                }
+                self.resting = key
+                return true
+            },
             loadRecord: { self.record },
             storeRecord: { r in
                 if r == nil ? self.failClear : self.failStore { return false }
@@ -138,6 +150,25 @@ do {
     check(k.apply(virtual: nil) == .restored, "the last device puts the displays back")
     check(w.isOriginal && w.record == nil, "back as they were, record gone")
     check(k.apply(virtual: nil) == .unchanged && w.restores == 1, "a repeat of the restore does nothing")
+}
+
+// The last iPad has gone: the displays are back as the user had them, the virtual display mirroring the panel; an iPad later
+// takes the work screen again and the arrangement recorded is the user's own.
+do {
+    let w = World(user); let k = w.keeper()
+    _ = k.apply(virtual: virtual)
+    check(k.rest(key: virtual.key) == .resting, "it rests")
+    check(w.isOriginal && w.record == nil && w.resting == "ipad", "the user's arrangement is back and the record gone")
+    check(k.rest(key: virtual.key) == .resting && w.isOriginal, "a repeat leaves it so")
+    check(k.apply(virtual: virtual) == .holding && w.record == WorkScreen.record(of: user), "an iPad later takes it, the user's own arrangement recorded")
+    w.failRestore = true
+    check(k.rest(key: virtual.key) != .resting && w.record != nil, "a refused rest keeps the record")
+    w.failRestore = false
+    check(k.rest(key: virtual.key) == .resting && w.isOriginal, "and the next try puts them back")
+    let launch = World(user)
+    check(launch.keeper().rest(key: virtual.key) == .resting && launch.isOriginal && launch.resting == "ipad", "at launch, with nothing recorded, it only rests")
+    let clear = World(user); _ = clear.keeper().apply(virtual: virtual); clear.failClear = true
+    check(clear.keeper().rest(key: virtual.key) != .resting, "a record that stays is not a rest")
 }
 
 // A crash or a quit with the work screen on: the record survives, the next launch puts every display back.

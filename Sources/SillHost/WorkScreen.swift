@@ -116,14 +116,18 @@ package struct WorkScreen {
     /// Asks the system to put every recorded display that is online back as the record says and says whether it
     /// accepted. A recorded display that is gone is not an error.
     package var restore: (Record) -> Bool
+    /// The same, and in the same change the display named mirrors the built-in panel. No record: only that. False when
+    /// there is no built-in panel on its own to mirror.
+    package var restoreResting: (Record?, String) -> Bool
     package var loadRecord: () -> Record?
     /// Stores the record (nil removes it) and says whether it took (read back).
     package var storeRecord: (Record?) -> Bool
 
     package init(readScreens: @escaping (String?) -> [Screen], applyPlan: @escaping (Plan, Virtual) -> Bool,
-                 restore: @escaping (Record) -> Bool, loadRecord: @escaping () -> Record?,
+                 restore: @escaping (Record) -> Bool, restoreResting: @escaping (Record?, String) -> Bool, loadRecord: @escaping () -> Record?,
                  storeRecord: @escaping (Record?) -> Bool) {
         self.readScreens = readScreens; self.applyPlan = applyPlan; self.restore = restore
+        self.restoreResting = restoreResting
         self.loadRecord = loadRecord; self.storeRecord = storeRecord
     }
 
@@ -134,6 +138,8 @@ package struct WorkScreen {
         case holding
         /// The displays are back as the user had them.
         case restored
+        /// The same, with the virtual display mirroring the built-in panel until a device wants it.
+        case resting
         /// The Mac has no arrangement this can make; nothing was changed.
         case unavailable(String)
         /// A step did not take; the next call tries again from the record.
@@ -171,6 +177,15 @@ package struct WorkScreen {
 }
 
 extension WorkScreen {
+    /// Puts the displays back as the user had them and leaves the virtual display mirroring the built-in panel.
+    package func rest(key: String) -> Outcome {
+        guard restoreResting(loadRecord(), key) else { return .failed("the displays did not go back") }
+        guard storeRecord(nil) else { return .failed("the record was not removed") }
+        return .resting
+    }
+}
+
+extension WorkScreen {
     /// What a restore has to move: the recorded displays that are online and not where the record says. Empty when
     /// everything is back already, so a restore that has nothing to do touches nothing.
     package static func misplaced(_ record: Record, now screens: [Screen]) -> [Placed] {
@@ -201,6 +216,7 @@ extension WorkScreen.Outcome {
         case .unchanged: break
         case .holding: print("Work screen: the iPad's screen is the Mac's main display; the built-in panel mirrors it.")
         case .restored: print("Work screen: the displays are back as the Mac's user had them.")
+        case .resting: print("Work screen: no iPad has it; the Mac's displays are back as its user had them and the work screen rests behind the built-in panel.")
         case .unavailable(let why): print("Work screen: not made, \(why); the iPad's screen stays an extra display.")
         case .failed(let why): print("Work screen: not changed, \(why); the next change tries again.")
         }

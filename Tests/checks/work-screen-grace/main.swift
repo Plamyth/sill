@@ -25,9 +25,10 @@ check(WorkScreenGrace.onReturn(kept: ipad, asked: CGSize(width: 1180, height: 82
 check(WorkScreenGrace.onReturn(kept: ipad, asked: ipad, askedWork: false) == .rebuild, "an iPad that does not want the work screen gets the displays back")
 
 // The work screen stands with no device.
-check(WorkScreenGrace.wantsWork(workDevices: true, anyDevice: true), "an iPad that asked: the work screen")
-check(!WorkScreenGrace.wantsWork(workDevices: false, anyDevice: true), "a device that did not ask: an extra screen, as before")
-check(WorkScreenGrace.wantsWork(workDevices: false, anyDevice: false), "no device: it stands as the work screen")
+check(WorkScreenGrace.place(workDevices: true, anyDevice: true) == .work, "an iPad that asked: the work screen")
+check(WorkScreenGrace.place(workDevices: false, anyDevice: true) == .extra, "a device that did not ask: an extra screen, as before")
+check(WorkScreenGrace.place(workDevices: false, anyDevice: false) == .rest, "no device: the Mac has its own screen")
+check(WorkScreenGrace.restAfter >= .seconds(2) && WorkScreenGrace.restAfter <= .seconds(10), "past a dropped connection's reconnect, soon for the person at the Mac")
 check(WorkScreenGrace.standsAgain(anyDevice: false, tries: 0), "taken away with no device: made again")
 check(!WorkScreenGrace.standsAgain(anyDevice: true, tries: 0), "a device on it: it fails as before")
 check(!WorkScreenGrace.standsAgain(anyDevice: false, tries: WorkScreenGrace.standAgainLimit), "not again and again")
@@ -40,30 +41,39 @@ check(WorkScreenGrace.remembered("4000x1024") == nil && WorkScreenGrace.remember
 check(WorkScreenGrace.remembered("1366x1024x2") == nil && WorkScreenGrace.remembered("axb") == nil, "not a size: nothing")
 check(WorkScreenGrace.remembered("2048x2048") == CGSize(width: 2048, height: 2048) && WorkScreenGrace.remembered("320x240") != nil, "the bounds are in")
 
-// A model of the display's life: count the display changes (make, work, restore) per scenario. `minutes` passing with no
-// device changes nothing: there is no timer.
+// A model of the display's life: count the display changes (make, work, rest, restore) per scenario. `rest` is `restAfter`
+// passing with no device.
 struct Life {
-    var ready = false, work = false, kept = false
+    var ready = false, work = false, kept = false, made = 0
     var size: CGSize?
     var changes = 0
     mutating func standUp(_ s: CGSize) {
         guard !ready else { return }
-        ready = true; size = s; changes += 1
-        if WorkScreenGrace.wantsWork(workDevices: false, anyDevice: false) { work = true; kept = true; changes += 1 }
+        ready = true; size = s; changes += 1; made += 1
+        kept = true
+        if WorkScreenGrace.place(workDevices: false, anyDevice: false) == .work { work = true }
     }
     mutating func connect(_ s: CGSize, work wants: Bool) {
         if kept, let k = size {
-            if WorkScreenGrace.onReturn(kept: k, asked: s, askedWork: wants) == .reuse { kept = false; return }
+            if WorkScreenGrace.onReturn(kept: k, asked: s, askedWork: wants) == .reuse {
+                kept = false
+                if !work { work = true; changes += 1 }                               // turned back from its rest
+                return
+            }
             retire()
         }
-        ready = true; size = s; changes += 1                                         // made
-        if WorkScreenGrace.wantsWork(workDevices: wants, anyDevice: true) { work = true; changes += 1 }   // arranged
+        ready = true; size = s; changes += 1; made += 1                              // made
+        if WorkScreenGrace.place(workDevices: wants, anyDevice: true) == .work { work = true; changes += 1 }   // arranged
     }
     mutating func leave() {
         if WorkScreenGrace.onLastLeave(ready: ready, holdsWork: work) == .keep { kept = true; return }
         let s = size
         retire()
         if let s { standUp(s) }
+    }
+    mutating func rest() {
+        guard kept, work, WorkScreenGrace.place(workDevices: false, anyDevice: false) == .rest else { return }
+        work = false; changes += 1
     }
     mutating func retire() {
         if work { changes += 1 }                                                     // restored
@@ -74,26 +84,29 @@ struct Life {
 do {
     var l = Life(); l.standUp(ipad); let before = l.changes
     l.connect(ipad, work: true)
-    check(l.changes == before && l.work, "the first iPad after launch takes the standing work screen: \(l.changes - before) changes")
+    check(!Life().work && l.changes == before + 1 && l.made == 1 && l.work, "the first iPad after launch turns the standing display, none is made: \(l.changes - before) changes")
 }
 do {
     var l = Life(); l.connect(ipad, work: true); l.leave(); let before = l.changes
-    // an hour passes: nothing fires
     l.connect(ipad, work: true)
-    check(l.changes == before && l.ready && l.work, "a reconnect much later changes no display: \(l.changes - before)")
+    check(l.changes == before && l.ready && l.work, "a reconnect at once changes no display: \(l.changes - before)")
+    l.leave(); l.rest(); l.rest()
+    check(l.changes == before + 1 && l.ready && !l.work && l.kept, "gone longer: the Mac has its own screen back, once")
+    l.connect(ipad, work: true)
+    check(l.changes == before + 2 && l.made == 1 && l.work, "a reconnect much later turns the same display")
 }
 do {
     var l = Life(); l.connect(ipad, work: true); l.leave()
-    check(l.ready && l.work && l.kept, "with no iPad the work screen stays, the built-in panel mirroring it")
+    check(l.ready && l.work && l.kept, "just after the iPad leaves nothing has changed")
 }
 do {
     var l = Life(); l.standUp(ipad); l.connect(ipad, work: false); l.leave()
-    check(l.ready && l.work && l.kept, "after an extra display the work screen stands again")
+    check(l.ready && !l.work && l.kept, "after an extra display it stands again, resting")
 }
 do {
     var l = Life(); l.standUp(ipad)
     l.connect(CGSize(width: 1180, height: 820), work: true)
-    check(l.size == CGSize(width: 1180, height: 820) && l.changes == 5, "another size: restored and made again: \(l.changes)")
+    check(l.size == CGSize(width: 1180, height: 820) && l.changes == 3, "another size: made again: \(l.changes)")
 }
 
 print("work-screen-grace: \(checks) checks, \(failures) failures")

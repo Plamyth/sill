@@ -43,6 +43,9 @@ final class ExtendedDesktop {
         var work: (@MainActor () async -> Bool)? = nil
         /// Puts the displays back as the user had them. Idempotent; called before the windows are recovered.
         var unwork: (@MainActor () -> Void)? = nil
+        /// Puts the displays back as the user had them with this display mirroring the built-in panel (WorkScreen.rest),
+        /// and says whether they read so.
+        var rest: (@MainActor () async -> Bool)? = nil
         /// Brings the Dock to the main display (DockKeeper.Placer) when a kept work screen is taken back as it was.
         var settle: (@MainActor () -> Void)? = nil
     }
@@ -56,21 +59,26 @@ final class ExtendedDesktop {
     private var generation: UInt64 = 0
     private var resource: Resource?
     private var creation: Task<Void, Never>?
-    /// The generation a kept work screen waits at (WorkScreenGrace): no device has it, its arrangement stays, and the
-    /// first that asks the same size takes it as it is. Nil when nothing is kept.
-    private var kept: UInt64?
+    /// How a work screen with no device on it waits (WorkScreenGrace): still the Mac's main display just after the last
+    /// one left, then resting. The first device that asks the same size takes it. Nil when nothing is kept.
+    private enum Kept { case holding, resting }
+    private var kept: Kept?
+    private let restAfter: Duration
+    private var restTimer: Task<Void, Never>?
     /// The size the work screen stands at with no device (WorkScreenGrace): the launch's, then the last one kept.
     private var standing: Dimensions?
     /// Times in a row a standing work screen went away and was made again (WorkScreenGrace.standsAgain).
     private var standTries = 0
-    /// The work screen is the Mac's main display: an iPad that asked for it has it, or it waits for one (`kept`).
-    var holdsWorkScreen: Bool { !workRequesters.isEmpty || kept != nil }
+    /// The work screen is the Mac's main display: an iPad that asked for it has it, or the last one only just left.
+    var holdsWorkScreen: Bool { !workRequesters.isEmpty || kept == .holding }
     private let makeDisplay: (Dimensions, @escaping @MainActor () -> Void) throws -> Resource
     private let publishID: (UInt32?) -> Void
     private let reportFailure: (String) -> Void
 
     init(makeDisplay: @escaping (Dimensions, @escaping @MainActor () -> Void) throws -> Resource,
-         publishID: @escaping (UInt32?) -> Void, reportFailure: @escaping (String) -> Void) {
+         publishID: @escaping (UInt32?) -> Void, reportFailure: @escaping (String) -> Void,
+         restAfter: Duration = WorkScreenGrace.restAfter) {
+        self.restAfter = restAfter
         self.makeDisplay = makeDisplay
         self.publishID = publishID
         self.reportFailure = reportFailure
@@ -82,7 +90,7 @@ final class ExtendedDesktop {
         return device == "iPad" || device.range(of: #"\(iPad[0-9]+,[0-9]+\)$"#, options: .regularExpression) != nil
     }
 
-    var displayID: UInt32? { phase == .ready ? resource?.id : nil }
+    var displayID: UInt32? { phase == .ready && kept != .resting ? resource?.id : nil }
 
     func request(_ requester: ObjectIdentifier) {
         guard phase != .shutdown else { return }
@@ -99,8 +107,8 @@ final class ExtendedDesktop {
         if workRequesters.isEmpty { resource.unwork?() } else if let work = resource.work { Task { @MainActor in _ = await work() } }
     }
 
-    /// Makes the work screen with no device on it, at a size an iPad asked before, so the first iPad to connect takes it
-    /// as it is (WorkScreenGrace). Nothing while a display is there or being made, or a device is connected.
+    /// Makes the work screen with no device on it, resting, at a size an iPad asked before, so the first iPad to connect
+    /// need not wait for a new display (WorkScreenGrace). Nothing while a display is there or being made, or a device is connected.
     func standUp(_ dimensions: Dimensions) {
         standing = dimensions
         guard phase == .idle, requesters.isEmpty else { return }
@@ -115,7 +123,17 @@ final class ExtendedDesktop {
                                             asked: CGSize(width: dimensions.widthPt, height: dimensions.heightPt),
                                             askedWork: workRequesters.contains(requester)) {
             case .reuse:
+                let was = kept
                 kept = nil
+                restTimer?.cancel()
+                if was == .resting, let resource {
+                    print("Work screen: an iPad connected; the resting work screen becomes the Mac's main display.")
+                    phase = .creating
+                    creation?.cancel()
+                    let token = generation
+                    creation = Task { @MainActor [weak self] in await self?.bring(resource, resting: true, token: token) }
+                    return
+                }
                 print("Work screen: an iPad connected; it takes the work screen as it is, with no display change.")
                 resource?.settle?()     // the Dock to it, as when the work screen is made
                 return
@@ -147,27 +165,7 @@ final class ExtendedDesktop {
                         self.fail("display geometry or non-mirror verification failed", token: token)
                         return
                     }
-                    // The work screen before the display is published, so the picture is not captured through the
-                    // change. It can fail without failing a device's display: an extra screen is what there was before.
-                    // With no device (standUp) it is the work screen or nothing: an extra screen nobody sees would
-                    // only be somewhere for windows to go.
-                    let wants = { WorkScreenGrace.wantsWork(workDevices: !self.workRequesters.isEmpty,
-                                                            anyDevice: !self.requesters.isEmpty) }
-                    var working = false
-                    if wants(), let work = display.work {
-                        working = await work()
-                        guard self.generation == token, !Task.isCancelled else { return }
-                        if !wants() { display.unwork?(); working = false }
-                    }
-                    if self.requesters.isEmpty && !working {
-                        self.fail("the work screen could not be made the Mac's main display", token: token)
-                        return
-                    }
-                    self.creation = nil
-                    self.standTries = 0
-                    self.phase = .ready
-                    if self.requesters.isEmpty { self.kept = token }
-                    self.publishID(display.id)
+                    await self.bring(display, resting: false, token: token)
                 } catch {
                     self.fail(String(describing: error), token: token)
                 }
@@ -177,9 +175,47 @@ final class ExtendedDesktop {
         }
     }
 
+    private var place: WorkScreenGrace.Place {
+        WorkScreenGrace.place(workDevices: !workRequesters.isEmpty, anyDevice: !requesters.isEmpty)
+    }
+
+    /// Puts the display where who is connected wants it, then publishes it, so the picture is not captured through the
+    /// change. `resting`: it rests now; otherwise it is an extra screen, just configured.
+    private func bring(_ display: Resource, resting: Bool, token: UInt64) async {
+        func current() -> Bool { generation == token && !Task.isCancelled }
+        var resting = resting
+        if place == .rest {
+            // With no device it rests or it is nothing: an extra screen nobody sees would only be somewhere for
+            // windows to go.
+            let rests = await display.rest?() == true
+            guard current() else { return }
+            guard rests else { fail("the work screen could not rest behind the built-in panel", token: token); return }
+            resting = true
+        }
+        if place == .work, let work = display.work {
+            let working = await work()
+            guard current() else { return }
+            if working { resting = false }
+            if working, place != .work { display.unwork?() }
+        }
+        if resting, place != .rest {
+            // It rests and could not be the work screen, or a device came that did not ask for it: made an extra screen.
+            do { try await display.configure() } catch {
+                if current() { fail(String(describing: error), token: token) }
+                return
+            }
+            guard current() else { return }
+        }
+        creation = nil
+        standTries = 0
+        phase = .ready
+        if place == .rest { kept = .resting } else { publishID(display.id) }
+    }
+
     func release(_ requester: ObjectIdentifier) {
         guard requesters.remove(requester) != nil else { return }
         let lastWork = workRequesters.remove(requester) != nil && workRequesters.isEmpty
+        if kept != nil { return }       // it left before it took the kept display
         if requesters.isEmpty,
            WorkScreenGrace.onLastLeave(ready: phase == .ready, holdsWork: lastWork && resource?.work != nil) == .keep {
             keep()
@@ -193,6 +229,7 @@ final class ExtendedDesktop {
     }
 
     func checkDisplay() {
+        guard creation == nil else { return }       // the displays are turning; whoever turns them checks them
         if phase == .ready, resource?.isValid() != true { lost(token: generation) }
     }
 
@@ -203,11 +240,25 @@ final class ExtendedDesktop {
         retire(to: .shutdown)
     }
 
-    /// The last iPad left its work screen: it stays as it is, the built-in panel showing it, until an iPad connects.
+    /// The last iPad left its work screen: it stays as it is for `restAfter`, then rests.
     private func keep() {
-        kept = generation
+        kept = .holding
         standing = dimensions
-        print("Work screen: kept for the next iPad; the built-in panel shows it meanwhile.")
+        let token = generation
+        print("Work screen: the last iPad left; the Mac gets its own screen back in \(restAfter) unless one returns.")
+        restTimer?.cancel()
+        restTimer = Task { @MainActor [weak self, restAfter] in
+            do { try await Task.sleep(for: restAfter) } catch { return }
+            guard let self, !Task.isCancelled, self.generation == token, self.kept == .holding, let resource = self.resource else { return }
+            self.kept = .resting
+            self.publishID(nil)
+            self.creation = Task { @MainActor [weak self] in
+                let rests = await resource.rest?() == true
+                guard let self, self.generation == token, !Task.isCancelled else { return }
+                self.creation = nil
+                if !rests { self.fail("the work screen could not rest behind the built-in panel", token: token) }
+            }
+        }
     }
 
     private func lost(token: UInt64) { fail("the system removed or changed the display", token: token) }
@@ -231,6 +282,7 @@ final class ExtendedDesktop {
     private func retire(to next: Phase) {
         generation &+= 1
         kept = nil
+        restTimer?.cancel()
         creation?.cancel()
         creation = nil
         let old = resource
@@ -275,10 +327,11 @@ extension ExtendedDesktop {
                 scale: dimensions.scale, refreshHz: 60, vendorID: VirtualStage.vendorID, productID: 0x0002, serialNum: 1)
             let id = display.displayID
             var ownedBounds = CGRect.zero
-            var holding = false
+            var place = WorkScreenGrace.Place.extra
             display.onTerminated = { Task { @MainActor in lost() } }
             var resource = Resource(id: id, waitUntilOnline: { await Self.waitUntilOnline(display) },
                 configure: {
+                    place = .extra
                     try await Self.configure(display)
                     ownedBounds = display.bounds
                     guard let content = await WindowCatalog.shareableContent(excludingDesktopWindows: false,
@@ -287,8 +340,8 @@ extension ExtendedDesktop {
                     try Task.checkCancellation()
                 },
                 isValid: {
-                    guard Self.valid(display, work: holding) else { return false }
-                    ownedBounds = display.bounds
+                    guard Self.valid(display, place) else { return false }
+                    ownedBounds = place == .rest ? .zero : display.bounds
                     return true
                 },
                 recoverWindows: { Self.recoverWindows(in: Self.recoveryBounds(display, lastKnown: ownedBounds)) },
@@ -300,9 +353,11 @@ extension ExtendedDesktop {
                     let outcome = keeper.apply(virtual: virtual)
                     outcome.say()
                     guard outcome == .holding || outcome == .unchanged else { return false }
-                    holding = true
-                    for _ in 0..<20 {
-                        if Self.valid(display, work: true) {
+                    place = .work
+                    for turn in 0..<40 {
+                        // A display that mirrored the panel may come back in the panel's mode.
+                        if turn % 10 == 5, !display.hasRequestedMode { display.selectRequestedMode() }
+                        if Self.valid(display, .work) {
                             ownedBounds = display.bounds
                             if let to = WorkScreen.pointerHome(pointer: CGEvent(source: nil)?.location, screen: display.bounds) {
                                 CGWarpMouseCursorPosition(to)
@@ -314,15 +369,31 @@ extension ExtendedDesktop {
                         do { try await Task.sleep(for: .milliseconds(50)) } catch { break }
                     }
                     // The displays did not read as planned: back to the extra screen it was, which is still a picture.
-                    holding = false
+                    place = .extra
                     keeper.apply(virtual: nil).say()
                     print("Work screen: the displays did not read as planned in time; the iPad's screen stays an extra display.")
                     return false
                 }
                 resource.unwork = {
-                    holding = false
+                    if place == .work { place = .extra }
                     keeper.apply(virtual: nil).say()
                     Self.settleDock(dock)
+                }
+                resource.rest = {
+                    place = .rest
+                    ownedBounds = .zero
+                    let outcome = keeper.rest(key: WorkScreen.key(of: id) ?? "")
+                    outcome.say()
+                    guard outcome == .resting else { return false }
+                    for _ in 0..<40 {
+                        if Self.valid(display, .rest) {
+                            Self.settleDock(dock)
+                            return true
+                        }
+                        do { try await Task.sleep(for: .milliseconds(50)) } catch { return false }
+                    }
+                    print("Work screen: the displays did not read as planned in time; the work screen goes.")
+                    return false
                 }
                 resource.settle = { Self.settleDock(dock) }
             }
@@ -372,24 +443,29 @@ extension ExtendedDesktop {
         guard CGCompleteDisplayConfiguration(config, .forSession) == .success else { throw Failure.configuration }
         for _ in 0..<20 {
             try Task.checkCancellation()
-            if valid(display, work: false), display.bounds.origin == origin { return }
+            if valid(display, .extra), display.bounds.origin == origin { return }
             try await Task.sleep(for: .milliseconds(50))
         }
         throw Failure.verification
     }
 
-    /// Whether the display is as asked. `work`: it is the work screen, the Mac's main display with another display
-    /// mirroring it (WorkScreen), so the built-in panel overlaps it by design and it is in a mirror set; otherwise it
-    /// stands alone, clear of every physical display.
-    private static func valid(_ display: VirtualDisplay, work: Bool) -> Bool {
+    /// Whether the display is as asked. `.work`: the Mac's main display with another display mirroring it (WorkScreen),
+    /// so the built-in panel overlaps it by design and it is in a mirror set. `.rest`: it mirrors the built-in panel,
+    /// which mirrors nothing. `.extra`: it stands alone, clear of every physical display.
+    private static func valid(_ display: VirtualDisplay, _ place: WorkScreenGrace.Place) -> Bool {
         let id = display.displayID
+        if place == .rest {
+            let master = CGDisplayMirrorsDisplay(id)
+            return id != 0 && display.isAlive && master != kCGNullDirectDisplay && CGDisplayIsBuiltin(master) != 0 &&
+                CGDisplayMirrorsDisplay(master) == kCGNullDirectDisplay
+        }
         let pixels = display.pixelSize
         let refreshHz = CGDisplayCopyDisplayMode(id)?.refreshRate ?? 0
         guard id != 0, display.isAlive, CGDisplayIsActive(id) != 0, CGDisplayMirrorsDisplay(id) == kCGNullDirectDisplay,
               display.bounds.size == CGSize(width: display.widthPt, height: display.heightPt),
               pixels.width == display.widthPt * display.scale && pixels.height == display.heightPt * display.scale,
               abs(refreshHz - 60) < 0.5, !display.bounds.isInfinite, !display.bounds.isNull else { return false }
-        if work {
+        if place == .work {
             return CGMainDisplayID() == id && display.bounds.origin == .zero &&
                 WindowCatalog.onlineDisplayIDs().contains { $0 != id && CGDisplayMirrorsDisplay($0) == id }
         }
@@ -399,7 +475,7 @@ extension ExtendedDesktop {
     }
 
     private static func recoveryBounds(_ display: VirtualDisplay, lastKnown: CGRect) -> CGRect {
-        valid(display, work: false) ? display.bounds : lastKnown
+        valid(display, .extra) ? display.bounds : lastKnown
     }
 
     private static func recoverWindows(in bounds: CGRect) {
