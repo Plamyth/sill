@@ -1,7 +1,7 @@
 #!/bin/bash
-# ThumbnailPace (Sources/SillHost/ThumbnailPace.swift) on its own: which windows one catalog pass
-# screenshots for thumbnails, at most ThumbnailPace.perPass (2026-12-18: a burst of about 30 captures made
-# tccd refuse Sill and macOS show its Screen Recording alert), at the rule's edges and in 20,000 random passes.
+# ThumbnailPace (Sources/SillHost/ThumbnailPace.swift) on its own: which window one catalog pass
+# screenshots for its thumbnail (every capture has macOS check Sill's Screen Recording, and some are refused with an
+# alert), at the rule's edges and over an hour of passes.
 #   Tests/checks/thumbnail-pace/run.sh             compile and run the check
 #   Tests/checks/thumbnail-pace/run.sh --mutants   one-line mutants of ThumbnailPace.swift; each must fail it
 here="$(cd "$(dirname "$0")" && pwd)"

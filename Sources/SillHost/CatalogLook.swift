@@ -16,7 +16,8 @@ import Foundation
 /// switched off or plugged in again under a new ID; asleep counts too, which costs one look of about
 /// 50 ms and nothing else), or there is none while macOS has one; not when there was no look yet;
 /// not when the look is older than `staleAfterPolls` poll intervals (the catalog polls every 2 s
-/// while a device is connected, so an older look means a spell with none, whatever the displays did
+/// while a device is connected, and one that finds the windows unchanged counts as a look
+/// (CatalogGlance), so an older look means a spell with none, whatever the displays did
 /// meanwhile). The age is on the clock that counts sleep (WindowCatalog's `lookAge`): a look from
 /// before a night asleep is a night old. An empty list of displays (none active, or the call failed)
 /// says nothing about the display, and the age decides.

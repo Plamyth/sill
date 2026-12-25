@@ -6,46 +6,34 @@ SP = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.abspath(os.path.join(SP, "..", "..", ".."))   # the repository
 OUT = os.path.join(ROOT, ".build", "checks", "thumbnail-pace")
 os.makedirs(OUT, exist_ok=True)
-SRC = os.path.join(ROOT, "Sources/SillHost/ThumbnailPace.swift")
-orig = open(SRC).read()
-DUE = "            w.id == active || w.changed || (w.age ?? .infinity) >= staticInterval\n"
-TIE = "            if ra == 3, a.element.age != b.element.age { return a.element.age! > b.element.age! }\n"
+orig = open(os.path.join(ROOT, "Sources/SillHost/ThumbnailPace.swift")).read()
 MUTANTS = [
-    ("T1 no cap (every due window, the burst of 2026-12-18)", "        return ordered.prefix(perPass).map(\\.element.id)\n", "        return ordered.map(\\.element.id)\n"),
-    ("T2 thirty a pass", "    static let perPass = 4\n", "    static let perPass = 30\n"),
-    ("T3 one a pass", "    static let perPass = 4\n", "    static let perPass = 1\n"),
-    ("T4 every window due every pass", DUE, "            true\n"),
-    ("T5 the streamed window not always due", DUE, "            w.changed || (w.age ?? .infinity) >= staticInterval\n"),
-    ("T6 a changed window waits for the interval", DUE, "            w.id == active || (w.age ?? .infinity) >= staticInterval\n"),
-    ("T7 a never-shot window never due", DUE, "            w.id == active || w.changed || (w.age ?? 0) >= staticInterval\n"),
-    ("T8 the interval's edge not due", DUE, "            w.id == active || w.changed || (w.age ?? .infinity) > staticInterval\n"),
-    ("T9 a 2 s interval", "    static let staticInterval: TimeInterval = 6\n", "    static let staticInterval: TimeInterval = 2\n"),
-    ("T10 the streamed window not first", "            if w.id == active { return 0 }\n", ""),
-    ("T11 never shot not before changed", "            if w.age == nil { return 1 }\n", "            if w.age == nil { return 2 }\n"),
-    ("T12 changed not before static", "            return w.changed ? 2 : 3\n", "            return 2\n"),
-    ("T13 the shortest unshot first", TIE, "            if ra == 3, a.element.age != b.element.age { return a.element.age! < b.element.age! }\n"),
-    ("T14 static ones in the catalog's order", TIE, ""),
-    ("T15 equals in reverse catalog order", "            return a.offset < b.offset\n", "            return a.offset > b.offset\n"),
-    ("T16 the ranks reversed", "            if ra != rb { return ra < rb }\n", "            if ra != rb { return ra > rb }\n"),
+    ('never shot not first', '        if let new = windows.first(where: { $0.age == nil }) { return new.id }\n', ''),
+    ('no gap between captures', '        guard (sinceLast ?? .infinity) >= reshootInterval else { return nil }\n', ''),
+    ("the gap's edge", '        guard (sinceLast ?? .infinity) >= reshootInterval else { return nil }\n', '        guard (sinceLast ?? .infinity) > reshootInterval else { return nil }\n'),
+    ('a 6 s static interval', 'staticInterval: TimeInterval = 600', 'staticInterval: TimeInterval = 6'),
+    ('a 2 s changed interval', 'changedInterval: TimeInterval = 60', 'changedInterval: TimeInterval = 2'),
+    ('streamed as any other', 'w.id == active || w.changed', 'w.changed'),
+    ('changed as any other', 'w.id == active || w.changed', 'w.id == active'),
+    ('due only past the edge', 'late($0) >= 0', 'late($0) > 0'),
+    ('all due', 'late($0) >= 0', 'late($0) > -.infinity'),
+    ('the least late first', '.max { late($0) < late($1) }', '.min { late($0) < late($1) }'),
+    ('no rest after a failure', 'failedRest: TimeInterval = 60', 'failedRest: TimeInterval = 0'),
+    ('no rest after a refusal', 'refusedRest: TimeInterval = 600', 'refusedRest: TimeInterval = 0'),
 ]
 caught = 0
+src, exe = os.path.join(OUT, "ThumbnailPace.swift"), os.path.join(OUT, "mutant")
 for name, old, new in MUTANTS:
     if orig.count(old) != 1:
         print(f"{name}: NOT APPLIED (pattern found {orig.count(old)} times)"); continue
-    src = os.path.join(OUT, "ThumbnailPace.swift")
     open(src, "w").write(orig.replace(old, new, 1))
-    exe = os.path.join(OUT, "mutant")
     if os.path.exists(exe): os.remove(exe)
-    c = subprocess.run(["swiftc", "-O", src, os.path.join(SP, "main.swift"), "-o", exe], capture_output=True, text=True)
+    c = subprocess.run(["swiftc", src, os.path.join(SP, "main.swift"), "-o", exe], capture_output=True, text=True)
     if c.returncode != 0:
-        print(f"{name}: did not compile: {c.stderr.strip().splitlines()[0] if c.stderr.strip() else ''}"); continue
-    r = subprocess.run([exe], capture_output=True, text=True, timeout=600)
-    failed = [l for l in r.stdout.splitlines() if l.startswith("FAIL")]
-    if r.returncode != 0:
-        caught += 1
-        print(f"{name}: caught ({failed[0][:110] if failed else f'exit {r.returncode}'})")
-    else:
-        print(f"{name}: NOT CAUGHT")
-os.remove(os.path.join(OUT, "ThumbnailPace.swift"))
+        print(f"{name}: did not compile: {c.stderr.strip().splitlines()[:1]}"); continue
+    failed = subprocess.run([exe], capture_output=True, text=True, timeout=60).returncode != 0
+    caught += failed
+    print(f"{name}: {'caught' if failed else 'NOT CAUGHT'}")
+os.remove(src)
 print(f"{caught} of {len(MUTANTS)} mutants caught")
 sys.exit(0 if caught == len(MUTANTS) else 1)

@@ -14,8 +14,8 @@ import IOKit.graphics
 ///
 /// Idle means idle: with no client connected nothing here runs on a timer. The window list is
 /// read once at startup (the coordinator's `refreshWindows()`, so the CLI can print a count) and
-/// then only while at least one client is connected, every `pollInterval`, together with the
-/// thumbnails. The installed-app scan runs at startup, off the main thread, and looks at the Mac's
+/// then only while at least one client is connected: every `pollInterval` when the windows have changed
+/// (CatalogGlance), together with the thumbnails (ThumbnailPace). The installed-app scan runs at startup, off the main thread, and looks at the Mac's
 /// other volumes when a device connects, again when they changed (`lookAtVolumesIfDue`, #370). So
 /// after a spell with no client the last look can be hours old and its display gone: the coordinator
 /// looks again before it builds a capture from it (CatalogLook, `lookAge`).
@@ -86,7 +86,7 @@ final class WindowCatalog {
     /// Thumbnails cost a screenshot per window; only take them while someone is looking. They are
     /// taken inside the client-driven poll, so with `clientCount == 0` none are taken regardless.
     /// Setting this to true (even when already true) means "someone new is looking": the next
-    /// pass re-sends every thumbnail, and it runs right away. The coordinator sets it in its
+    /// pass re-sends every thumbnail kept, and it runs right away. The coordinator sets it in its
     /// client-connected callback, i.e. once the connection is ready and just before it sends the
     /// catalog, so the new client gets the list and icons first and then every thumbnail.
     var thumbnailsWanted = false {
@@ -97,7 +97,7 @@ final class WindowCatalog {
     /// thumbnail is taken, and none that a capture under way brings back is sent, no new icon goes out
     /// and the installed apps are not sent when their scan ends (`allIcons` and `installedApps` keep
     /// them for the unlock, which the coordinator sends). The window list is still read, so the unlock
-    /// finds the windows as they are. Unlocked again: every thumbnail is taken and sent afresh.
+    /// finds the windows as they are. Unlocked again: every thumbnail kept is sent again.
     var locked = false {
         didSet { if oldValue && !locked { resendAllThumbnails() } }
     }
@@ -269,8 +269,16 @@ final class WindowCatalog {
     private var sleeper: Task<Void, Never>?
     /// Set by a kick that arrives mid-pass: run another pass instead of sleeping.
     private var passOwed = false
-    /// What each window looked like when its thumbnail was last taken, and when.
-    private var thumbStamps: [UInt32: (info: WindowInfo, at: ContinuousClock.Instant)] = [:]
+    /// Each window's last capture: how the window looked, when, and the thumbnail, nil if none came. Kept with no device
+    /// connected too: the next one is sent these, and no window is shot again for it.
+    private var thumbs: [UInt32: (info: WindowInfo, at: ContinuousClock.Instant, jpeg: Data?)] = [:]
+    /// Send every thumbnail kept, at the next pass.
+    private var thumbsOwed = false
+    private var lastThumbAt: ContinuousClock.Instant?
+    /// No capture before this: the last one failed (ThumbnailPace.failedRest, refusedRest).
+    private var thumbsRestUntil: ContinuousClock.Instant?
+    /// The window server's list as the last poll's look began, and when that look landed (CatalogGlance).
+    private var glanced: (rows: [CatalogGlance.Row], at: ContinuousClock.Instant)?
     /// Refreshes can overlap (startup call plus the first poll); only the newest result applies.
     private var refreshSeq = 0
     private var appliedSeq = 0
@@ -282,6 +290,7 @@ final class WindowCatalog {
     static let lookQuiet: TimeInterval = 30
     private var lookUnansweredSince: ContinuousClock.Instant?
     private(set) var lookAnswered = true
+    private var lookRefusedAt: ContinuousClock.Instant?
 
     static let ownPID = ProcessInfo.processInfo.processIdentifier
 
@@ -463,7 +472,8 @@ final class WindowCatalog {
 
     private func startPolling() {
         guard started, pollTask == nil else { return }
-        thumbStamps = [:]
+        thumbsOwed = true
+        glanced = nil
         // A look from before a spell with no device is none to judge a tab switch by: anything happened
         // meanwhile (a tab moved out and another shown where it was read as a switch, #368's review), so
         // the first look after it sees none. The switches held from before are judged by that look
@@ -476,7 +486,6 @@ final class WindowCatalog {
         pollTask?.cancel()
         sleeper?.cancel()
         pollTask = nil
-        thumbStamps = [:]
     }
 
     /// One pass right away, then one every `pollInterval`, until cancelled. A pass is a window
@@ -484,7 +493,7 @@ final class WindowCatalog {
     private func pollLoop() async {
         while !Task.isCancelled {
             passOwed = false
-            await refreshWindows()
+            await lookIfChanged()
             if Task.isCancelled { break }
             onPolled?()
             if thumbnailsWanted && !withholding { await refreshThumbnails() }
@@ -497,10 +506,37 @@ final class WindowCatalog {
         }
     }
 
-    /// Forget which thumbnails were sent and run a pass now (or right after the current one).
+    /// A poll's look, unless the last one still holds (CatalogGlance): then it counts as made now (`lookAge`).
+    private func lookIfChanged() async {
+        let rows = Self.glance()
+        if let topologyVersion = topology.version, topologyVersion == inventoryTopologyVersion, lookAnswered,
+           !CatalogGlance.asks(rows, last: glanced?.rows, age: glanced.map { CatalogLook.seconds(ContinuousClock.now - $0.at) }) {
+            lookedAt = .now
+            return
+        }
+        // Refused by macOS, which may have put its alert up: the polls do not ask again at once.
+        if let refused = lookRefusedAt, CatalogLook.seconds(ContinuousClock.now - refused) < Self.lookQuiet { return }
+        glanced = await refreshWindows() ? (rows, .now) : nil
+    }
+
+    /// The windows on screen that can be an app's, and all of Sill's own (`ownApplication`).
+    private static func glance() -> [CatalogGlance.Row] {
+        let rows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] ?? []
+        return rows.compactMap { row in
+            guard let id = (row[kCGWindowNumber as String] as? NSNumber)?.uint32Value,
+                  let pid = (row[kCGWindowOwnerPID as String] as? NSNumber)?.int32Value,
+                  (row[kCGWindowLayer as String] as? NSNumber)?.intValue == 0 || pid == ownPID,
+                  let bounds = row[kCGWindowBounds as String] as? NSDictionary,
+                  let frame = CGRect(dictionaryRepresentation: bounds) else { return nil }
+            return CatalogGlance.Row(id: id, pid: pid, frame: frame, title: row[kCGWindowName as String] as? String)
+        }
+    }
+
+    /// Send every thumbnail kept, in a pass now (or right after the current one).
     private func resendAllThumbnails() {
         guard pollTask != nil else { return }
-        thumbStamps = [:]
+        thumbsOwed = true
+        glanced = nil
         passOwed = true
         sleeper?.cancel()
     }
@@ -722,6 +758,7 @@ final class WindowCatalog {
                 }
             }
             lookAnswered = true
+            lookRefusedAt = nil
             return content
         } catch let noAnswer as AnswerWithin.NoAnswer {
             lookAnswered = false
@@ -730,6 +767,7 @@ final class WindowCatalog {
             return nil
         } catch {
             lookAnswered = true      // it answered, with an error (as the plain call's `try?` took it)
+            if (error as? SCStreamError)?.code == .userDeclined { lookRefusedAt = .now }
             return nil
         }
     }
@@ -800,42 +838,49 @@ final class WindowCatalog {
                                        name: VirtualStage.screen(for: id)?.localizedName)
     }
 
-    /// Thumbnail cadence, per window: due every pass (2 s) if its `WindowInfo` changed since its last
-    /// thumbnail or it is the active source; otherwise every `ThumbnailPace.staticInterval` (6 s), which
-    /// still catches content changing inside a window of fixed size and title. At most
-    /// `ThumbnailPace.perPass` captures a pass, and the pass ends at the first that fails: a burst of
-    /// captures made tccd refuse Sill and show macOS's Screen Recording alert (ThumbnailPace). A window
-    /// is stamped before the capture, so one that fails to capture also backs off to 6 s.
+    /// Sends the thumbnails kept when a device is owed them, then takes at most one (ThumbnailPace).
     private func refreshThumbnails() async {
         guard !Self.screenless else { return }      // TEST ONLY: no captures either
-        // 2× the 104×66 pt tile in the client's bar. Fit each window's aspect inside that box.
-        let box = CGSize(width: 208, height: 132)
         let now = ContinuousClock.now
         let infoByID = Dictionary(uniqueKeysWithValues: infos.map { ($0.id, $0) })
-        thumbStamps = thumbStamps.filter { infoByID[$0.key] != nil }      // forget closed windows
+        thumbs = thumbs.filter { infoByID[$0.key] != nil }      // forget closed windows
+        if thumbsOwed {
+            thumbsOwed = false
+            for info in infos { if let jpeg = thumbs[info.id]?.jpeg { onThumbnail?(info.id, jpeg) } }
+        }
+        if let until = thumbsRestUntil, now < until { return }
         let paced = windows.compactMap { w -> ThumbnailPace.Window? in
             guard let info = infoByID[w.windowID] else { return nil }
-            let stamp = thumbStamps[w.windowID]
-            return ThumbnailPace.Window(id: w.windowID, age: stamp.map { CatalogLook.seconds(now - $0.at) },
-                                        changed: stamp.map { $0.info.withoutFrame != info.withoutFrame } ?? false)
+            let last = thumbs[w.windowID]
+            return ThumbnailPace.Window(id: w.windowID, age: last.map { CatalogLook.seconds(now - $0.at) },
+                                        changed: last.map { $0.info.withoutFrame != info.withoutFrame } ?? false)
         }
-        let byID = Dictionary(windows.map { ($0.windowID, $0) }, uniquingKeysWith: { first, _ in first })
-        for id in ThumbnailPace.pick(paced, active: activeWindowID) {
-            if Task.isCancelled || withholding { return }   // locked meanwhile: no more captures
-            guard let w = byID[id], let info = infoByID[id] else { continue }
-            thumbStamps[w.windowID] = (info, now)
-            let sf = min(box.width / w.frame.width, box.height / w.frame.height)
-            let config = SCStreamConfiguration()
-            config.width = max(2, Int(w.frame.width * sf))
-            config.height = max(2, Int(w.frame.height * sf))
-            config.showsCursor = false
-            let filter = SCContentFilter(desktopIndependentWindow: w)
-            guard let image = try? await SCScreenshotManager.captureImage(contentFilter: filter, configuration: config) else { return }
-            guard let jpeg = Self.jpeg(image, quality: 0.6) else { continue }
-            // Locked while it was taken: dropped (the unlock takes every thumbnail afresh).
-            if withholding { return }
-            onThumbnail?(w.windowID, jpeg)
+        guard let id = ThumbnailPace.pick(paced, active: activeWindowID, sinceLast: lastThumbAt.map { CatalogLook.seconds(now - $0) }),
+              let w = windows.first(where: { $0.windowID == id }), let info = infoByID[id] else { return }
+        lastThumbAt = now
+        thumbs[id] = (info, now, thumbs[id]?.jpeg)
+        // 2× the 104×66 pt tile in the client's bar. Fit the window's aspect inside that box.
+        let box = CGSize(width: 208, height: 132)
+        let sf = min(box.width / w.frame.width, box.height / w.frame.height)
+        let config = SCStreamConfiguration()
+        config.width = max(2, Int(w.frame.width * sf))
+        config.height = max(2, Int(w.frame.height * sf))
+        config.showsCursor = false
+        let image: CGImage
+        do {
+            image = try await SCScreenshotManager.captureImage(contentFilter: SCContentFilter(desktopIndependentWindow: w), configuration: config)
+        } catch {
+            let refused = (error as? SCStreamError)?.code == .userDeclined
+            let rest = refused ? ThumbnailPace.refusedRest : ThumbnailPace.failedRest
+            thumbsRestUntil = now + .seconds(rest)
+            print("Catalog: window \(id)'s thumbnail \(refused ? "was refused by macOS" : "failed") (\((error as NSError).code)); no other for \(Int(rest)) s.")
+            return
         }
+        // Locked while it was taken: dropped, and due again after the unlock.
+        if withholding { thumbs[id] = nil; return }
+        guard let jpeg = Self.jpeg(image, quality: 0.6) else { return }
+        thumbs[id] = (info, now, jpeg)
+        onThumbnail?(id, jpeg)
     }
 
     // MARK: Icons

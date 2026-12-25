@@ -12,42 +12,39 @@ import Foundation
 /// Sill.app", and replayd's "TCC Disallow". Every capture after that in the pass was refused the same way,
 /// and each refusal went to the alert.
 ///
-/// So a pass takes at most `perPass` windows: the streamed window first, then any never shot or changed
-/// since its last thumbnail, then the longest unshot. The rest wait for a later pass (2 s apart). The
-/// catalog also ends a pass at the first capture that fails (WindowCatalog).
+/// A cap of 4 a pass left about 110 captures a minute, and refusals went on under load, some of them in the middle of
+/// a run of captures (2026-12-25). So a window is shot once, and its thumbnail kept for the next device too. A pass
+/// takes one capture at most: a window never shot first; else, at most every `reshootInterval`, one whose thumbnail is
+/// out of date. After a capture that failed none is taken for a while.
 ///
 /// Pure: Foundation only, checked on its own with swiftc (Tests/checks/thumbnail-pace).
 enum ThumbnailPace {
     struct Window: Equatable {
         let id: UInt32
-        /// Seconds since its last thumbnail; nil when it has none.
+        /// Seconds since its last capture was tried; nil when none was.
         let age: TimeInterval?
-        /// Its title, app or size changed since its last thumbnail.
+        /// Its title, app or size changed since.
         let changed: Bool
     }
 
-    /// Captures in one pass, at most.
-    static let perPass = 4
-    /// A window that has not changed, and is not streamed, is shot again only after this many seconds.
-    static let staticInterval: TimeInterval = 6
+    /// Between two captures of windows that have a thumbnail already.
+    static let reshootInterval: TimeInterval = 10
+    /// A window that changed, or is streamed, is shot again after this many seconds.
+    static let changedInterval: TimeInterval = 60
+    /// Any other, whose content may have changed under the same title.
+    static let staticInterval: TimeInterval = 600
+    /// No capture after one that failed; and after one macOS refused, which may have put its alert up.
+    static let failedRest: TimeInterval = 60, refusedRest: TimeInterval = 600
 
-    /// The windows to shoot now, in order, at most `perPass`. `windows` in the catalog's order; `active`:
-    /// the streamed window's ID.
-    static func pick(_ windows: [Window], active: UInt32?) -> [UInt32] {
-        func rank(_ w: Window) -> Int {
-            if w.id == active { return 0 }
-            if w.age == nil { return 1 }
-            return w.changed ? 2 : 3
+    /// The window to shoot now, if any. `windows` in the catalog's order; `active`: the streamed window's ID;
+    /// `sinceLast`: seconds since the last capture of any window, nil when there was none.
+    static func pick(_ windows: [Window], active: UInt32?, sinceLast: TimeInterval?) -> UInt32? {
+        if let new = windows.first(where: { $0.age == nil }) { return new.id }
+        guard (sinceLast ?? .infinity) >= reshootInterval else { return nil }
+        /// How long past due, at least 0 when due.
+        func late(_ w: Window) -> TimeInterval {
+            (w.age ?? 0) - (w.id == active || w.changed ? changedInterval : staticInterval)
         }
-        let due = windows.enumerated().filter { _, w in
-            w.id == active || w.changed || (w.age ?? .infinity) >= staticInterval
-        }
-        let ordered = due.sorted { a, b in
-            let (ra, rb) = (rank(a.element), rank(b.element))
-            if ra != rb { return ra < rb }
-            if ra == 3, a.element.age != b.element.age { return a.element.age! > b.element.age! }
-            return a.offset < b.offset
-        }
-        return ordered.prefix(perPass).map(\.element.id)
+        return windows.filter { late($0) >= 0 }.max { late($0) < late($1) }?.id
     }
 }

@@ -1,5 +1,5 @@
 # `thumbnail-pace`
 
-**Checks:** which windows one catalog pass screenshots for thumbnails (2026-12-18, Host 481 with an iPad on the work screen: about 30 SCScreenshotManager captures in a second made tccd refuse Sill, "Nil requirement data", and macOS show its "CCR Sill.app would like to record this computer's screen and audio" alert): never more than `perPass`; the streamed window first, then windows never shot, then changed ones, then the longest unshot; a static window not again before `staticInterval`; the catalog's order among equals; then 20,000 random passes against the rule's properties
+**Checks:** which window, if any, one catalog pass screenshots for its thumbnail (2026-12-18 and 2026-12-25: every SCScreenshotManager capture has macOS check Sill's Screen Recording, and now and then one is refused and macOS shows its "CCR Sill.app would like to record this computer's screen and audio" alert): a window never shot at once, one a pass; a changed or streamed one after a minute, any other after ten, 10 s apart; the rests after a failure and a refusal; then an hour of passes over 17 windows, counted
 
 **Compiles:** `Sources/SillHost/ThumbnailPace.swift`
