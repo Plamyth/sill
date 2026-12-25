@@ -242,6 +242,48 @@ struct Checks {
         check(moved.epoch == nil && moved.source == .none, "no display stands in: nothing is picked for the device")
         await moved.close()
 
+        // The displays turn while a device picks the Mac's own (2026-12-25 19:25:49): no capture is started on the display
+        // that is about to go; once turned, the first start is the work screen's, and the device's own pick of it joins it.
+        layout.invalidate()
+        layout.update([DisplayInfo(id: 1, name: "패널", width: 800, height: 600, isMain: true)], signatures: ["panel/rect"])
+        var turning = true
+        shown = nil
+        let turnedDriver = FakeCapture()
+        let turned = PeerStreamSession(driver: turnedDriver, configuration: { .standard }, inventory: { layout }, startRetryDelay: .milliseconds(50))
+        turned.standIn = { $0 == 1 ? shown : nil }
+        turned.displaysTurning = { turning }
+        turned.selectDisplay(DisplaySelection(displayID: 1, inventoryID: layout.revision!, origin: .human))
+        try? await Task.sleep(for: .milliseconds(100)); await settle()
+        check(turnedDriver.plans.isEmpty && turnedDriver.starts == 0 && turned.state.pending != nil, "displays turning: nothing is captured yet")
+        layout.invalidate()
+        layout.update([DisplayInfo(id: 15, name: "작업 화면", width: 800, height: 600, isMain: true, role: "ipadExtendedDesktop")], signatures: ["work/rect"])
+        shown = 15
+        turnedDriver.suspendStart = true
+        turning = false
+        try? await Task.sleep(for: .milliseconds(100)); await settle()
+        check(turnedDriver.plans.count == 1 && turnedDriver.starts == 1 && turned.state.pending?.display?.displayID == 15, "turned: the first start is the work screen's; starts=\(turnedDriver.starts)")
+        let asked = turned.selectionRevision
+        turned.selectDisplay(DisplaySelection(displayID: 15, inventoryID: layout.revision!, origin: .human)); await settle()
+        check(turned.selectionRevision != asked, "the device's pick of the display being started is acknowledged")
+        turnedDriver.suspendStart = false
+        turnedDriver.startGate?.resume(); turnedDriver.startGate = nil; for _ in 0..<5 { await settle() }
+        check(turned.currentDisplayID == 15 && turned.epoch != nil && turnedDriver.starts == 1, "it does not start the picture again; starts=\(turnedDriver.starts)")
+        await turned.close()
+
+        // A newer pick ends the wait, and a turn that never ends does not hold the picture for good.
+        turning = true
+        let waitingDriver = FakeCapture()
+        let waiting = PeerStreamSession(driver: waitingDriver, configuration: { .standard }, inventory: { layout })
+        waiting.displaysTurning = { turning }
+        waiting.selectDisplay(DisplaySelection(displayID: 15, inventoryID: layout.revision!, origin: .human)); await settle()
+        waiting.select(SourceRequest(source: .window(77), origin: .human))
+        try? await Task.sleep(for: .milliseconds(100)); await settle()
+        check(waiting.source == .window(77) && waitingDriver.starts == 1, "a window picked meanwhile starts at once")
+        waiting.selectDisplay(DisplaySelection(displayID: 15, inventoryID: layout.revision!, origin: .human))
+        try? await Task.sleep(for: PeerStreamSession.turnWait + .milliseconds(500)); await settle()
+        check(waiting.currentDisplayID == 15 && waiting.epoch != nil, "the wait is bounded")
+        await waiting.close()
+
         var latestConfig = HostConfig.standard
         let pendingDriver = FakeCapture()
         pendingDriver.suspendResolve = true

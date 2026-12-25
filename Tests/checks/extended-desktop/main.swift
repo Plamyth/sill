@@ -638,7 +638,9 @@ struct Checks {
             expect(kept.displays.count == 1 && kept.displays[0].destroys == 0 && kd.phase == .ready, "a device that left before it asked for a size changes nothing")
             kd.request(aid); kd.setWork(true, for: aid); kd.updateViewport(native, for: aid)
             expect(kd.displayID == nil, "not published while it turns")
+            expect(kd.bringsWorkScreen, "it says it turns, so no picture is started on a display that goes")
             await settle()
+            expect(!kd.bringsWorkScreen, "and that it has turned")
             expect(kept.displays.count == 1 && kept.displays[0].works == 2 && kd.displayID == 100 && kept.published.last == .some(100) && kd.holdsWorkScreen,
                    "an iPad much later: the same display, the work screen again")
             // Back while it turns to its rest: it is turned back, and the rest's late end undoes nothing.

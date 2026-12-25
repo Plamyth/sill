@@ -43,6 +43,11 @@ final class PeerStreamSession {
     /// The listed display that shows what this one showed, once this one can no longer be captured: the work screen while
     /// the built-in panel mirrors it, the Mac's own main display once the work screen rests.
     var standIn: ((UInt32) -> UInt32?)?
+    /// The Mac's displays are turning or about to: a capture of one started now stalls until its time runs out (5 s; on
+    /// 2026-12-25 at 19:25:49 the iPad's first picture came 11 s after its hello, the work screen being ready after 1 s).
+    /// A Desktop start waits for this to end, at most `turnWait`.
+    var displaysTurning: (() -> Bool)?
+    static let turnWait: Duration = .seconds(3)
     var prepare: ((VideoEpoch, SourcePublicationAdmission) -> Void)?
     var commit: ((VideoEpoch, SourcePublicationAdmission, @escaping () -> Void) -> Void)?
     var output: ((StreamMessage, UUID) -> Void)?
@@ -99,6 +104,15 @@ final class PeerStreamSession {
             driver.requestKeyframe()
             return
         }
+        // The display being started, asked for again (the lane went to the work screen itself, then the device picks it).
+        if origin != .automatic, source == .desktop, let display, let pending = state.pending, pending.source == .desktop,
+           pending.display?.displayID == display.displayID, pending.display?.inventoryID == display.inventoryID,
+           snapshot.contains(display) {
+            cancelLaunch()
+            state.acknowledgePendingSelection()
+            onChanged?()
+            return
+        }
         guard let ticket = state.request(source, display: display, origin: origin, revision: revision, inventory: snapshot) else {
             onChanged?()
             return
@@ -142,6 +156,10 @@ final class PeerStreamSession {
                 _ = state.commit(ticket, epoch: nil)
                 onChanged?()
                 continue
+            }
+            if ticket.source == .desktop, await waitForDisplays(ticket) {
+                guard state.isCurrent(ticket) else { continue }
+                if followStandIn(for: ticket.display) { continue }
             }
             let publication = admission
             let configurationVersion = configurationRevision
@@ -218,6 +236,16 @@ final class PeerStreamSession {
                 onChanged?()
             }
         }
+    }
+
+    /// Whether it had to wait for the displays (`displaysTurning`). A newer selection ends the wait.
+    private func waitForDisplays(_ ticket: PeerStreamState.Ticket) async -> Bool {
+        guard displaysTurning?() == true else { return false }
+        let deadline = ContinuousClock.now.advanced(by: Self.turnWait)
+        while state.isCurrent(ticket), displaysTurning?() == true, ContinuousClock.now < deadline {
+            try? await Task.sleep(for: .milliseconds(20))
+        }
+        return true
     }
 
     /// Selects the display that stands in for `display` when there is one; false changes nothing.

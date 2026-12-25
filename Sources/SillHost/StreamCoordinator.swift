@@ -8153,6 +8153,16 @@ extension StreamCoordinator {
         })
         lane.supportsScopedInput = peerHelloCaps[id] == true
         lane.standIn = { [weak self] in self?.displayStandingIn(for: $0) }
+        let installed = ContinuousClock.now
+        lane.displaysTurning = { [weak self] in
+            guard let self else { return false }
+            if self.extendedDesktop.bringsWorkScreen { return true }
+            // Turned, and not looked at since.
+            if self.extendedDesktop.holdsWorkScreen, self.catalog.displayInventory.revision == nil { return true }
+            // An iPad picks the Mac's main display a moment before it asks for the work screen that rests for it.
+            return self.extendedDesktop.restingID != nil && self.extendedDesktopEligible.contains(id) &&
+                !self.extendedDesktop.requesters.contains(id) && ContinuousClock.now - installed < .milliseconds(600)
+        }
         peerStreams[id] = lane
         let mirror = MenuMirror(server: server, reader: peerMenuReader)
         peerMenus[id] = mirror

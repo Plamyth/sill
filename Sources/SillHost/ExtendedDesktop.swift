@@ -95,6 +95,9 @@ final class ExtendedDesktop {
     /// The work screen while it rests: online, and no source for a device.
     var restingID: UInt32? { kept == .resting ? resource?.id : nil }
 
+    /// The displays are changing for a device that asked for the work screen.
+    var bringsWorkScreen: Bool { phase == .creating && !workRequesters.isEmpty }
+
     func request(_ requester: ObjectIdentifier) {
         guard phase != .shutdown else { return }
         requesters.insert(requester)

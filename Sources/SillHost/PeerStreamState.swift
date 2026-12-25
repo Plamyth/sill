@@ -88,6 +88,12 @@ struct PeerStreamState {
         sequence &+= 1
     }
 
+    /// The device asked again for what is already being started: the start goes on, under a new revision.
+    mutating func acknowledgePendingSelection() {
+        guard !closed, pending != nil else { return }
+        sequence &+= 1
+    }
+
     mutating func close() {
         closed = true
         pending = nil
