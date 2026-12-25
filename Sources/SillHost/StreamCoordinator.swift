@@ -1023,7 +1023,7 @@ package final class StreamCoordinator {
         }
         catalog.ownedDesktopID = { [weak self] in self?.headlessDisplay?.displayID }
         catalog.onDisplaysChanged = { [weak self] in self?.displaysChanged() }
-        if !synthetic { catalog.displaysTurning = { [weak self] in self?.extendedDesktop.bringsWorkScreen ?? false } }
+        if !synthetic { catalog.displaysTurning = { [weak self] in self?.extendedDesktop.turnsDisplays ?? false } }
         stage.onLost = { [weak self] in Task { @MainActor in await self?.stageLost() } }
         // macOS removed Sill's Desktop display on its own (a sleep, display arbitration), in either role: counted gone, and a
         // Desktop that showed it starts again on what is left (SillDisplays already forgot it).
@@ -8185,9 +8185,10 @@ extension StreamCoordinator {
         let installed = ContinuousClock.now
         lane.displaysTurning = { [weak self] in
             guard let self else { return false }
-            if self.extendedDesktop.bringsWorkScreen { return true }
-            // Turned, and not looked at since.
-            if self.extendedDesktop.holdsWorkScreen, self.catalog.displayInventory.revision == nil { return true }
+            if self.extendedDesktop.turnsDisplays { return true }
+            // Turned (to work or to rest), and not looked at since.
+            if (self.extendedDesktop.holdsWorkScreen || self.extendedDesktop.restingID != nil),
+               self.catalog.displayInventory.revision == nil { return true }
             // An iPad picks the Mac's main display a moment before it asks for the work screen that rests for it.
             return self.extendedDesktop.restingID != nil && self.extendedDesktopEligible.contains(id) &&
                 !self.extendedDesktop.requesters.contains(id) && ContinuousClock.now - installed < .milliseconds(600)
@@ -8838,9 +8839,10 @@ extension StreamCoordinator {
         guard !synthetic, appKitLoop, forwardingRuntime == nil,
               let audioPrivacy, let sentry else { return }
         do {
-            let relay = try LocalAudioRelayLaunch.makeForwardingRelay(participants: audioPrivacy.participants)
+            let relay = try await LocalAudioRelayLaunch.makeForwardingRelay(participants: audioPrivacy.participants)
+            guard !shuttingDown, forwardingRuntime == nil else { return }
             let runtime = HostAudioForwardingRuntime(relay: relay, privacy: audioPrivacy,
-                replacement: { try LocalAudioRelayLaunch.makeForwardingRelay(participants: audioPrivacy.participants) },
+                replacement: { try await LocalAudioRelayLaunch.makeForwardingRelay(participants: audioPrivacy.participants) },
                 fenceMedia: { [weak self] in
                     guard let self else { return }
                     self.physicalAudioRoutesRetired = true

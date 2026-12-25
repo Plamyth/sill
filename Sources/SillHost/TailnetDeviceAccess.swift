@@ -83,6 +83,11 @@ final class TailnetDeviceAccess: @unchecked Sendable {
     private var stopped = false
     private var active: Attempt?
     static let outputLimit = 512 * 1024
+    static let requestBudget: UInt64 = 10_000_000_000
+    static let preparationBudget: UInt64 = 8_000_000_000
+    /// Under high Mac load, 3 Tailscale CLI invocations + 5 strict code-signature validations routinely exceed 2 s.
+    /// Still strictly capped by `requestBudget` (10 s) while keeping every signature and snapshot check intact.
+    static let observationBudget: UInt64 = 6_000_000_000
 
     convenience init() {
         self.init(read: { command, check, firstVerified in
@@ -423,8 +428,8 @@ final class TailnetDeviceAccess: @unchecked Sendable {
         init(publicProfile: Bool, now: @escaping @Sendable () -> UInt64,
              diagnosticSink: @escaping @Sendable (String) -> Void) {
             let started = now()
-            requestDeadline = started + 10_000_000_000
-            deadlineValue = publicProfile ? requestDeadline : started + 8_000_000_000
+            requestDeadline = started + TailnetDeviceAccess.requestBudget
+            deadlineValue = publicProfile ? requestDeadline : started + TailnetDeviceAccess.preparationBudget
             state = publicProfile ? .observing : .preparing
             self.now = now
             self.diagnosticSink = diagnosticSink
@@ -454,7 +459,7 @@ final class TailnetDeviceAccess: @unchecked Sendable {
                 guard case .preparing = state else { throw Failure.malformedEvidence }
                 let current = now()
                 guard current < deadlineValue else { throw Failure.deadlineExceeded }
-                deadlineValue = min(requestDeadline, current + 2_000_000_000)
+                deadlineValue = min(requestDeadline, current + TailnetDeviceAccess.observationBudget)
                 state = .observing
                 lock.unlock()
                 scheduleExpiry()

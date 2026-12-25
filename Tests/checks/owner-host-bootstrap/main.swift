@@ -400,7 +400,7 @@ final class OwnerBootstrapChecks {
         expectEqual(stoppedLines.snapshot,
                     ["[TailnetDeviceAccess] stage=status-before code=stopped"])
         let lines = stoppedLines.snapshot
-        try await Task.sleep(nanoseconds: 2_050_000_000)
+        try await Task.sleep(nanoseconds: TailnetDeviceAccess.observationBudget + 50_000_000)
         await sensor.drainDiagnosticsForTesting()
         expectEqual(stoppedLines.snapshot, lines)
     }
@@ -436,7 +436,7 @@ final class OwnerBootstrapChecks {
                 else if expected == .stopped { sensor.stop() }
                 controlReturned.signal()
             }
-            let didBlock = await waitForSignal(sinkStarted, seconds: 3)
+            let didBlock = await waitForSignal(sinkStarted, seconds: Double(TailnetDeviceAccess.observationBudget) / 1_000_000_000 + 2)
             DispatchQueue.global(qos: .utility).async {
                 sensor.stop()
                 lockAvailable.signal()
@@ -765,25 +765,30 @@ final class OwnerBootstrapChecks {
     }
 
     func testCandidatePreparationAndObservationDeadline() async {
-        // 별도 정책 후보의 양성 대조이며 기존 request 전체 2초와의 동등성 증거가 아니다.
-        for preparation: UInt64 in [5_072_580_000, 7_999_000_000] {
+        // 준비 후 관측 기한(observationBudget=6s)과 전체 요청 기한(requestBudget=10s) 중 이른 쪽을 따른다.
+        for (preparation, perSig, perSpawn, expectedRemaining): (UInt64, UInt64, UInt64, UInt64) in [
+            (2_000_000_000, 180_000_000, 1_200_000_000, 1_500_000_000),  // 고부하 4.5s 관측: 구 2s는 거절, 6s는 허용
+            (5_072_580_000, 100_000_000, 400_000_000, 3_227_420_000),    // 10s 전체 기한이 5.07s+6s보다 이르다
+            (7_999_000_000, 100_000_000, 400_000_000, 301_000_000)       // 10s 전체 기한까지 남은 0.301s만 유지
+        ] {
             let fixture = PolicyFixture(), started = fixture.clock.now()
             fixture.onSignature = { [clock = fixture.clock] number in
-                clock.advance(number == 1 ? preparation : 100_000_000)
+                clock.advance(number == 1 ? preparation : perSig)
             }
-            fixture.onSpawn = { [clock = fixture.clock] _ in clock.advance(400_000_000) }
+            fixture.onSpawn = { [clock = fixture.clock] _ in clock.advance(perSpawn) }
             let sensor = fixture.sensor()
             guard case .success(let proof) = await sensor.principal(for: binding()) else {
-                fail("준비 후 짧은 관측을 거부했습니다."); continue
+                fail("준비 후 기한 내 관측을 거부했습니다."); continue
             }
             expectEqual(fixture.trace, ["signature-1", "observe", "spawn-1", "signature-2",
                 "signature-3", "spawn-2", "signature-4", "signature-5", "spawn-3", "signature-6"])
             expectEqual(fixture.signatureCount, 6)
             expectEqual(fixture.spawnCount, 3)
-            expectEqual(fixture.clock.now() - started, preparation + 1_700_000_000)
+            let observed = perSig * 5 + perSpawn * 3
+            expectEqual(fixture.clock.now() - started, preparation + observed)
             expectTrue(proof.isUnexpired)
-            // 발급 당시 남은 0.3초만 유지한다. 발급으로 2초를 다시 주지 않는다.
-            fixture.clock.advance(299_999_999)
+            // 발급 당시 남은 시간만 유지한다. 발급으로 기한을 다시 주지 않는다.
+            fixture.clock.advance(expectedRemaining - 1)
             expectTrue(sensor.withCurrent(proof) { true })
             fixture.clock.advance(1)
             expectFalse(proof.isUnexpired)
@@ -809,7 +814,9 @@ final class OwnerBootstrapChecks {
         for delayed in 1...6 {
             let fixture = PolicyFixture()
             fixture.onSignature = { [clock = fixture.clock] number in
-                if number == delayed { clock.advance(number == 1 ? 8_000_000_000 : 2_000_000_000) }
+                if number == delayed {
+                    clock.advance(number == 1 ? TailnetDeviceAccess.preparationBudget : TailnetDeviceAccess.observationBudget)
+                }
             }
             let sensor = fixture.sensor()
             if case .failure(let failure) = await sensor.principal(for: binding()) { expectEqual(failure, .deadlineExceeded) }
@@ -817,12 +824,12 @@ final class OwnerBootstrapChecks {
             expectEqual(fixture.signatureCount, delayed)
             expectEqual(fixture.spawnCount, delayed / 2)
         }
-        for perRead: UInt64 in [666_666_667, 800_000_000] {
+        for perRead: UInt64 in [2_000_000_000, 2_200_000_000] {
             let fixture = PolicyFixture()
             fixture.onSpawn = { [clock = fixture.clock] _ in clock.advance(perRead) }
             let sensor = fixture.sensor()
             if case .failure(let failure) = await sensor.principal(for: binding()) { expectEqual(failure, .deadlineExceeded) }
-            else { fail("개별 read가 짧아도 누적 2초 만료를 거부해야 합니다.") }
+            else { fail("개별 read가 짧아도 누적 관측 기한 만료를 거부해야 합니다.") }
             expectEqual(fixture.spawnCount, 3)
         }
     }
@@ -866,7 +873,7 @@ final class OwnerBootstrapChecks {
                 if terminal == .cancelled { query.cancel() }
                 if terminal == .stopped { sensor.stop() }
                 if terminal == .deadlineExceeded {
-                    fixture.clock.advance(signature == 1 ? 8_000_000_000 : 2_000_000_000)
+                    fixture.clock.advance(signature == 1 ? TailnetDeviceAccess.preparationBudget : TailnetDeviceAccess.observationBudget)
                     sensor.expireForTesting()
                 }
                 if case .failure(let failure) = await query.value { expectEqual(failure, terminal) }
@@ -914,12 +921,12 @@ final class OwnerBootstrapChecks {
             let sensor = fixture.sensor()
             guard case .success(let proof) = await sensor.principal(for: b) else { return fail("최종 사용 검사 proof 발급 실패") }
             let evidence = OwnerBootstrapSocket.Evidence(sensor: sensor, proof: proof)
-            if mode == 1 { fixture.clock.advance(500_000_000) }
+            if mode == 1 { fixture.clock.advance(3_500_000_000) }
             if mode == 3 { host.trust.update { $0.ownerBootstrapEpoch = UUID(); $0.ownerAuthorized = [:] } }
             if mode == 4 { live.set(false) }
             var served = 0
             let accepted = socket.admit(in: host.trust, evidence: evidence, allowed: { _ in
-                if mode == 2 { fixture.clock.advance(500_000_000) }
+                if mode == 2 { fixture.clock.advance(3_500_000_000) }
                 return true
             }) { _ in served += 1 }
             expectEqual(accepted, mode == 0)
@@ -931,14 +938,14 @@ final class OwnerBootstrapChecks {
     func testPublicObservationCanTakeMoreThanProofDeadline() async {
         for publicOnly in [true, false] {
             let fixture = SensorFixture()
-            fixture.beforeRead = { _ in Thread.sleep(forTimeInterval: 2.05) }
+            fixture.beforeRead = { _ in Thread.sleep(forTimeInterval: Double(TailnetDeviceAccess.observationBudget) / 1_000_000_000 + 0.05) }
             let sensor = fixture.sensor()
             if publicOnly {
                 if case .success = await sensor.publicProfile() { expectEqual(fixture.commands, [.status]) }
-                else { fail("공개 관측에 권한 증명의 2초 기한을 적용했습니다.") }
+                else { fail("공개 관측에 권한 증명의 관측 기한을 적용했습니다.") }
             } else {
                 if case .failure(let failure) = await sensor.principal(for: binding()) { expectEqual(failure, .deadlineExceeded) }
-                else { fail("권한 증명의 2초 기한을 늘렸습니다.") }
+                else { fail("권한 증명의 관측 기한을 넘겼습니다.") }
             }
             await sensor.drainDiagnosticsForTesting()
         }
@@ -1020,8 +1027,8 @@ final class OwnerBootstrapChecks {
         expectNil(identity.ownerMacBootstrap(sensor: sensor.independent(), profile: observation, remotePort: 7455))
         let peerSensor = SensorFixture().sensor()
         guard case .success(let peerProof) = await peerSensor.principal(for: binding()) else { return fail("기기 proof 발급 실패") }
-        expectTrue(peerProof.validUntil.timeIntervalSinceNow <= 2)
-        try await Task.sleep(nanoseconds: 2_050_000_000)
+        expectTrue(peerProof.validUntil.timeIntervalSinceNow <= Double(TailnetDeviceAccess.observationBudget) / 1_000_000_000)
+        try await Task.sleep(nanoseconds: TailnetDeviceAccess.observationBudget + 50_000_000)
         expectFalse(peerSensor.isCurrent(peerProof))
         expectTrue(sensor.isCurrent(observation))
         let expires = started + 10_050_000_000
@@ -1045,7 +1052,7 @@ final class OwnerBootstrapChecks {
             host.configureOwnerBootstrapForTesting(sensor: sensor, enabled: true)
             let socket = OwnerBootstrapSocket.fixture(binding: binding(), trust: host.trust)
             store.afterRegistrySave = {
-                if expireProof { Thread.sleep(forTimeInterval: 2.05) }
+                if expireProof { Thread.sleep(forTimeInterval: Double(TailnetDeviceAccess.observationBudget) / 1_000_000_000 + 0.05) }
                 else {
                     host.configureOwnerBootstrapForTesting(sensor: sensor, enabled: false)
                     host.configureOwnerBootstrapForTesting(sensor: sensor, enabled: true)
@@ -1120,7 +1127,7 @@ final class OwnerBootstrapChecks {
             let store = FaultStore(), live = LiveFlag(), host = remote(store)
             let socket = OwnerBootstrapSocket.fixture(binding: binding()) { live.get() }
             store.beforePairedSave = {
-                if expired { Thread.sleep(forTimeInterval: 2.10) }
+                if expired { Thread.sleep(forTimeInterval: Double(TailnetDeviceAccess.observationBudget) / 1_000_000_000 + 0.10) }
                 else { live.set(false) }
             }
             assertClosed(await host.judgeOwnerBootstrap(attempt(socket)))
@@ -1284,7 +1291,7 @@ final class OwnerBootstrapChecks {
             let store = FaultStore(), live = LiveFlag(), host = remote(store)
             store.afterRegistrySave = {
                 if store.registryWrites == 2 {
-                    if expire { Thread.sleep(forTimeInterval: 2.10) }
+                    if expire { Thread.sleep(forTimeInterval: Double(TailnetDeviceAccess.observationBudget) / 1_000_000_000 + 0.10) }
                     else { live.set(false) }
                 }
             }
@@ -1388,7 +1395,7 @@ final class OwnerBootstrapChecks {
             let store = FaultStore(), live = LiveFlag(), host = remote(store)
             store.beforePairedSave = {
                 if store.writes == 1 {
-                    if mode == 1 { Thread.sleep(forTimeInterval: 2.10) }
+                    if mode == 1 { Thread.sleep(forTimeInterval: Double(TailnetDeviceAccess.observationBudget) / 1_000_000_000 + 0.10) }
                     else if mode == 3 { store.pairedDrops = true }
                     else if mode != 2 { live.set(false) }
                     if mode == 4 { store.registryFailure = true }
@@ -1781,7 +1788,7 @@ final class OwnerBootstrapChecks {
             let fixture = SensorFixture()
             if mode == 0 { fixture.node["User"] = 8 }
             if mode == 1 { fixture.beforeRead = { _ in throw TailnetDeviceAccess.Failure.sensorFailure } }
-            if mode == 2 { fixture.beforeRead = { _ in Thread.sleep(forTimeInterval: 2.10) } }
+            if mode == 2 { fixture.beforeRead = { _ in Thread.sleep(forTimeInterval: Double(TailnetDeviceAccess.observationBudget) / 1_000_000_000 + 0.10) } }
             host.configureOwnerBootstrapForTesting(sensor: fixture.sensor(), enabled: true)
             let socket = OwnerBootstrapSocket.fixture(binding: binding(), trust: host.trust, purpose: .session,
                 deadline: mode == 3 ? 0 : DispatchTime.now().uptimeNanoseconds + 10_000_000_000)
@@ -1794,7 +1801,7 @@ final class OwnerBootstrapChecks {
             }
             if mode <= 4 { expectNil(evidence) }
             if mode == 5 { socket.cancel() }
-            if mode == 6 { try await Task.sleep(nanoseconds: 2_050_000_000) }
+            if mode == 6 { try await Task.sleep(nanoseconds: TailnetDeviceAccess.observationBudget + 50_000_000) }
             if mode == 7 { evidence?.sensor.stop() }
             var served = 0
             expectFalse(admit(socket, box: host.trust, evidence: evidence) { served += 1 })
@@ -1991,7 +1998,7 @@ final class OwnerBootstrapChecks {
             var served = 0
             expectFalse(socket.admit(in: host.trust, evidence: evidence, allowed: { _ in
                 if mode == 1 { Thread.sleep(forTimeInterval: 0.08) }
-                if mode == 3 { Thread.sleep(forTimeInterval: 2.05) }
+                if mode == 3 { Thread.sleep(forTimeInterval: Double(TailnetDeviceAccess.observationBudget) / 1_000_000_000 + 0.05) }
                 return true
             }) { _ in served += 1 })
             if mode == 2 { expectEqual(finished.wait(timeout: .now() + 1), .success) }
@@ -2025,7 +2032,7 @@ final class OwnerBootstrapChecks {
     func testProofExpirationAndStop() async throws {
         let sensor = SensorFixture().sensor()
         guard case .success(let proof) = await sensor.principal(for: binding()) else { return fail("검사 proof 발급 실패") }
-        try await Task.sleep(nanoseconds: 2_050_000_000)
+        try await Task.sleep(nanoseconds: TailnetDeviceAccess.observationBudget + 50_000_000)
         expectFalse(sensor.isCurrent(proof))
         sensor.stop()
         if case .success = await sensor.principal(for: binding()) { fail("중지된 센서가 허용했습니다.") }

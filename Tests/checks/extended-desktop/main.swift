@@ -665,15 +665,16 @@ struct Checks {
             try? await Task.sleep(for: .milliseconds(300)); await settle()
             expect(kept.displays[0].rests == 1 && kept.displays[0].destroys == 0 && kd.phase == .ready, "the Mac gets its own screen back, the display kept: \(kept.displays[0].events)")
             expect(!kd.holdsWorkScreen && kd.displayID == nil && kept.published.last == .some(nil), "resting it is no work screen and no source")
+            expect(!kd.restsWorkScreen && !kd.turnsDisplays, "once rested, it no longer says displays are turning")
             kd.checkDisplay()
             expect(kd.phase == .ready && kept.displays[0].destroys == 0, "a valid resting display stays")
             kd.request(bid); kd.release(bid)
             expect(kept.displays.count == 1 && kept.displays[0].destroys == 0 && kd.phase == .ready, "a device that left before it asked for a size changes nothing")
             kd.request(aid); kd.setWork(true, for: aid); kd.updateViewport(native, for: aid)
             expect(kd.displayID == nil, "not published while it turns")
-            expect(kd.bringsWorkScreen, "it says it turns, so no picture is started on a display that goes")
+            expect(kd.bringsWorkScreen && kd.turnsDisplays, "it says it turns, so no picture is started on a display that goes")
             await settle()
-            expect(!kd.bringsWorkScreen, "and that it has turned")
+            expect(!kd.bringsWorkScreen && !kd.turnsDisplays, "and that it has turned")
             expect(kept.displays.count == 1 && kept.displays[0].works == 2 && kd.displayID == 100 && kept.published.last == .some(100) && kd.holdsWorkScreen,
                    "an iPad much later: the same display, the work screen again")
             // The iPad that had it is back: its hello is enough, and its own request then changes nothing.
@@ -690,6 +691,7 @@ struct Checks {
             kept.displays[0].blockRest = true
             kd.release(aid)
             try? await Task.sleep(for: .milliseconds(300)); await settle()
+            expect(kd.restsWorkScreen && kd.turnsDisplays, "while resting back to the Mac's screen, displays are turning")
             kept.displays[0].valid = false
             kd.checkDisplay()
             expect(kd.phase == .ready && kept.displays[0].destroys == 0, "a display that is turning is not taken for a lost one")

@@ -32,7 +32,7 @@ final class HostAudioForwardingRuntime {
         }
     }
     private var relay: LocalAudioRelay
-    private let replacement: (() throws -> LocalAudioRelay)?
+    private let replacement: (@MainActor () async throws -> LocalAudioRelay)?
     private var enrollments: [UUID: Enrollment] = [:]
     private var evidenceRevision = UUID()
     private var recovering: Task<Void, Never>?
@@ -113,7 +113,7 @@ final class HostAudioForwardingRuntime {
     ))
 
     init(relay: LocalAudioRelay, privacy: HostAudioPrivacy,
-         replacement: (() throws -> LocalAudioRelay)? = nil,
+         replacement: (@MainActor () async throws -> LocalAudioRelay)? = nil,
          fenceMedia: @escaping () -> Void,
          commitMedia: @escaping (AudioForwardingCoordinator.Scope?) -> Void) {
         self.relay = relay
@@ -298,7 +298,9 @@ final class HostAudioForwardingRuntime {
             guard self.privacy.forwardingIntentAllowed else { self.recoveryNeeded = true; return }
             do {
                 guard let factory = self.replacement else { self.recoveryBlocked = true; return }
-                var next = try factory()
+                var next = try await factory()
+                guard self.running, !Task.isCancelled else { self.recoveryBlocked = true; return }
+                guard self.privacy.forwardingIntentAllowed else { self.recoveryNeeded = true; return }
                 self.relay = next
                 var started = await next.start()
                 // A busy Mac can answer later than a start waits (2026-12-25 17:05:00): again, once the late one is gone.
@@ -306,8 +308,11 @@ final class HostAudioForwardingRuntime {
                     next.lost()
                     previous = next
                     guard await previous.waitUntilExited(until: .now.advanced(by: .seconds(8))),
-                          self.running, !Task.isCancelled, self.privacy.forwardingIntentAllowed else { break }
-                    next = try factory()
+                          self.running, !Task.isCancelled else { break }
+                    guard self.privacy.forwardingIntentAllowed else { self.recoveryNeeded = true; return }
+                    next = try await factory()
+                    guard self.running, !Task.isCancelled else { next.lost(); break }
+                    guard self.privacy.forwardingIntentAllowed else { next.lost(); self.recoveryNeeded = true; return }
                     self.relay = next
                     started = await next.start()
                 }

@@ -14,7 +14,16 @@ import StreamProtocol
             isCurrent: { [weak self] in self?.live == true })
     }
 }
+/// Holds a validation open, as one that hashes the whole runtime does, until the check lets it go.
+actor Gate {
+    private var closed = false, waiting: [CheckedContinuation<Void, Never>] = []
+    private(set) var held = 0
+    func close() { closed = true }
+    func open() { closed = false; let all = waiting; waiting = []; all.forEach { $0.resume() } }
+    func pass() async { if closed { held += 1; await withCheckedContinuation { waiting.append($0) } } }
+}
 @MainActor final class Fixture {
+    let replacing = Gate(), validating = Gate()
     let folder: URL
     let registry = LocalAudioParticipantRegistry()
     lazy var privacy = HostAudioPrivacy(registry)
@@ -37,6 +46,7 @@ import StreamProtocol
         return HostAudioForwardingRuntime(relay: relay, privacy: privacy,
         replacement: { [unowned self] in
             if replacementFails { throw CocoaError(.fileReadUnknown) }
+            await replacing.pass()
             return makeRelay()
         }, fenceMedia: { [unowned self] in fences += 1 }, commitMedia: { _ in })
         #endif
@@ -64,7 +74,7 @@ import StreamProtocol
         children.append(process)
         return LocalAudioRelay(participants: registry, process: process,
             packagedRuntime: .init(python: "inert-python", router: "inert-router", port: 0), forwarding: true,
-            validateLaunch: { true })
+            validateLaunch: { [validating] in await validating.pass(); return true })
     }
     func info(_ index: Int) -> [String: Any] {
         (try? JSONSerialization.jsonObject(with: Data(contentsOf: folder.appendingPathComponent("child-\(index).json")))) as? [String: Any] ?? [:]
@@ -291,6 +301,45 @@ import StreamProtocol
             } else {
                 await wait("starts are bounded") { f.runtime.checkRecoveryBlocked }
                 check(f.count == 1 + HostAudioForwardingRuntime.recoveryStarts && f.runtime.checkSessionCount == 0)
+            }
+            await f.finish()
+        }
+        do {
+            // Lost while the runtime is read before the launch: nothing is launched.
+            let f = try Fixture("lost-before-launch")
+            await f.validating.close()
+            let starting = Task { await f.relay.start() }
+            while await f.validating.held == 0 { try? await Task.sleep(for: .milliseconds(5)) }
+            f.relay.lost(); await f.validating.open()
+            check(await starting.value == false); check(f.children[0].processIdentifier == 0)
+            await f.finish()
+        }
+        do {
+            // Two starts at once launch one relay.
+            let f = try Fixture("two-starts")
+            await f.validating.close()
+            let first = Task { await f.relay.start() }, second = Task { await f.relay.start() }
+            while await f.validating.held < 2 { try? await Task.sleep(for: .milliseconds(5)) }
+            await f.validating.open()
+            let started = [await first.value, await second.value]
+            check(started.filter { $0 }.count == 1)
+            f.relay.lost(); await f.finish()
+        }
+        for ending in ["stop", "withdrawn"] {
+            // Stopped, or the audio's permission withdrawn, while the next relay is read: it never starts.
+            let f = try Fixture("replacing-" + ending), b = Peer("cd")
+            check(await f.runtime.start()); check(await f.observe(b) != nil)
+            await f.replacing.close(); f.relay.lost(); await f.runtime.checkRefresh()
+            while await f.replacing.held == 0 { try? await Task.sleep(for: .milliseconds(5)) }
+            if ending == "stop" { f.runtime.stop() } else { f.privacy.forwardingIntentAllowed = false }
+            await f.replacing.open()
+            await wait("the read relay is dropped") { f.count == 2 }
+            try? await Task.sleep(for: .milliseconds(300))
+            check(f.children[1].processIdentifier == 0)
+            if ending == "withdrawn" {
+                check(!f.runtime.checkRecoveryBlocked)
+                f.privacy.forwardingIntentAllowed = true; await f.runtime.checkRefresh()
+                await wait("allowed again, it recovers") { f.count == 3 && f.runtime.checkSessionCount == 1 }
             }
             await f.finish()
         }

@@ -230,7 +230,9 @@ final class LocalAudioRelay {
 
     private let participants: LocalAudioParticipantRegistry
     private let process: Process
-    private let validateLaunch: () -> Bool
+    /// Reads the whole runtime, which takes seconds on a busy Mac, so it never runs on the main thread. What it
+    /// guards is read again after each wait: the relay can be lost meanwhile.
+    private let validateLaunch: @Sendable () async -> Bool
     private let packagedRuntime: LocalAudioRelayRuntimeExpectation?
     private let forwarding: Bool
     private let input = Pipe()
@@ -248,7 +250,7 @@ final class LocalAudioRelay {
 
     init(participants: LocalAudioParticipantRegistry, process: Process,
          packagedRuntime: LocalAudioRelayRuntimeExpectation? = nil, forwarding: Bool = false,
-         validateLaunch: @escaping () -> Bool) {
+         validateLaunch: @escaping @Sendable () async -> Bool) {
         self.participants = participants
         self.process = process
         self.validateLaunch = validateLaunch
@@ -257,8 +259,10 @@ final class LocalAudioRelay {
     }
 
     func start() async -> Bool {
-        guard case .idle = state, !forwarding || packagedRuntime != nil, validateLaunch() else { return false }
+        guard case .idle = state, !forwarding || packagedRuntime != nil,
+              await validateLaunch(), case .idle = state, !Task.isCancelled else { return false }
         state = .bootstrapping
+        _ = fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1)
         process.standardInput = input
         process.standardOutput = output
         process.standardError = FileHandle.standardError
@@ -266,7 +270,7 @@ final class LocalAudioRelay {
         do { try process.run() } catch { lost(); return false }
         try? input.fileHandleForReading.close()
         try? output.fileHandleForWriting.close()
-        guard validateLaunch() else { lost(); return false }
+        guard await validateLaunch(), case .bootstrapping = state, !Task.isCancelled, process.isRunning else { lost(); return false }
         output.fileHandleForReading.readabilityHandler = { [weak self] handle in
             var bytes = [UInt8](repeating: 0, count: LocalAudioRelayJSON.limit + 1)
             let count = Darwin.read(handle.fileDescriptor, &bytes, bytes.count)
@@ -305,7 +309,7 @@ final class LocalAudioRelay {
                   runtime.result.runtimeVersion == 1, runtime.result.serverListening,
                   runtime.result.address == "127.0.0.1", runtime.result.port == expected.port,
                   runtime.result.python == expected.python, runtime.result.router == expected.router,
-                  runtime.result.pythonArguments == ["-I", "-B"], validateLaunch(),
+                  runtime.result.pythonArguments == ["-I", "-B"], await validateLaunch(),
                   !Task.isCancelled, process.isRunning else { lost(); return false }
             guard case .checkingRuntime = state else { lost(); return false }
         }

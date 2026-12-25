@@ -287,10 +287,23 @@ enum LocalAudioRelayLaunch {
         try LocalAudioRelayClosure.validate(inventory)
     }
 
+    private static let validation = DispatchQueue(label: "ccr.audio-relay.validation", qos: .userInitiated)
+
+    /// Validation hashes the whole runtime (166 MB) several times over. On the main thread that held every device's
+    /// first picture for up to 10 s of a reconnect (2026-12-25 20:52:34).
+    private static func offMain<Value: Sendable>(_ work: @escaping @Sendable () throws -> Value) async throws -> Value {
+        try await withCheckedThrowingContinuation { continuation in
+            validation.async { continuation.resume(with: Result { try autoreleasepool(invoking: work) }) }
+        }
+    }
+
     @MainActor
-    static func makeForwardingRelay(participants: LocalAudioParticipantRegistry) throws -> LocalAudioRelay {
-        let inventory = try validateInstalledRuntime()
-        try requireLaunchSupport(inventory)
+    static func makeForwardingRelay(participants: LocalAudioParticipantRegistry) async throws -> LocalAudioRelay {
+        let inventory = try await offMain {
+            let inventory = try validateInstalledRuntime()
+            try requireLaunchSupport(inventory)
+            return inventory
+        }
         let invocation = LocalAudioRelayInvocation(inventory: inventory)
         let process = Process()
         process.executableURL = invocation.executableURL
@@ -300,8 +313,10 @@ enum LocalAudioRelayLaunch {
         return LocalAudioRelay(participants: participants, process: process,
             packagedRuntime: invocation.runtime, forwarding: true, validateLaunch: {
                 do {
-                    try validateSignatureAndSelf()
-                    try inventory.recheck()
+                    try await offMain {
+                        try validateSignatureAndSelf()
+                        try inventory.recheck()
+                    }
                     return true
                 } catch { return false }
             })

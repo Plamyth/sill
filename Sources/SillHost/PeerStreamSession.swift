@@ -47,7 +47,7 @@ final class PeerStreamSession {
     /// 2026-12-25 at 19:25:49 the iPad's first picture came 11 s after its hello, the work screen being ready after 1 s).
     /// A Desktop start waits for this to end, at most `turnWait`.
     var displaysTurning: (() -> Bool)?
-    static let turnWait: Duration = .seconds(3)
+    static let turnWait: Duration = .seconds(4)
     var prepare: ((VideoEpoch, SourcePublicationAdmission) -> Void)?
     var commit: ((VideoEpoch, SourcePublicationAdmission, @escaping () -> Void) -> Void)?
     var output: ((StreamMessage, UUID) -> Void)?

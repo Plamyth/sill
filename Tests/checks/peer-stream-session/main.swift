@@ -270,6 +270,65 @@ struct Checks {
         check(turned.currentDisplayID == 15 && turned.epoch != nil && turnedDriver.starts == 1, "it does not start the picture again; starts=\(turnedDriver.starts)")
         await turned.close()
 
+        // An already-streaming device (KZN case, 2026-12-25): when an iPad connects or leaves and displays turn,
+        // capture stops; the lane waits while displaysTurning is true and switches straight to the stand-in display
+        // without wasting a 5 s failing capture start on the disappearing display.
+        layout.invalidate()
+        layout.update([DisplayInfo(id: 1, name: "패널", width: 800, height: 600, isMain: true)], signatures: ["panel/rect"])
+        turning = false
+        shown = nil
+        let existingDriver = FakeCapture()
+        let existing = PeerStreamSession(driver: existingDriver, configuration: { .standard }, inventory: { layout }, startRetryDelay: .milliseconds(50))
+        existing.standIn = { id in
+            if id == 1 { return shown }
+            if id == 15 { return shown }
+            return nil
+        }
+        existing.displaysTurning = { turning }
+        existing.selectDisplay(DisplaySelection(displayID: 1, inventoryID: layout.revision!, origin: .human))
+        for _ in 0..<5 { await settle() }
+        check(existing.currentDisplayID == 1 && existingDriver.starts == 1, "already streaming display 1")
+        // 1) iPad connects -> displays turn -> existing capture stops -> waits, then switches straight to 15.
+        turning = true
+        existingDriver.onStopped?()
+        try? await Task.sleep(for: .milliseconds(100)); await settle()
+        check(existingDriver.starts == 1 && existing.state.pending != nil, "existing stream waits while displays turn on iPad connect; starts=\(existingDriver.starts)")
+        layout.invalidate()
+        layout.update([DisplayInfo(id: 15, name: "작업 화면", width: 800, height: 600, isMain: true, role: "ipadExtendedDesktop")], signatures: ["work/rect"])
+        shown = 15
+        turning = false
+        try? await Task.sleep(for: .milliseconds(100)); await settle()
+        check(existing.currentDisplayID == 15 && existing.epoch != nil && existingDriver.starts == 2,
+              "existing stream switches straight to work screen 15 with 0 wasted starts on 1; id=\(String(describing: existing.currentDisplayID)) starts=\(existingDriver.starts)")
+        // 2) iPad leaves -> work screen rests -> displays turn -> existing capture stops -> waits, then switches straight to 1.
+        turning = true
+        shown = nil
+        existingDriver.onStopped?()
+        try? await Task.sleep(for: .milliseconds(100)); await settle()
+        check(existingDriver.starts == 2 && existing.state.pending != nil, "existing stream waits while work screen rests; starts=\(existingDriver.starts)")
+        layout.invalidate()
+        layout.update([DisplayInfo(id: 1, name: "패널", width: 800, height: 600, isMain: true)], signatures: ["panel/rect"])
+        shown = 1
+        turning = false
+        try? await Task.sleep(for: .milliseconds(100)); await settle()
+        check(existing.currentDisplayID == 1 && existing.epoch != nil && existingDriver.starts == 3,
+              "existing stream switches straight back to display 1 with 0 wasted starts on 15; id=\(String(describing: existing.currentDisplayID)) starts=\(existingDriver.starts)")
+        // 3) Inventory already invalidated (revision == nil) when captureStopped fires during a turn: catalogChanged recovers to 15 with 0 wasted starts.
+        turning = true
+        shown = nil
+        layout.invalidate()
+        existingDriver.onStopped?()
+        try? await Task.sleep(for: .milliseconds(100)); await settle()
+        check(existingDriver.starts == 3, "invalidated inventory + captureStopped starts nothing while turning; starts=\(existingDriver.starts)")
+        layout.update([DisplayInfo(id: 15, name: "작업 화면", width: 800, height: 600, isMain: true, role: "ipadExtendedDesktop")], signatures: ["work/rect"])
+        shown = 15
+        turning = false
+        existing.catalogChanged()
+        try? await Task.sleep(for: .milliseconds(100)); await settle()
+        check(existing.currentDisplayID == 15 && existing.epoch != nil && existingDriver.starts == 4,
+              "catalogChanged switches straight to 15 with 0 wasted starts; id=\(String(describing: existing.currentDisplayID)) starts=\(existingDriver.starts)")
+        await existing.close()
+
         // A newer pick ends the wait, and a turn that never ends does not hold the picture for good.
         turning = true
         let waitingDriver = FakeCapture()

@@ -98,6 +98,12 @@ final class ExtendedDesktop {
     /// The displays are changing for a device that asked for the work screen.
     var bringsWorkScreen: Bool { phase == .creating && !workRequesters.isEmpty }
 
+    /// The displays are turning back so the work screen rests at a corner.
+    var restsWorkScreen: Bool { kept == .resting && creation != nil }
+
+    /// The Mac's displays are turning for the work screen, either becoming the main display or going to rest.
+    var turnsDisplays: Bool { bringsWorkScreen || restsWorkScreen }
+
     func request(_ requester: ObjectIdentifier) {
         guard phase != .shutdown else { return }
         requesters.insert(requester)
@@ -144,8 +150,10 @@ final class ExtendedDesktop {
                 restTimer?.cancel()
                 if was == .resting, let resource {
                     print("Work screen: an iPad connected; the resting work screen becomes the Mac's main display.")
+                    let interruptedRest = creation != nil
                     phase = .creating
                     creation?.cancel()
+                    if interruptedRest { publishID(nil) }
                     let token = generation
                     creation = Task { @MainActor [weak self] in await self?.bring(resource, resting: true, token: token) }
                     return
@@ -267,11 +275,11 @@ final class ExtendedDesktop {
             do { try await Task.sleep(for: restAfter) } catch { return }
             guard let self, !Task.isCancelled, self.generation == token, self.kept == .holding, let resource = self.resource else { return }
             self.kept = .resting
-            self.publishID(nil)
             self.creation = Task { @MainActor [weak self] in
                 let rests = await resource.rest?() == true
                 guard let self, self.generation == token, !Task.isCancelled else { return }
                 self.creation = nil
+                self.publishID(nil)
                 if !rests { self.fail("the work screen could not rest", token: token) }
             }
         }
