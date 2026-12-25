@@ -623,11 +623,12 @@ struct Checks {
             bc.disconnect(a)
             try? await Task.sleep(for: .milliseconds(300)); await settle()
             connect(); bc.receiveHello(Hello(), from: a); await settle()
-            expect(back.desktop.requesters.isEmpty, "another device's hello brings nothing")
+            expect(back.desktop.requesters.isEmpty && bc.earlyCapture == nil, "another device's hello brings nothing")
             bc.disconnect(a)
             bc.workScreenDevice = Data([1])
             connect(); bc.receiveHello(Hello(), from: a); await settle()
             expect(back.desktop.displayID == 100 && back.displays[0].works == 2, "the hello of the iPad that had it brings the work screen")
+            expect(bc.earlyCapture?.device == aid && bc.earlyCapture?.capture == 100, "and starts its capture, for that iPad")
             await bc.receive(nativeViewport, from: a); await settle()
             expect(back.desktop.workRequesters == [aid] && back.displays[0].unworks == 0, "a plain viewport before its request takes nothing away")
             await bc.receive(ask, from: a); await settle()
@@ -635,6 +636,12 @@ struct Checks {
             ask.extendedDesktopIntent = .release
             await bc.receive(ask, from: a)
             expect(bc.workScreenDevice == nil && back.desktop.requesters.isEmpty, "given up: it is not welcomed next time")
+            bc.extendedDesktopViewports[aid] = nil; bc.earlyCapture = nil
+            ask.extendedDesktopIntent = .request
+            await bc.receive(ask, from: a); await settle()
+            bc.disconnect(a); bc.workScreenDevice = Data([1])
+            connect(); bc.receiveHello(Hello(), from: a)
+            expect(back.desktop.holdsWorkScreen && bc.earlyCapture == nil, "back before the displays went back: they do not turn, so nothing is started early")
             bc.disconnect(a); back.desktop.shutdown()
 
             // The grace (WorkScreenGrace): the last iPad leaving its work screen keeps the display and the arrangement; the

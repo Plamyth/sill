@@ -1,6 +1,9 @@
 import Foundation
 import CoreGraphics
 
+/// The capture itself is Tests/checks/early-capture's; here, which display is started and for whom.
+enum NativePeerCaptureDriver { static func early(display: UInt32) -> UInt32? { display } }
+
 // DISPLAY_INFO
 struct DisplaySelection { let displayID: UInt32; let inventoryID: UUID }
 typealias CGDirectDisplayID = UInt32
@@ -62,6 +65,7 @@ final class CoordinatorFixture {
     var peerStreams: [ObjectIdentifier: PeerFixture] = [:]
     var extendedDesktopEligible: Set<ObjectIdentifier> = []
     var workScreenDevice: Data?
+    var earlyCapture: (device: ObjectIdentifier, capture: UInt32)?
     var routes: [ObjectIdentifier: Route] = [:]
     var connections: [ObjectIdentifier: NWConnection] = [:]
     var remote: Trust? = Trust()

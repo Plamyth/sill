@@ -43,7 +43,7 @@ final class NativePeerCaptureDriver: PeerCaptureDriver {
         let bitrate: Int
         let speed: Bool
     }
-    private let capture = WindowCapture()
+    private var capture = WindowCapture()
     private var encoder: HEVCEncoder?
     private var plan: Plan?
     private var active: PeerCaptureDescription?
@@ -55,6 +55,34 @@ final class NativePeerCaptureDriver: PeerCaptureDriver {
     var recentLook: ((CGDirectDisplayID) -> (display: SCDisplay, own: SCRunningApplication)?)?
     /// The last start did not succeed: the next one is built from a look of its own.
     private var looksAfresh = false
+    typealias Early = EarlyCapture<EarlyDesktop>
+    /// The capture started for this device at its hello, once.
+    var takeEarly: (() -> Early?)?
+    /// Each display's last start that succeeded: what `early` starts again.
+    private static var lastDesktop: [UInt32: Plan] = [:]
+
+    final class EarlyDesktop {
+        let capture = WindowCapture()
+        let handoff = CaptureHandoff<(CVPixelBuffer, CMTime)>()
+        init() {
+            capture.onFrame = { [handoff] in handoff.frame(($0, $1)) }
+            capture.onStopped = { [handoff] _ in handoff.stop() }
+        }
+    }
+
+    /// Starts `display` as it was captured last, for a stream that will want it in a moment. Nil when it never was.
+    static func early(display: UInt32) -> Early? {
+        guard let plan = lastDesktop[display] else { return nil }
+        return Early(EarlyDesktop(), shape: shape(plan, software: false), start: { early in
+            try await early.capture.start(filter: plan.filter, width: plan.description.width, height: plan.description.height,
+                                          fps: plan.fps, showsCursor: false, desktopDisplay: plan.display)
+        }, stop: { await $0.capture.stop() })
+    }
+
+    private static func shape(_ plan: Plan, software: Bool) -> Early.Shape {
+        Early.Shape(display: plan.description.displayID ?? 0, width: plan.description.width, height: plan.description.height,
+                    fps: software ? min(plan.fps, 60) : plan.fps)
+    }
 
     func resolve(source: StreamSource, display: DisplaySelection?, identity: String?,
                  config: HostConfig, viewport: Viewport?) async throws -> PeerCaptureDescription {
@@ -130,19 +158,27 @@ final class NativePeerCaptureDriver: PeerCaptureDriver {
         }
         let token = UUID()
         captureToken = token
-        capture.onStopped = { [weak self] _ in
-            Task { @MainActor in
+        let stopped = { [weak self] in
+            _ = Task { @MainActor in
                 guard let self, self.captureToken == token else { return }
                 self.onStopped?()
             }
         }
-        capture.onFrame = { buffer, pts in enc.encode(buffer, pts: pts) }
         encoder = enc
         active = description
+        if let early = takeEarly?(), let taken = await early.take(Self.shape(plan, software: software)) {
+            print("Capture: using the one started at the device's hello.")
+            capture = taken.capture
+            taken.handoff.connect(onFrame: { enc.encode($0.0, pts: $0.1) }, onStopped: stopped)
+            return
+        }
+        capture.onStopped = { _ in stopped() }
+        capture.onFrame = { buffer, pts in enc.encode(buffer, pts: pts) }
         looksAfresh = true
         try await capture.start(filter: plan.filter, width: description.width, height: description.height,
                                 fps: software ? min(plan.fps, 60) : plan.fps, showsCursor: false, desktopDisplay: plan.display)
         looksAfresh = false
+        if let display = description.displayID, !software { Self.lastDesktop[display] = plan }
     }
 
     func stop() async {

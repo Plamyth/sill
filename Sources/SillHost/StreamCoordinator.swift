@@ -169,6 +169,8 @@ package final class StreamCoordinator {
     private var extendedDesktopEligible: Set<ObjectIdentifier> = []
     /// The paired iPad that last asked for the work screen, and has not given it up since (ExtendedDesktop.welcomeBack).
     private var workScreenDevice: Data?
+    /// The work screen's capture, started at that iPad's hello for the stream it gets once the displays have turned.
+    private var earlyCapture: (device: ObjectIdentifier, capture: NativePeerCaptureDriver.Early)?
     private var extendedDesktopViewports: [ObjectIdentifier: ExtendedDesktop.Dimensions] = [:]
     /// What the menu bar app shows. Written here, at the moment things happen; never read back.
     package let status: HostStatus
@@ -5416,8 +5418,10 @@ package final class StreamCoordinator {
         extendedDesktopEligible.insert(id)
         guard !independentStreamsEnabled else {
             // Its own request comes 0.3 to 3.7 s after its hello (2026-12-25), once it has the first list.
+            let resting = extendedDesktop.restingID
             if let fingerprint = route?.fingerprint, fingerprint == workScreenDevice, !extendedDesktop.requesters.contains(id),
                extendedDesktop.welcomeBack(id) {
+                if let early = resting.flatMap(NativePeerCaptureDriver.early) { earlyCapture = (id, early) }
                 Task { @MainActor [weak self] in
                     try? await Task.sleep(for: .seconds(10))
                     guard let self, self.extendedDesktopViewports[id] == nil, self.extendedDesktopEligible.contains(id) else { return }
@@ -8159,6 +8163,11 @@ extension StreamCoordinator {
               !shuttingDown, routes[id] != nil, connection.state == .ready else { return false }
         let native = NativePeerCaptureDriver()
         native.recentLook = { [weak self] in self?.catalog.desktopLook(id: $0) }
+        native.takeEarly = { [weak self] in
+            guard let self, let early = self.earlyCapture, early.device == id else { return nil }
+            self.earlyCapture = nil
+            return early.capture
+        }
         let lane = PeerStreamSession(driver: peerDriverFactory?() ?? native, configuration: { [weak self] in
             guard let self else { return .standard }
             var value = self.target
