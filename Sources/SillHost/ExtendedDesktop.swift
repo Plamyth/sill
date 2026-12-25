@@ -43,8 +43,8 @@ final class ExtendedDesktop {
         var work: (@MainActor () async -> Bool)? = nil
         /// Puts the displays back as the user had them. Idempotent; called before the windows are recovered.
         var unwork: (@MainActor () -> Void)? = nil
-        /// Puts the displays back as the user had them with this display mirroring the built-in panel (WorkScreen.rest),
-        /// and says whether they read so.
+        /// Puts the displays back as the user had them (WorkScreen.rest) with this display out of the way at a corner
+        /// (`originAtCorner`), and says whether they read so.
         var rest: (@MainActor () async -> Bool)? = nil
         /// Brings the Dock to the main display (DockKeeper.Placer) when a kept work screen is taken back as it was.
         var settle: (@MainActor () -> Void)? = nil
@@ -189,7 +189,7 @@ final class ExtendedDesktop {
             // windows to go.
             let rests = await display.rest?() == true
             guard current() else { return }
-            guard rests else { fail("the work screen could not rest behind the built-in panel", token: token); return }
+            guard rests else { fail("the work screen could not rest", token: token); return }
             resting = true
         }
         if place == .work, let work = display.work {
@@ -256,7 +256,7 @@ final class ExtendedDesktop {
                 let rests = await resource.rest?() == true
                 guard let self, self.generation == token, !Task.isCancelled else { return }
                 self.creation = nil
-                if !rests { self.fail("the work screen could not rest behind the built-in panel", token: token) }
+                if !rests { self.fail("the work screen could not rest", token: token) }
             }
         }
     }
@@ -303,6 +303,21 @@ final class ExtendedDesktop {
         return CGPoint(x: ceil(right.maxX), y: ceil(right.minY))
     }
 
+    /// Where a resting display goes: at a corner of one of the displays, touching no display's edge, so the pointer has
+    /// no way onto it. Nil when every corner is taken.
+    static func originAtCorner(of displays: [CGRect], size: CGSize) -> CGPoint? {
+        let usable = displays.filter { !$0.isEmpty && !$0.isInfinite && !$0.isNull }
+        for d in usable {
+            for origin in [CGPoint(x: d.maxX, y: d.maxY), CGPoint(x: d.minX - size.width, y: d.maxY),
+                           CGPoint(x: d.maxX, y: d.minY - size.height), CGPoint(x: d.minX - size.width, y: d.minY - size.height)] {
+                let rect = CGRect(origin: origin, size: size)
+                // Sharing an edge or area with another display reads as a rectangle with some length either way.
+                if usable.allSatisfy({ let i = rect.intersection($0); return i.isNull || (i.width < 0.5 && i.height < 0.5) }) { return origin }
+            }
+        }
+        return nil
+    }
+
     static func ownsWindow(_ frame: CGRect, bounds: CGRect) -> Bool {
         !frame.isEmpty && !bounds.isEmpty && bounds.contains(CGPoint(x: frame.midX, y: frame.midY))
     }
@@ -332,7 +347,7 @@ extension ExtendedDesktop {
             var resource = Resource(id: id, waitUntilOnline: { await Self.waitUntilOnline(display) },
                 configure: {
                     place = .extra
-                    try await Self.configure(display)
+                    try await Self.configure(display, .extra)
                     ownedBounds = display.bounds
                     guard let content = await WindowCatalog.shareableContent(excludingDesktopWindows: false,
                         onScreenWindowsOnly: true, timeout: 3),
@@ -344,7 +359,7 @@ extension ExtendedDesktop {
                     ownedBounds = place == .rest ? .zero : display.bounds
                     return true
                 },
-                recoverWindows: { Self.recoverWindows(in: Self.recoveryBounds(display, lastKnown: ownedBounds)) },
+                recoverWindows: { _ = Self.recoverWindows(in: Self.recoveryBounds(display, lastKnown: ownedBounds)) },
                 destroy: { display.onTerminated = nil; display.destroy() })
             if let keeper = workScreen {
                 resource.work = {
@@ -385,15 +400,22 @@ extension ExtendedDesktop {
                     let outcome = keeper.rest(key: WorkScreen.key(of: id) ?? "")
                     outcome.say()
                     guard outcome == .resting else { return false }
-                    for _ in 0..<40 {
-                        if Self.valid(display, .rest) {
-                            Self.settleDock(dock)
-                            return true
+                    do {
+                        for _ in 0..<40 where CGDisplayMirrorsDisplay(id) == kCGNullDirectDisplay {
+                            try await Task.sleep(for: .milliseconds(50))
                         }
-                        do { try await Task.sleep(for: .milliseconds(50)) } catch { return false }
+                        try await Self.configure(display, .rest)
+                        // A window the system put back on it.
+                        for _ in 0..<10 {
+                            try await Task.sleep(for: .milliseconds(200))
+                            if Self.recoverWindows(in: display.bounds) == 0 { break }
+                        }
+                    } catch {
+                        if !(error is CancellationError) { print("Work screen: it could not rest (\(error)).") }
+                        return false
                     }
-                    print("Work screen: the displays did not read as planned in time; the work screen goes.")
-                    return false
+                    Self.settleDock(dock)
+                    return true
                 }
                 resource.settle = { Self.settleDock(dock) }
             }
@@ -426,13 +448,14 @@ extension ExtendedDesktop {
         return !Task.isCancelled && display.isAlive && display.hasRequestedMode
     }
 
-    private static func configure(_ display: VirtualDisplay) async throws {
+    private static func configure(_ display: VirtualDisplay, _ place: WorkScreenGrace.Place) async throws {
         let physical = WindowCatalog.physicalDisplayIDs()
         guard !physical.isEmpty else { throw Failure.noPhysicalDisplay }
         // Include other virtual screens so VirtualStage's eviction area cannot overlap this one.
         let others = WindowCatalog.onlineDisplayIDs().filter { $0 != display.displayID }
-        guard let origin = originRight(of: others.map { CGDisplayBounds($0) },
-            size: CGSize(width: display.widthPt, height: display.heightPt)) else { throw Failure.configuration }
+        let around = others.map { CGDisplayBounds($0) }, size = CGSize(width: display.widthPt, height: display.heightPt)
+        guard let origin = (place == .rest ? originAtCorner(of: around, size: size) : nil) ?? originRight(of: around, size: size)
+        else { throw Failure.configuration }
         var config: CGDisplayConfigRef?
         guard CGBeginDisplayConfiguration(&config) == .success, let config else { throw Failure.configuration }
         guard CGConfigureDisplayMirrorOfDisplay(config, display.displayID, kCGNullDirectDisplay) == .success,
@@ -443,21 +466,20 @@ extension ExtendedDesktop {
         guard CGCompleteDisplayConfiguration(config, .forSession) == .success else { throw Failure.configuration }
         for _ in 0..<20 {
             try Task.checkCancellation()
-            if valid(display, .extra), display.bounds.origin == origin { return }
+            if valid(display, place), display.bounds.origin == origin { return }
             try await Task.sleep(for: .milliseconds(50))
         }
         throw Failure.verification
     }
 
     /// Whether the display is as asked. `.work`: the Mac's main display with another display mirroring it (WorkScreen),
-    /// so the built-in panel overlaps it by design and it is in a mirror set. `.rest`: it mirrors the built-in panel,
-    /// which mirrors nothing. `.extra`: it stands alone, clear of every physical display.
+    /// so the built-in panel overlaps it by design and it is in a mirror set. `.extra`: it stands alone, clear of every
+    /// physical display. `.rest`: it stands alone anywhere around them, in whatever mode; a device's turn asks its own.
     private static func valid(_ display: VirtualDisplay, _ place: WorkScreenGrace.Place) -> Bool {
         let id = display.displayID
         if place == .rest {
-            let master = CGDisplayMirrorsDisplay(id)
-            return id != 0 && display.isAlive && master != kCGNullDirectDisplay && CGDisplayIsBuiltin(master) != 0 &&
-                CGDisplayMirrorsDisplay(master) == kCGNullDirectDisplay
+            return id != 0 && display.isAlive && CGDisplayIsActive(id) != 0 && CGDisplayIsInMirrorSet(id) == 0 &&
+                CGMainDisplayID() != id && WindowCatalog.physicalDisplayIDs().allSatisfy { !display.bounds.intersects(CGDisplayBounds($0)) }
         }
         let pixels = display.pixelSize
         let refreshHz = CGDisplayCopyDisplayMode(id)?.refreshRate ?? 0
@@ -478,13 +500,14 @@ extension ExtendedDesktop {
         valid(display, .extra) ? display.bounds : lastKnown
     }
 
-    private static func recoverWindows(in bounds: CGRect) {
+    /// How many windows it asked to move.
+    private static func recoverWindows(in bounds: CGRect) -> Int {
         let physical = WindowCatalog.physicalDisplayIDs()
         guard !bounds.isEmpty, AXIsProcessTrusted(),
               let homeID = physical.first, physical.allSatisfy({ !bounds.intersects(CGDisplayBounds($0)) }),
               let rows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
             print("iPad extended desktop cleanup: WindowServer handles remaining windows, including fullscreen windows.")
-            return
+            return 0
         }
         let home = VirtualStage.usableArea(of: homeID) ?? CGDisplayBounds(homeID)
         let deadline = Date().addingTimeInterval(0.4)
@@ -516,5 +539,6 @@ extension ExtendedDesktop {
             }
         }
         print("iPad extended desktop cleanup: \(moved) window move requests accepted. WindowServer handles remaining/fullscreen windows; physical recovery is unverified.")
+        return moved
     }
 }

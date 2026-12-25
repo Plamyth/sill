@@ -138,7 +138,7 @@ package struct WorkScreen {
         case holding
         /// The displays are back as the user had them.
         case restored
-        /// The same, with the virtual display mirroring the built-in panel until a device wants it.
+        /// The same, with the virtual display mirroring the built-in panel, which takes its windows.
         case resting
         /// The Mac has no arrangement this can make; nothing was changed.
         case unavailable(String)
@@ -177,7 +177,8 @@ package struct WorkScreen {
 }
 
 extension WorkScreen {
-    /// Puts the displays back as the user had them and leaves the virtual display mirroring the built-in panel.
+    /// Puts the displays back as the user had them with the virtual display mirroring the built-in panel, so the system
+    /// moves its windows to the panel. ExtendedDesktop then stands it apart.
     package func rest(key: String) -> Outcome {
         guard restoreResting(loadRecord(), key) else { return .failed("the displays did not go back") }
         guard storeRecord(nil) else { return .failed("the record was not removed") }
@@ -216,7 +217,7 @@ extension WorkScreen.Outcome {
         case .unchanged: break
         case .holding: print("Work screen: the iPad's screen is the Mac's main display; the built-in panel mirrors it.")
         case .restored: print("Work screen: the displays are back as the Mac's user had them.")
-        case .resting: print("Work screen: no iPad has it; the Mac's displays are back as its user had them and the work screen rests behind the built-in panel.")
+        case .resting: print("Work screen: no iPad has it; the Mac's displays are back as its user had them.")
         case .unavailable(let why): print("Work screen: not made, \(why); the iPad's screen stays an extra display.")
         case .failed(let why): print("Work screen: not changed, \(why); the next change tries again.")
         }

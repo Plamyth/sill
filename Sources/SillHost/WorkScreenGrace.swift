@@ -5,7 +5,9 @@ import Foundation
 // destroyed when the last one leaves, because making it at connect took 8 to 17 s to the first frame (2026-12-18).
 // It has the Mac only while an iPad has it. `restAfter` seconds after the last one leaves it rests: every display goes
 // back as the Mac's user had it, the built-in panel at its own shape with no letterbox (the user's decision of
-// 2026-12-25), and the resting display mirrors the panel, so it is no place for a window or the pointer to be lost on.
+// 2026-12-25), and the resting display touches one of them at a corner only, its windows moved off it, so the pointer
+// does not wander onto it. It does not mirror the panel: ScreenCaptureKit leaves a mirroring display out of its list and
+// took 6 to 9 s to list it again after it turned back; one that stands apart is captured at once (2026-12-25).
 // An iPad that comes back within `restAfter` takes the work screen with no display change; a later one turns it back.
 // Sill makes it at launch at the size an iPad last asked for (`sizeKey`), resting, and again when the system takes it
 // away; at quit and after a crash (the WorkScreen record) the displays go back as before.
@@ -62,7 +64,7 @@ package enum WorkScreenGrace {
         case work
         /// A screen of its own beside the Mac's.
         case extra
-        /// Mirrors the built-in panel; the Mac's own displays are as its user had them.
+        /// Out of the way at a corner; the Mac's own displays are as its user had them.
         case rest
     }
 

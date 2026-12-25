@@ -556,6 +556,18 @@ struct Checks {
         expect(origin == CGPoint(x: 1512, y: 0) && screens.allSatisfy { !bounds.intersects($0) }, "right origin is disjoint from offset physical monitors")
         expect(ExtendedDesktop.originRight(of: screens + [CGRect(x: 1512, y: 1500, width: 1280, height: 720)], size: nativeSize) == CGPoint(x: 2792, y: 1500),
                "right display touches the edge even for a staggered arrangement")
+        // Resting: at a corner only, whatever is around.
+        let panel = CGRect(x: 0, y: 0, width: 1512, height: 982)
+        let tv = CGRect(x: -4000, y: -1139, width: 2560, height: 1440), tall = CGRect(x: -1440, y: -1139, width: 1440, height: 2560)
+        expect(ExtendedDesktop.originAtCorner(of: [panel, tv, tall], size: nativeSize) == CGPoint(x: 1512, y: 982), "the panel's free corner")
+        let beside = CGRect(x: 1512, y: 0, width: 1920, height: 1080)
+        for around in [[panel, beside], [panel, beside, tall], [beside, panel, CGRect(x: 0, y: 982, width: 1512, height: 982)]] {
+            let origin = ExtendedDesktop.originAtCorner(of: around, size: nativeSize)!
+            let rect = CGRect(origin: origin, size: nativeSize)
+            expect(around.allSatisfy { let i = rect.intersection($0); return i.isNull || (i.width == 0 && i.height == 0) }, "it shares no edge: \(origin)")
+            expect(around.contains { let i = rect.intersection($0); return !i.isNull && i.width == 0 && i.height == 0 }, "and touches a corner: \(origin)")
+        }
+        expect(ExtendedDesktop.originAtCorner(of: [], size: nativeSize) == nil, "nothing to touch")
         expect(ExtendedDesktop.originRight(of: [], size: nativeSize) == nil, "no geometry cannot create display")
         expect(ExtendedDesktop.originRight(of: [CGRect(x: Double(Int32.max), y: 0, width: 100, height: 100)], size: nativeSize) == nil,
                "reject origin outside CoreGraphics range")
