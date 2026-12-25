@@ -1476,11 +1476,17 @@ package final class RemoteAccess {
                        remotePort: doorPort ?? remotePort, internet: internetAccess, addresses: reach == nil ? [] : addresses())
     }
 
-    /// Kind 18, signed, issued now: in every catalog right after kind 16.
-    func macInfoMessage() -> StreamMessage? {
+    private static let signing = DispatchQueue(label: "sill.mac-info-signing", qos: .userInitiated)
+
+    /// Kind 18, signed, issued now: in every catalog, after kind 16. Signed off the main thread, one at a time in the
+    /// order asked: the keychain took over a second at an iPad's reconnect (2026-12-25), and the first picture waited.
+    func macInfoMessage() async -> StreamMessage? {
         guard var info = currentInfo(), let identity else { return nil }
         info.issuedAt = Date().timeIntervalSince1970
-        guard let signed = identity.sign(info) else { return nil }
+        let issued = info
+        guard let signed = await withCheckedContinuation({ done in
+            Self.signing.async { done.resume(returning: identity.sign(issued)) }
+        }) else { return nil }
         return StreamMessage(kind: .macInfo, timestamp: Date().timeIntervalSince1970, isKeyframe: false, payload: Wire.encode(signed))
     }
 
@@ -1488,6 +1494,6 @@ package final class RemoteAccess {
     private func broadcastIfChanged() {
         guard let info = currentInfo(), info != lastBroadcast else { return }
         lastBroadcast = info
-        if let m = macInfoMessage() { server?.broadcast(m) }
+        Task { if let m = await macInfoMessage() { server?.broadcast(m) } }
     }
 }

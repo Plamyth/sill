@@ -86,6 +86,7 @@ package final class StreamCoordinator {
     private var remoteAudioPrivacyReadAt: ContinuousClock.Instant?
     /// H1 (DockKeeper): the Mac's Dock stays shown while a device is connected. Nil for the CLI and a test host.
     private let dockKeeper: DockKeeper?
+    private var dockAppsRead: (at: ContinuousClock.Instant, apps: [AppInfo])?
     /// The iPad's own-size screen becomes the Mac's main display while an iPad that asked is connected (WorkScreen). Nil
     /// for the CLI and a test host, which leave it an extra display.
     private let workScreen: WorkScreen?
@@ -775,7 +776,7 @@ package final class StreamCoordinator {
         self.audioPrivacy = synthetic ? nil : audioPrivacy
         self.dockKeeper = synthetic ? nil : dockKeeper
         // A record a crash or a force quit left (a device was connected): the Dock goes back as the user had it.
-        self.dockKeeper?.apply(clients: 0).say()
+        self.dockKeeper?.applyNow(clients: 0)
         self.workScreen = synthetic || !appKitLoop ? nil : workScreen
         // The same for the displays: a record a crash left puts them back as the user had them.
         self.workScreen?.apply(virtual: nil).say()
@@ -1322,7 +1323,7 @@ package final class StreamCoordinator {
                 self.privacy.sessions(count)
                 // SessionLock looks once a second while someone watches, and at once as the first comes.
                 SessionLock.shared.devices(count)
-                self.dockKeeper?.apply(clients: count).say()
+                self.dockKeeper?.applyLater(clients: count)
                 if count == 0 { self.stopMacState() } else { self.startMacState() }
                 self.catalog.clientCount = count          // the catalog idles itself at 0
                 // Nobody is watching: stop capturing and encoding. The next client picks afresh.
@@ -5517,7 +5518,7 @@ package final class StreamCoordinator {
         forwardingRuntime?.stop()
         audioPrivacy?.stop()
         microphoneOwner?.restoreMicrophoneForExit()
-        dockKeeper?.apply(clients: 0).say()
+        dockKeeper?.applyNow(clients: 0)
         injector.releaseAll()
         server.goodbyeAll(Goodbye(reason: Goodbye.quit), within: 0.1)
         shuttingDown = true
@@ -6699,7 +6700,7 @@ package final class StreamCoordinator {
         privacy.quit()       // nothing locks this Mac from here on (a wait under way says so)
         darken.quit()        // and its screen is lit at once
         files.quit()
-        dockKeeper?.apply(clients: 0).say()
+        dockKeeper?.applyNow(clients: 0)
         injector.releaseAll()
         restoreFits(keeping: nil)
     }
@@ -7351,7 +7352,7 @@ package final class StreamCoordinator {
                                                         isKeyframe: false, payload: Wire.encode(state)))
                 }
                 // H1: a Dock hidden while a device is connected (the user, System Settings, the OS) is shown again.
-                if tick % 8 == 0, self.catalog.clientCount > 0 { self.dockKeeper?.apply(clients: self.catalog.clientCount).say() }
+                if tick % 8 == 0, self.catalog.clientCount > 0 { self.dockKeeper?.applyLater(clients: self.catalog.clientCount) }
                 tick += 1
                 try? await Task.sleep(nanoseconds: 250_000_000)
             }
@@ -7485,8 +7486,17 @@ package final class StreamCoordinator {
         }
     }
 
-    /// Read only the current user's Dock app tiles; no Dock preference is changed.
+    /// The last `readDockApps`, for every list sent within five seconds of it while no app came or went: LaunchServices
+    /// is asked about each running app, and a reconnect sends several lists before its first picture.
     private func dockApps() -> [AppInfo] {
+        if let last = dockAppsRead, ContinuousClock.now - last.at < .seconds(5) { return last.apps }
+        let apps = readDockApps()
+        dockAppsRead = (.now, apps)
+        return apps
+    }
+
+    /// Read only the current user's Dock app tiles; no Dock preference is changed.
+    private func readDockApps() -> [AppInfo] {
         let snapshot = NSWorkspace.shared.runningApplications.filter { !$0.isTerminated }
         let runningBundleIDs = Set(snapshot.compactMap(\.bundleIdentifier))
         var excluded = Set(snapshot.filter { $0.processIdentifier == WindowCatalog.ownPID ||
@@ -7515,6 +7525,7 @@ package final class StreamCoordinator {
                 center.addObserver(forName: name, object: nil, queue: nil) { [weak self] _ in
                     Task { @MainActor in
                         guard let self, !self.shuttingDown else { return }
+                        self.dockAppsRead = nil
                         self.broadcastList()
                     }
                 }
@@ -7930,7 +7941,7 @@ package final class StreamCoordinator {
         pushFilesContext()       // before it can offer files: its name and its pairing (FileHub)
         // Who this Mac is and how to reach it from afar (kind 18, signed), on both doors, only from
         // a host with an identity. An older device skips it too.
-        if let info = remote?.macInfoMessage() { server.send(info, to: connection) }
+        Task { if let info = await remote?.macInfoMessage() { server.send(info, to: connection) } }
         if audioRouteAuthorized(connection) {
             sendAudioRouteState(audioHardwareRoutes.observe(), to: connection)
         }

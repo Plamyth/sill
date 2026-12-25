@@ -159,5 +159,19 @@ do {
     check(restarted.count == 7 && zip(restarted, restarted.dropFirst()).allSatisfy { $1 - $0 >= DockKeeper.restartGap }, "at most one per gap: \(restarted)")
 }
 
+// Off the main thread, in the order asked: `applyNow` waits for a call the Dock is slow to answer, and `applyLater` does not.
+do {
+    let slow = DispatchSemaphore(value: 0)
+    var log: [String] = [], hidden = true, record: DockKeeper.Record?
+    let keeper = DockKeeper(readAutohide: { hidden },
+                            writeAutohide: { on in if !on { slow.wait() }; hidden = on; log.append("autohide \(on)"); return true },
+                            loadRecord: { record }, storeRecord: { record = $0; return true })
+    keeper.applyLater(clients: 1)
+    check(log.isEmpty, "applyLater does not wait for the Dock")
+    slow.signal()
+    keeper.applyNow(clients: 0)
+    check(log == ["autohide false", "autohide true"] && hidden && record == nil, "the last call wins, after the one before it: \(log)")
+}
+
 print("dock-keeper: \(checks) checks, \(failures) failures")
 exit(failures == 0 ? 0 : 1)

@@ -78,6 +78,19 @@ package struct DockKeeper {
 }
 
 extension DockKeeper {
+    /// One call at a time, in the order asked, off the main thread: the Dock answers late while the displays turn (about
+    /// a second at an iPad's reconnect, 2026-12-25), and the first picture waited for it.
+    private static let line = DispatchQueue(label: "sill.dock-keeper", qos: .userInitiated)
+
+    /// `apply` in its turn, without waiting for the Dock.
+    package func applyLater(clients: Int) {
+        let keeper = self
+        Self.line.async { keeper.apply(clients: clients).say() }
+    }
+
+    /// `apply` after every call before it, waited for: at launch and before the app goes.
+    package func applyNow(clients: Int) { Self.line.sync { apply(clients: clients).say() } }
+
     package static let recordKey = "CCRHostDockAutohideOriginal.v1"
     /// The running Dock's own autohide switch, the one System Settings and the Dock's menu use: the private but long
     /// stable `CoreDockGetAutoHideEnabled`/`CoreDockSetAutoHideEnabled` in ApplicationServices. Writing
