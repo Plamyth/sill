@@ -61,6 +61,7 @@ final class CoordinatorFixture {
     var workScreen: Bool? = nil     // the app's adapter; none here, so the size is not remembered
     var peerStreams: [ObjectIdentifier: PeerFixture] = [:]
     var extendedDesktopEligible: Set<ObjectIdentifier> = []
+    var workScreenDevice: Data?
     var routes: [ObjectIdentifier: Route] = [:]
     var connections: [ObjectIdentifier: NWConnection] = [:]
     var remote: Trust? = Trust()

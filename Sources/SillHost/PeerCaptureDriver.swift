@@ -51,11 +51,16 @@ final class NativePeerCaptureDriver: PeerCaptureDriver {
     private var software = false
     var usesSoftwareEncoder: Bool { software }
     var onStopped: (() -> Void)?
-
+    /// The catalog's last look at a display, when it will do (WindowCatalog.desktopLook).
+    var recentLook: ((CGDirectDisplayID) -> (display: SCDisplay, own: SCRunningApplication)?)?
+    /// The last start did not succeed: the next one is built from a look of its own.
+    private var looksAfresh = false
 
     func resolve(source: StreamSource, display: DisplaySelection?, identity: String?,
                  config: HostConfig, viewport: Viewport?) async throws -> PeerCaptureDescription {
-        guard let content = await WindowCatalog.shareableContent(excludingDesktopWindows: false, onScreenWindowsOnly: false, timeout: 3) else { throw Failure.unavailable }
+        let recent = source == .desktop && !looksAfresh ? display.flatMap { recentLook?($0.displayID) } : nil
+        let content = recent == nil ? await WindowCatalog.shareableContent(excludingDesktopWindows: false, onScreenWindowsOnly: false, timeout: 3) : nil
+        guard recent != nil || content != nil else { throw Failure.unavailable }
         let filter: SCContentFilter
         let screen: SCDisplay?
         let bounds: CGRect
@@ -63,7 +68,7 @@ final class NativePeerCaptureDriver: PeerCaptureDriver {
         let title: String
         switch source {
         case .window(let id):
-            guard let window = content.windows.first(where: { $0.windowID == id }),
+            guard let window = content?.windows.first(where: { $0.windowID == id }),
                   let app = window.owningApplication,
                   WindowCatalog.isShareableWindow(window), window.isOnScreen else { throw Failure.unavailable }
             filter = SCContentFilter(desktopIndependentWindow: window)
@@ -72,11 +77,11 @@ final class NativePeerCaptureDriver: PeerCaptureDriver {
             pid = app.processID
             title = window.title ?? app.applicationName
         case .desktop:
-            guard let display, let item = content.displays.first(where: { $0.displayID == display.displayID }),
+            guard let display, let item = recent?.display ?? content?.displays.first(where: { $0.displayID == display.displayID }),
                   let uuid = CGDisplayCreateUUIDFromDisplayID(display.displayID)?.takeRetainedValue(),
                   let expected = identity,
                   expected == "\(display.displayID)/\(CFUUIDCreateString(nil, uuid) as String)" else { throw Failure.changed }
-            let own = content.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier }
+            let own = recent.map { [$0.own] } ?? content?.applications.filter { $0.processID == ProcessInfo.processInfo.processIdentifier } ?? []
             filter = SCContentFilter(display: item, excludingApplications: own, exceptingWindows: [])
             screen = item
             bounds = item.frame
@@ -134,8 +139,10 @@ final class NativePeerCaptureDriver: PeerCaptureDriver {
         capture.onFrame = { buffer, pts in enc.encode(buffer, pts: pts) }
         encoder = enc
         active = description
+        looksAfresh = true
         try await capture.start(filter: plan.filter, width: description.width, height: description.height,
                                 fps: software ? min(plan.fps, 60) : plan.fps, showsCursor: false, desktopDisplay: plan.display)
+        looksAfresh = false
     }
 
     func stop() async {

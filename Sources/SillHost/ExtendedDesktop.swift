@@ -113,6 +113,16 @@ final class ExtendedDesktop {
         if workRequesters.isEmpty { resource.unwork?() } else if let work = resource.work { Task { @MainActor in _ = await work() } }
     }
 
+    /// The device that had the work screen last is back and will ask for it again: it is brought at once, at the size it
+    /// rests at. The caller releases the device if it does not ask.
+    func welcomeBack(_ requester: ObjectIdentifier) -> Bool {
+        guard kept != nil, let dimensions else { return false }
+        request(requester)
+        setWork(true, for: requester)
+        updateViewport(dimensions, for: requester)
+        return true
+    }
+
     /// Makes the work screen with no device on it, resting, at a size an iPad asked before, so the first iPad to connect
     /// need not wait for a new display (WorkScreenGrace). Nothing while a display is there or being made, or a device is connected.
     func standUp(_ dimensions: Dimensions) {

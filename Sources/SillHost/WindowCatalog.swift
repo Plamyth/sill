@@ -28,6 +28,13 @@ final class WindowCatalog {
         return displays.first { $0.displayID == id && CGDisplayIsActive(id) != 0 }
     }
 
+    /// The display and this process from the last look, while no display has changed since it, for a capture that then
+    /// need not look again. Nil when Sill itself was not in that look: its windows must be left out of every picture.
+    func desktopLook(id: CGDirectDisplayID) -> (display: SCDisplay, own: SCRunningApplication)? {
+        guard let display = display(id: id), display.frame == CGDisplayBounds(id), let own = ownApplication else { return nil }
+        return (display, own)
+    }
+
     private(set) var windows: [SCWindow] = []
     private(set) var infos: [WindowInfo] = []
     private var displays: [SCDisplay] = []
@@ -504,6 +511,17 @@ final class WindowCatalog {
     /// each look afresh, so a capture service that answers again is found at the next try.
     @discardableResult
     func refreshWindows(evenUnanswered: Bool = false) async -> Bool {
+        if evenUnanswered { return await lookOnce(evenUnanswered: true) }
+        return await sharedLook { [weak self] in await self?.lookOnce(evenUnanswered: false) ?? false }
+    }
+
+    private let sharedLook = SharedLook()
+    /// The Mac's displays are being turned, and a look is asked for once they have: one made now is stale when it answers
+    /// and holds up the one that counts.
+    var displaysTurning: () -> Bool = { false }
+
+    private func lookOnce(evenUnanswered: Bool) async -> Bool {
+        guard !displaysTurning() else { return false }
         refreshSeq += 1
         let seq = refreshSeq
         guard let topologyVersion = topology.version else { return false }

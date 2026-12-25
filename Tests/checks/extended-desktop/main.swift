@@ -611,6 +611,32 @@ struct Checks {
             expect(on.displays[0].events.suffix(3) == ["unwork", "recover", "destroy"], "the last device leaving puts the displays back first")
             expect(wd.workRequesters.isEmpty && wd.phase == .idle, "nothing is held after the last device")
 
+            // Through the coordinator: the hello of the iPad that had it brings it; the plain viewports it sends before its
+            // own request take nothing away; giving it up ends the welcome; another iPad's hello brings nothing.
+            let back = Rig(), bc = CoordinatorFixture(back.desktop)
+            back.canWork = true
+            bc.independentStreamsEnabled = true
+            func connect() { bc.connections[aid] = a; bc.routes[aid] = Route(); bc.peerStreams[aid] = PeerFixture(); a.state = .ready }
+            var ask = nativeViewport; ask.extendedDesktopIntent = .request; ask.workScreen = true
+            connect(); bc.receiveHello(Hello(), from: a)
+            await bc.receive(ask, from: a); await online(back.displays[0])
+            bc.disconnect(a)
+            try? await Task.sleep(for: .milliseconds(300)); await settle()
+            connect(); bc.receiveHello(Hello(), from: a); await settle()
+            expect(back.desktop.requesters.isEmpty, "another device's hello brings nothing")
+            bc.disconnect(a)
+            bc.workScreenDevice = Data([1])
+            connect(); bc.receiveHello(Hello(), from: a); await settle()
+            expect(back.desktop.displayID == 100 && back.displays[0].works == 2, "the hello of the iPad that had it brings the work screen")
+            await bc.receive(nativeViewport, from: a); await settle()
+            expect(back.desktop.workRequesters == [aid] && back.displays[0].unworks == 0, "a plain viewport before its request takes nothing away")
+            await bc.receive(ask, from: a); await settle()
+            expect(back.displays.count == 1 && back.displays[0].works == 2 && bc.extendedDesktopViewports[aid] != nil, "its request finds it there")
+            ask.extendedDesktopIntent = .release
+            await bc.receive(ask, from: a)
+            expect(bc.workScreenDevice == nil && back.desktop.requesters.isEmpty, "given up: it is not welcomed next time")
+            bc.disconnect(a); back.desktop.shutdown()
+
             // The grace (WorkScreenGrace): the last iPad leaving its work screen keeps the display and the arrangement; the
             // same iPad coming back takes it with nothing changed; another size puts the displays back and makes a new one.
             let kept = Rig(), kd = kept.desktop
@@ -643,6 +669,16 @@ struct Checks {
             expect(!kd.bringsWorkScreen, "and that it has turned")
             expect(kept.displays.count == 1 && kept.displays[0].works == 2 && kd.displayID == 100 && kept.published.last == .some(100) && kd.holdsWorkScreen,
                    "an iPad much later: the same display, the work screen again")
+            // The iPad that had it is back: its hello is enough, and its own request then changes nothing.
+            kd.release(aid)
+            expect(kd.welcomeBack(aid) && kd.holdsWorkScreen && kept.displays[0].works == 2, "back within the grace: it has it as it is")
+            kd.release(aid)
+            try? await Task.sleep(for: .milliseconds(300)); await settle()
+            expect(kd.restingID == 100 && kd.welcomeBack(aid) && kd.bringsWorkScreen, "back later: it is brought before the iPad asks")
+            await settle()
+            kd.request(aid); kd.setWork(true, for: aid); kd.updateViewport(native, for: aid); await settle()
+            expect(kept.displays.count == 1 && kept.displays[0].works == 3 && kd.displayID == 100 && kd.holdsWorkScreen, "its own request changes nothing")
+            expect(!kd.welcomeBack(bid) && !kd.requesters.contains(bid), "nothing is kept: no one is welcomed")
             // Back while it turns to its rest: it is turned back, and the rest's late end undoes nothing.
             kept.displays[0].blockRest = true
             kd.release(aid)

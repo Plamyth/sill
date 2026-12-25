@@ -167,6 +167,8 @@ package final class StreamCoordinator {
     let stage: VirtualStage
     private lazy var extendedDesktop = ExtendedDesktop(catalog: catalog, workScreen: workScreen)
     private var extendedDesktopEligible: Set<ObjectIdentifier> = []
+    /// The paired iPad that last asked for the work screen, and has not given it up since (ExtendedDesktop.welcomeBack).
+    private var workScreenDevice: Data?
     private var extendedDesktopViewports: [ObjectIdentifier: ExtendedDesktop.Dimensions] = [:]
     /// What the menu bar app shows. Written here, at the moment things happen; never read back.
     package let status: HostStatus
@@ -1019,6 +1021,7 @@ package final class StreamCoordinator {
         }
         catalog.ownedDesktopID = { [weak self] in self?.headlessDisplay?.displayID }
         catalog.onDisplaysChanged = { [weak self] in self?.displaysChanged() }
+        if !synthetic { catalog.displaysTurning = { [weak self] in self?.extendedDesktop.bringsWorkScreen ?? false } }
         stage.onLost = { [weak self] in Task { @MainActor in await self?.stageLost() } }
         // macOS removed Sill's Desktop display on its own (a sleep, display arbitration), in either role: counted gone, and a
         // Desktop that showed it starts again on what is left (SillDisplays already forgot it).
@@ -5411,7 +5414,19 @@ package final class StreamCoordinator {
             return
         }
         extendedDesktopEligible.insert(id)
-        guard !independentStreamsEnabled else { return }
+        guard !independentStreamsEnabled else {
+            // Its own request comes 0.3 to 3.7 s after its hello (2026-12-25), once it has the first list.
+            if let fingerprint = route?.fingerprint, fingerprint == workScreenDevice, !extendedDesktop.requesters.contains(id),
+               extendedDesktop.welcomeBack(id) {
+                Task { @MainActor [weak self] in
+                    try? await Task.sleep(for: .seconds(10))
+                    guard let self, self.extendedDesktopViewports[id] == nil, self.extendedDesktopEligible.contains(id) else { return }
+                    print("Work screen: the iPad did not ask for it after all.")
+                    self.extendedDesktop.release(id)
+                }
+            }
+            return
+        }
         extendedDesktop.request(id)
         if let dimensions = extendedDesktopViewports[id] {
             extendedDesktop.setWork(dimensions.work, for: id)
@@ -5432,6 +5447,7 @@ package final class StreamCoordinator {
         if viewport.extendedDesktopIntent == .release {
             extendedDesktop.release(id)
             extendedDesktopViewports[id] = nil
+            if routes[id]?.fingerprint == workScreenDevice { workScreenDevice = nil }
             return
         }
         if viewport.extendedDesktopIntent == .request {
@@ -5442,12 +5458,14 @@ package final class StreamCoordinator {
             extendedDesktop.request(id)
             if extendedDesktopViewports[id] == nil { extendedDesktopViewports[id] = dimensions }
         }
-        guard !independentStreamsEnabled || extendedDesktop.requesters.contains(id),
+        // An iPad welcomed back (requestExtendedDesktop) sends plain viewports before its own request.
+        guard !independentStreamsEnabled || (extendedDesktop.requesters.contains(id) && extendedDesktopViewports[id] != nil),
               let dimensions = extendedDesktopViewports[id] ?? ExtendedDesktop.Dimensions(viewport: viewport) else { return }
         extendedDesktopViewports[id] = dimensions
         extendedDesktop.setWork(viewport.workScreen == true, for: id)
         extendedDesktop.updateViewport(dimensions, for: id)
         if workScreen != nil, viewport.workScreen == true, extendedDesktop.requesters.contains(id) {
+            workScreenDevice = routes[id]?.fingerprint
             let size = WorkScreenGrace.record(CGSize(width: dimensions.widthPt, height: dimensions.heightPt))
             if UserDefaults.standard.string(forKey: WorkScreenGrace.sizeKey) != size {
                 UserDefaults.standard.set(size, forKey: WorkScreenGrace.sizeKey)
@@ -8139,7 +8157,9 @@ extension StreamCoordinator {
         guard !shuttingDown, routes[id] != nil, peerStreams[id] == nil,
               await server.enablePeerVideo(for: connection),
               !shuttingDown, routes[id] != nil, connection.state == .ready else { return false }
-        let lane = PeerStreamSession(driver: peerDriverFactory?() ?? NativePeerCaptureDriver(), configuration: { [weak self] in
+        let native = NativePeerCaptureDriver()
+        native.recentLook = { [weak self] in self?.catalog.desktopLook(id: $0) }
+        let lane = PeerStreamSession(driver: peerDriverFactory?() ?? native, configuration: { [weak self] in
             guard let self else { return .standard }
             var value = self.target
             let quality = value.effective(away: self.routes[id]?.isAway == true)
