@@ -164,7 +164,7 @@ do {
     let slow = DispatchSemaphore(value: 0)
     var log: [String] = [], hidden = true, record: DockKeeper.Record?
     let keeper = DockKeeper(readAutohide: { hidden },
-                            writeAutohide: { on in if !on { slow.wait() }; hidden = on; log.append("autohide \(on)"); return true },
+                            writeAutohide: { on in if !on { _ = slow.wait(timeout: .now() + 2) }; hidden = on; log.append("autohide \(on)"); return true },
                             loadRecord: { record }, storeRecord: { record = $0; return true })
     keeper.applyLater(clients: 1)
     check(log.isEmpty, "applyLater does not wait for the Dock")
