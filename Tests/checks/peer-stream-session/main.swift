@@ -213,6 +213,35 @@ struct Checks {
               "a start that never answers is tried a bounded number of times, then reported; starts=\(deadDriver.starts)")
         await dead.close()
 
+        // The built-in panel starts to mirror the work screen (2026-12-25): a lane that asked for the panel, or shows it,
+        // goes on with the display that shows the same, without using up its tries; with none it is as before.
+        var layout = DisplayInventory()
+        layout.update([DisplayInfo(id: 1, name: "패널", width: 800, height: 600, isMain: true)], signatures: ["panel/rect"])
+        var shown: UInt32?
+        let movedDriver = FakeCapture()
+        let moved = PeerStreamSession(driver: movedDriver, configuration: { .standard }, inventory: { layout }, startRetryDelay: .milliseconds(50))
+        moved.standIn = { $0 == 1 ? shown : nil }
+        movedDriver.suspendResolve = true
+        moved.selectDisplay(DisplaySelection(displayID: 1, inventoryID: layout.revision!, origin: .automatic)); await settle()
+        layout.invalidate()
+        layout.update([DisplayInfo(id: 15, name: "작업 화면", width: 800, height: 600, isMain: true, role: "ipadExtendedDesktop")], signatures: ["work/rect"])
+        movedDriver.suspendResolve = false
+        movedDriver.resolveGate?.resume(); movedDriver.resolveGate = nil; await settle()
+        check(moved.epoch == nil && moved.state.failure == nil, "not listed yet: it waits")
+        shown = 15
+        try? await Task.sleep(for: .milliseconds(120)); await settle()
+        check(moved.epoch != nil && moved.currentDisplayID == 15 && moved.state.failure == nil, "listed: it streams the display that shows the same, now \(String(describing: moved.currentDisplayID))")
+        layout.invalidate()
+        layout.update([DisplayInfo(id: 1, name: "패널", width: 800, height: 600, isMain: true)], signatures: ["panel/rect"])
+        moved.standIn = { $0 == 15 ? 1 : nil }
+        moved.catalogChanged(); for _ in 0..<5 { await settle() }
+        check(moved.epoch != nil && moved.currentDisplayID == 1, "the work screen gone to rest: the Mac's own display, now \(String(describing: moved.currentDisplayID))")
+        layout.invalidate()
+        layout.update([DisplayInfo(id: 3, name: "다른 화면", width: 800, height: 600, isMain: true)], signatures: ["other/rect"])
+        moved.catalogChanged(); for _ in 0..<5 { await settle() }
+        check(moved.epoch == nil && moved.source == .none, "no display stands in: nothing is picked for the device")
+        await moved.close()
+
         var latestConfig = HostConfig.standard
         let pendingDriver = FakeCapture()
         pendingDriver.suspendResolve = true

@@ -8152,6 +8152,7 @@ extension StreamCoordinator {
             return self.catalog.displayInventory.visibleToPeer(virtualDesktop: self.virtualDesktopOwner == id && self.catalog.virtualDesktopStop)
         })
         lane.supportsScopedInput = peerHelloCaps[id] == true
+        lane.standIn = { [weak self] in self?.displayStandingIn(for: $0) }
         peerStreams[id] = lane
         let mirror = MenuMirror(server: server, reader: peerMenuReader)
         peerMenus[id] = mirror
@@ -8376,6 +8377,16 @@ extension StreamCoordinator {
               app.processIdentifier != WindowCatalog.ownPID,
               !WindowCatalog.isPrivateApplication(app.bundleIdentifier ?? "") else { return nil }
         return MenuMirror.Target(pid: app.processIdentifier, app: app.localizedName ?? "Mac 앱", bundleID: app.bundleIdentifier)
+    }
+
+    /// PeerStreamSession.standIn: the display to capture once `id` cannot be, by how the work screen stands now.
+    private func displayStandingIn(for id: UInt32) -> UInt32? {
+        guard catalog.displayInventory.revision != nil else { return nil }
+        let infos = catalog.displayInventory.infos
+        let master = CGDisplayMirrorsDisplay(id)
+        if master != kCGNullDirectDisplay { return infos.contains { $0.id == master } ? master : nil }
+        guard id == extendedDesktop.restingID else { return nil }
+        return infos.first { $0.isMain && $0.role == nil }?.id
     }
 
     private func pollPeerStreams() {

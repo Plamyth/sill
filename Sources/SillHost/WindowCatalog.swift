@@ -626,7 +626,10 @@ final class WindowCatalog {
             let uuid = CGDisplayCreateUUIDFromDisplayID(display.displayID)?.takeRetainedValue()
             return "\(uuid.map { CFUUIDCreateString(nil, $0) as String } ?? "")/\(display.frame)"
         }
-        if displayInventory.update(infos, signatures: signatures) { onDisplaysChanged?() }
+        if displayInventory.update(infos, signatures: signatures) {
+            print("Catalog: displays \(infos.map { "\($0.id)\($0.isMain ? " main" : "")\($0.role.map { " " + $0 } ?? "")" }.joined(separator: ", ")).")
+            onDisplaysChanged?()
+        }
     }
 
     static func admitsDisplay(id: UInt32, active: Bool, sillVirtual: Bool, physical: Bool, ownedID: UInt32?) -> Bool {

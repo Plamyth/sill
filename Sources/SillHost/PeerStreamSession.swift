@@ -40,6 +40,9 @@ final class PeerStreamSession {
     var supportsScopedInput = false
     var onChanged: (() -> Void)?
     var onScopeInvalidated: (() -> Void)?
+    /// The listed display that shows what this one showed, once this one can no longer be captured: the work screen while
+    /// the built-in panel mirrors it, the Mac's own main display once the work screen rests.
+    var standIn: ((UInt32) -> UInt32?)?
     var prepare: ((VideoEpoch, SourcePublicationAdmission) -> Void)?
     var commit: ((VideoEpoch, SourcePublicationAdmission, @escaping () -> Void) -> Void)?
     var output: ((StreamMessage, UUID) -> Void)?
@@ -198,10 +201,15 @@ final class PeerStreamSession {
                     desired = ticket
                     continue
                 }
+                if followStandIn(for: ticket.display) { continue }
                 if stoppedCapture != attempt, startRetries < Self.startRetryLimit {
                     startRetries += 1
-                    print("Peer stream: \(ticket.source) did not start (\(error)); trying again (\(startRetries) of \(Self.startRetryLimit)).")
-                    try? await Task.sleep(for: startRetryDelay)
+                    print("Peer stream: \(ticket.source) \(ticket.display.map { "\($0.displayID) " } ?? "")did not start (\(error)); trying again (\(startRetries) of \(Self.startRetryLimit)).")
+                    // The display that stands in may be listed any moment.
+                    for _ in 0..<10 where desired == nil && state.isCurrent(ticket) {
+                        try? await Task.sleep(for: startRetryDelay / 10)
+                        if followStandIn(for: ticket.display) { break }
+                    }
                     if desired == nil, state.isCurrent(ticket) { desired = ticket }
                     continue
                 }
@@ -210,6 +218,14 @@ final class PeerStreamSession {
                 onChanged?()
             }
         }
+    }
+
+    /// Selects the display that stands in for `display` when there is one; false changes nothing.
+    private func followStandIn(for display: DisplaySelection?) -> Bool {
+        guard let id = display?.displayID, let other = standIn?(id), other != id, let revision = inventory().revision else { return false }
+        print("Peer stream: display \(other) shows what display \(id) did; streaming it.")
+        select(source: .desktop, display: DisplaySelection(displayID: other, inventoryID: revision), origin: nil, revision: nil)
+        return desired != nil
     }
 
     func updateViewport(_ value: Viewport) {
@@ -248,6 +264,7 @@ final class PeerStreamSession {
         let snapshot = inventory()
         guard snapshot.revision != nil else { return }
         if let id = currentDisplayID, snapshot.identity(of: id) != displayIdentity {
+            if followStandIn(for: state.display) { return }
             select(SourceRequest(source: .none, origin: .human))
             return
         }

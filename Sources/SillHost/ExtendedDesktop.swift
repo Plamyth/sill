@@ -92,6 +92,9 @@ final class ExtendedDesktop {
 
     var displayID: UInt32? { phase == .ready && kept != .resting ? resource?.id : nil }
 
+    /// The work screen while it rests: online, and no source for a device.
+    var restingID: UInt32? { kept == .resting ? resource?.id : nil }
+
     func request(_ requester: ObjectIdentifier) {
         guard phase != .shutdown else { return }
         requesters.insert(requester)
