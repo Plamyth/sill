@@ -2418,6 +2418,9 @@ final class StreamClient: ObservableObject {
             if isSecondaryScene, link.connection !== newValue { secondarySelection = nil; secondaryPendingAck = nil }
             #endif
             if link.connection !== newValue {
+                #if os(iOS)
+                cancelVoiceCommand()
+                #endif
                 revokeMenuRequests()
                 cancelApplicationActivation(clearCatalog: true)
                 applicationActivationCapability = nil
@@ -2501,6 +2504,9 @@ final class StreamClient: ObservableObject {
     private var visionInputPermit: UUID? {
         didSet {
             guard oldValue != visionInputPermit else { return }
+            #if os(iOS)
+            if voiceTarget != nil { cancelVoiceCommand() }
+            #endif
             if visionInputPermit == nil { palm = PenStrokes.Palm() }
             if globalWindowFocusToken != nil { globalWindowFocusToken = UUID() }
             revokeMenuRequests()
@@ -8510,6 +8516,18 @@ final class StreamClient: ObservableObject {
                     self.receiveClipboard(clip)
                 }
             }
+        #if os(iOS)
+        case .skyfallResult:
+            guard data.count <= StreamMessage.hostPayloadLimit(for: .skyfallResult),
+                  let reply = Wire.decode(SkyfallReply.self, from: data) else { return }
+            DispatchQueue.main.async { [weak self] in
+                guard let self, self.connection === peer, self.voiceID == reply.requestID,
+                      self.voicePhase == .waiting else { return }
+                self.cancelVoiceCommand(reply.message.isEmpty
+                    ? (reply.ok ? "Skyfall에 전달했습니다." : "음성 명령을 처리하지 못했습니다.")
+                    : String(reply.message.prefix(120)))
+            }
+        #endif
         case .applicationActivationResult:
             guard data.count <= ApplicationActivationResult.maximumPayload,
                   let result = Wire.decode(ApplicationActivationResult.self, from: data) else { return }
@@ -9007,6 +9025,122 @@ extension StreamClient {
             break
         }
     }
+
+    #if os(iOS)
+    enum VoicePhase { case idle, starting, listening, waiting }
+    @Published private(set) var voicePhase: VoicePhase = .idle
+    private var voiceID: UUID?
+    private var voiceTarget: MenuTarget?
+    private var voiceAudio = SkyfallUtterance()
+    private var voiceCapture: IPadMicrophoneCapture?
+    private var voiceTimeout: DispatchWorkItem?
+    private var voiceSubmission: SessionLink.Submission?
+
+    private struct SkyfallReply: Decodable {
+        let requestID: UUID
+        let ok: Bool
+        let message: String
+    }
+
+    @MainActor
+    func startVoiceCommand() async {
+        guard voicePhase == .idle else { return }
+        guard interactivePrimaryTarget != nil, !lockView, let target = captureMenuTarget() else {
+            showGlobalWindowFocusFeedback("연결된 Mac 화면에서 음성 명령을 시작해 주세요.")
+            return
+        }
+        let id = UUID()
+        voiceID = id
+        voicePhase = .starting
+        let allowed = await AVCaptureDevice.requestAccess(for: .audio)
+        guard voiceID == id else { return }
+        guard allowed else { cancelVoiceCommand("설정에서 CCR Sill의 마이크를 허용해 주세요."); return }
+        guard target == captureMenuTarget(), !lockView else {
+            cancelVoiceCommand("화면이 바뀌었습니다. 음성을 다시 눌러 주세요.")
+            return
+        }
+        voiceTarget = target
+        let capture = IPadMicrophoneCapture()
+        voiceCapture = capture
+        do {
+            try await capture.start(sampleRate: SkyfallUtterance.rate) { [weak self] frames in
+                DispatchQueue.main.async { self?.hear(frames, id: id) }
+            }
+            guard voiceID == id else { return }
+            voicePhase = .listening
+            setVoiceTimeout(id, seconds: 12, message: "녹음 시간이 지났습니다. 짧게 다시 말해 주세요.")
+        } catch {
+            if voiceID == id { cancelVoiceCommand(error.localizedDescription) }
+        }
+    }
+
+    private func hear(_ frames: [IPadMicrophonePCMFrame], id: UUID) {
+        guard voiceID == id, voicePhase == .listening else { return }
+        guard !lockView, voiceTarget == captureMenuTarget() else { cancelVoiceCommand(); return }
+        for frame in frames {
+            switch voiceAudio.append(frame) {
+            case .listening: continue
+            case .pause: finishVoiceCommand(); return
+            case .limit: cancelVoiceCommand("명령이 너무 깁니다. 짧게 다시 말해 주세요."); return
+            }
+        }
+    }
+
+    func finishVoiceCommand() {
+        guard voicePhase == .listening, let id = voiceID, let target = voiceTarget else { return }
+        do { try voiceCapture?.stop() }
+        catch { cancelVoiceCommand(error.localizedDescription); return }
+        voiceCapture = nil
+        guard let audio = voiceAudio.payload(id: id) else {
+            cancelVoiceCommand("목소리가 너무 짧습니다. 다시 말해 주세요.")
+            return
+        }
+        guard !lockView, target == captureMenuTarget(), interactivePrimaryTarget != nil else {
+            cancelVoiceCommand("화면이 바뀌어 음성을 보내지 않았습니다.")
+            return
+        }
+        voiceAudio = SkyfallUtterance()
+        voicePhase = .waiting
+        let submission = SessionLink.Submission { [weak self] result in
+            guard let self, self.voiceID == id, result == .cancelled else { return }
+            self.cancelVoiceCommand("음성을 보내지 못했습니다.")
+        }
+        voiceSubmission = submission
+        let bytes = StreamMessage(kind: .skyfallAudio, timestamp: Date().timeIntervalSince1970,
+                                  isKeyframe: false, payload: audio).serialized()
+        let link = self.link
+        queue.async {
+            link.send(bytes, onlyOn: target.peer, permit: target.permit, submission: submission)
+        }
+        setVoiceTimeout(id, seconds: 20, message: "Skyfall 응답이 없습니다. Mac에서 결과를 확인해 주세요.")
+    }
+
+    private func setVoiceTimeout(_ id: UUID, seconds: Double, message: String) {
+        voiceTimeout?.cancel()
+        let timeout = DispatchWorkItem { [weak self] in
+            guard self?.voiceID == id else { return }
+            self?.cancelVoiceCommand(message)
+        }
+        voiceTimeout = timeout
+        DispatchQueue.main.asyncAfter(deadline: .now() + seconds, execute: timeout)
+    }
+
+    func cancelVoiceCommand(_ message: String? = nil) {
+        guard voiceID != nil else { return }
+        voiceID = nil
+        voiceTarget = nil
+        voiceTimeout?.cancel()
+        voiceTimeout = nil
+        if let voiceSubmission { link.cancel(voiceSubmission) }
+        voiceSubmission = nil
+        voiceAudio = SkyfallUtterance()
+        voicePhase = .idle
+        defer { voiceCapture = nil }
+        do { try voiceCapture?.stop() }
+        catch { showGlobalWindowFocusFeedback(error.localizedDescription); return }
+        if let message { showGlobalWindowFocusFeedback(message) }
+    }
+    #endif
 
     private func captureMenuTarget() -> MenuTarget? {
         #if os(iOS)

@@ -173,6 +173,7 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
     var currentPermit: () -> UUID? = { nil }
     var captureInputSender: (() -> (InputEvent) -> Void)?
     private var recognizerInputs: [ObjectIdentifier: (InputEvent) -> Void] = [:]
+    private var lastStrokeMove: TimeInterval = 0
     private var dragSender: ((InputEvent) -> Void)?
     private var previousTap: UUID?
     private var landingPermit: UUID?
@@ -604,6 +605,7 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
                 previousTap == landingPermit && landingPermit == currentPermit()
             previousTap = nil
             dragSender = sender(for: tracker)
+            lastStrokeMove = ProcessInfo.processInfo.systemUptime
             stroke.begin(at: start, followsTap: follows)
         case .changed:
             if trackerDriving { applyStroke(stroke.move(to: tracker.location(in: self))) }
@@ -634,7 +636,11 @@ final class TrackpadSurface: UIView, UIGestureRecognizerDelegate {
                 pressModifiers(using: send)
                 send(.pointer(.leftDown, x: cursor.x, y: cursor.y))
             case .move(let delta):
-                moveCursor(dx: delta.x, dy: delta.y, using: send)
+                let now = ProcessInfo.processInfo.systemUptime
+                let step = UIDevice.current.userInterfaceIdiom == .pad
+                    ? PadStroke.precisionStep(delta, elapsed: now - lastStrokeMove) : delta
+                lastStrokeMove = now
+                moveCursor(dx: step.x, dy: step.y, using: send)
             case .release:
                 send(.pointer(.leftUp, x: cursor.x, y: cursor.y))
                 releaseModifiers(using: send)

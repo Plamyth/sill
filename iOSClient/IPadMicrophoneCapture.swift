@@ -337,7 +337,7 @@ final class IPadMicrophoneCapture {
     /// `emitBatch` runs on the conversion queue. Its owner must fence the exact peer and grant again
     /// before sending; a stopped capture never calls it after `stop()` returns.
     @MainActor
-    func start(emitBatch: @escaping @Sendable ([IPadMicrophonePCMFrame]) -> Void) async throws {
+    func start(sampleRate: Int = IPadMicrophonePCM.sampleRate, emitBatch: @escaping @Sendable ([IPadMicrophonePCMFrame]) -> Void) async throws {
         guard engine == nil, !starting else { throw CaptureError.alreadyRunning }
         starting = true
         let began = DispatchTime.now().uptimeNanoseconds
@@ -361,7 +361,7 @@ final class IPadMicrophoneCapture {
             guard format.sampleRate > 0, format.channelCount > 0 else {
                 throw CaptureError.unavailableFormat
             }
-            guard let captureID = worker.beginBatch(inputFormat: format, diagnostics: diagnostics, emit: emitBatch) else {
+            guard let captureID = worker.beginBatch(inputFormat: format, sampleRate: sampleRate, diagnostics: diagnostics, emit: emitBatch) else {
                 throw CaptureError.conversionUnavailable
             }
             input.installTap(onBus: 0, bufferSize: 960, format: format) { [worker, diagnostics] buffer, _ in
@@ -415,12 +415,12 @@ final class IPadMicrophoneConversionWorker: @unchecked Sendable {
         beginBatch(inputFormat: inputFormat, continuingStream: continuingStream) { batch in batch.forEach(emit) }
     }
 
-    func beginBatch(inputFormat: AVAudioFormat, continuingStream: Bool = false,
+    func beginBatch(inputFormat: AVAudioFormat, sampleRate: Int = IPadMicrophonePCM.sampleRate, continuingStream: Bool = false,
                     diagnostics: IPadMicrophoneDiagnostics.Attempt? = nil, emit: @escaping @Sendable ([IPadMicrophonePCMFrame]) -> Void) -> UUID? {
         guard inputFormat.sampleRate.isFinite, (Double(IPadMicrophonePCM.minimumInputRate)...Double(IPadMicrophonePCM.maximumInputRate)).contains(inputFormat.sampleRate),
               (1...8).contains(inputFormat.channelCount),
               let output = AVAudioFormat(commonFormat: .pcmFormatFloat32,
-                                         sampleRate: Double(IPadMicrophonePCM.sampleRate),
+                                         sampleRate: Double(sampleRate),
                                          channels: 1, interleaved: false),
               let converter = AVAudioConverter(from: inputFormat, to: output) else { return nil }
         let captureID = UUID()

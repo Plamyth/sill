@@ -70,6 +70,9 @@ check(abs(TouchHold.decayPerTick(rate: 60) - 0.9672) < 0.001, "about 0.967 a tic
 // MARK: Two taps, one double click
 
 do {
+    check(TapSnap.aim(landing: p0, lift: CGPoint(x: 108, y: 96)) == CGPoint(x: 102, y: 99), "a rolling fingertip clicks near touchdown")
+    check(TapSnap.aim(landing: nil, lift: p0) == p0, "a tap from the letterbox keeps the valid lift")
+    check(TapSnap.aim(landing: .zero, lift: p0) == p0, "never reuse a distant landing")
     var t = TapSnap()
     let a = CGPoint(x: 300, y: 200)
     check(t.place(a, at: 10) == a, "a first tap goes where it lands")

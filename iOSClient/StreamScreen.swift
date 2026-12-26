@@ -786,7 +786,18 @@ struct StreamScreen: View {
         }
         .background(Color.black)
         .overlay(alignment: .top) {
-            if let message = client.globalWindowFocusFeedback {
+            if client.voicePhase == .listening {
+                HStack(spacing: 16) {
+                    Button("취소") { client.cancelVoiceCommand() }.frame(minHeight: 44)
+                    Label("듣는 중", systemImage: "waveform").foregroundStyle(.red)
+                    Button("완료") { client.finishVoiceCommand() }.frame(minHeight: 44)
+                }
+                .padding(.horizontal, 18)
+                .background(.regularMaterial, in: Capsule())
+                .padding(.top, 8)
+            } else if client.voicePhase == .waiting {
+                LinkLineView(text: "Skyfall 응답 대기 중", lines: 1).allowsHitTesting(false)
+            } else if let message = client.globalWindowFocusFeedback {
                 LinkLineView(text: message, lines: 2)
                     .accessibilityAddTraits(.updatesFrequently)
                     .allowsHitTesting(false)
@@ -826,6 +837,7 @@ struct StreamScreen: View {
         .onChange(of: scenePhase) { _, phase in
             // A gesture cut short by a scene change never ends: put the transient UI away.
             if phase != .active {
+                if phase == .background || client.voicePhase != .starting { client.cancelVoiceCommand() }
                 windowMenu = nil
                 menuOpen = false
                 displayMenuOpen = false
@@ -838,6 +850,9 @@ struct StreamScreen: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)
             .receive(on: RunLoop.main)) { note in
+            if (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue == AVAudioSession.InterruptionType.began.rawValue {
+                client.cancelVoiceCommand()
+            }
             guard !client.isSecondaryScene, !client.workspaceWindowsManaged else { return }
             let kind = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? NSNumber)?.uintValue
             if kind == AVAudioSession.InterruptionType.began.rawValue {
@@ -981,6 +996,7 @@ struct StreamScreen: View {
         // The session is over: a decision still waiting out its beat must not land in the next
         // session's `client.tourSession`.
         .onDisappear {
+            client.cancelVoiceCommand()
             tourWait?.cancel()
             tourWait = nil
             // The proxy holds this closure, and the closure this screen (and so the proxy): let it go.
@@ -2357,7 +2373,7 @@ struct StreamScreen: View {
         // The book pose (docs/iphone-duo-plan.md, (a)): nothing on the fold's band; elsewhere as before.
         let (bar, stripWidth) = plain.clearing(fold, width: width)
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
-        let layout = IPadToolbarLayout(width: width - 2 * bar.padding, baseButtons: 4,
+        let layout = IPadToolbarLayout(width: width - 2 * bar.padding, baseButtons: isPad ? 5 : 4,
                                       buttonWidth: bar.buttonWidth, gap: bar.gap, thumbWidth: bar.thumbWidth,
                                       isPad: isPad, hasMenus: client.menus.hasMenus)
         return VStack(spacing: 0) {
@@ -2930,6 +2946,30 @@ private struct IPadWorkspaceMenuTrigger: UIViewRepresentable {
     }
 }
 
+struct SkyfallButton: View {
+    @ObservedObject var client: StreamClient
+    let width: CGFloat
+    let height: CGFloat
+
+    var body: some View {
+        let live = client.voicePhase == .listening
+        BarButton(open: live, width: width, height: height,
+                  accessibilityLabel: live ? "녹음을 끝내고 Skyfall로 보내기" : "Skyfall 음성 명령",
+                  action: {
+                      if live { client.finishVoiceCommand() }
+                      else { Task { await client.startVoiceCommand() } }
+                  }) {
+            VStack(spacing: 4) {
+                Image(systemName: live ? "stop.circle.fill" : "mic.fill").font(.system(size: 21))
+                Text(live ? "완료" : "음성").font(.system(size: 11, weight: .medium))
+            }
+            .foregroundStyle(live ? Palette.accent : Palette.text)
+        }
+        .accessibilityIdentifier("skyfallVoice")
+        .disabled(client.isSecondaryScene || client.voicePhase == .waiting || client.voicePhase == .starting)
+    }
+}
+
 private struct TopBar: View {
     @ObservedObject var client: StreamClient
     let metrics: BarMetrics
@@ -2987,6 +3027,10 @@ private struct TopBar: View {
                 MacMenuButton(client: client, width: buttonWidth, height: metrics.buttonHeight,
                               spacing: metrics.buttonSpacing, onOpen: menusOpened, onClose: menusClosed)
                     .transition(.opacity)
+            }
+
+            if UIDevice.current.userInterfaceIdiom == .pad {
+                SkyfallButton(client: client, width: buttonWidth, height: metrics.buttonHeight)
             }
 
             if workspaceInline {

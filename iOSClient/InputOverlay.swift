@@ -251,6 +251,7 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
     private let onIPad = UIDevice.current.userInterfaceIdiom == .pad
     /// Two taps the Mac should count as a double click go out at one place (TapSnap, row 3).
     private var tapSnap = TapSnap()
+    private var tapLanding: CGPoint?
     /// An iPad's fingers by count (FingerMap): its double pinch's clock.
     private var fingerMap = FingerMap()
     /// A pinch going out as zoom keys (PadPinch): its steps so far, and whether its began went.
@@ -527,7 +528,10 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         let send = sender(for: gesture)
         recognizerInputs.removeValue(forKey: ObjectIdentifier(gesture))
         let point = gesture.location(in: self)
-        tap(at: onIPad ? tapSnap.place(point, at: ProcessInfo.processInfo.systemUptime) : point, using: send)
+        guard onIPad else { tap(at: point, using: send); return }
+        guard normalized(point, clamped: false) != nil else { return }
+        let aim = TapSnap.aim(landing: tapLanding, lift: point)
+        tap(at: tapSnap.place(aim, at: ProcessInfo.processInfo.systemUptime), using: send)
     }
 
     /// Two fingers tapped twice (an iPad): the trackpad's smart zoom where they are (SmartZoom). A Mac that takes
@@ -1158,6 +1162,11 @@ final class InputOverlayView: UIView, UITextInput, UIGestureRecognizerDelegate {
         // A finger along the Mac's Dock is this view's own touch (`touchesBegan`), never a tap, a hold or a scroll.
         if touch.type == .direct, dockScrub?.touch === touch || landsOnDock(touch) { return false }
         if gestureRecognizer.numberOfTouches == 0 {
+            if onIPad, let tap = gestureRecognizer as? UITapGestureRecognizer,
+               tap.numberOfTouchesRequired == 1, tap.numberOfTapsRequired == 1 {
+                let point = touch.location(in: self)
+                tapLanding = normalized(point, clamped: false) == nil ? nil : point
+            }
             recognizerInputs[ObjectIdentifier(gestureRecognizer)] = capturedSender()
         }
         return true

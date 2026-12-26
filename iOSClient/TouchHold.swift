@@ -144,6 +144,11 @@ struct TapSnap {
     /// A finger's spread on glass: what two taps on one word or one icon miss each other by.
     static let snap: CGFloat = 16
 
+    static func aim(landing: CGPoint?, lift: CGPoint) -> CGPoint {
+        guard let landing, hypot(lift.x - landing.x, lift.y - landing.y) <= TouchHold.moveSlop else { return lift }
+        return CGPoint(x: landing.x + (lift.x - landing.x) * 0.25, y: landing.y + (lift.y - landing.y) * 0.25)
+    }
+
     private var last: (point: CGPoint, at: TimeInterval)?
 
     /// Where a tap at `point`, recognized at `time`, goes out.

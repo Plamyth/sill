@@ -139,6 +139,8 @@ public enum StreamMessageKind: UInt8 {
     case configuredCraftActionControl = 225
     case configuredCraftActionState = 226
     case activateApplication = 227 // paired device → host; preserves the capture selection
+    case skyfallResult = 230
+    case skyfallAudio = 231
     case applicationActivationResult = 228 // host → device; matching request only
     // A hovering Pencil's pointer over an app's own cursor (Viewport.swift's CursorKind). 50, not the 46 it was
     // written with: 46 is held for the camera, 48 for the microphone and 49 for files (2026-11-18, the plans'
@@ -221,6 +223,8 @@ public struct StreamMessage {
 
     public static func clientPayloadLimit(for kind: StreamMessageKind) -> Int {
         switch kind {
+        case .skyfallAudio: return 384_036
+        case .skyfallResult: return -1
         case .activateApplication: return ActivateApplication.maximumPayload
         case .applicationActivationResult: return -1
         case .microphoneControl: return 2048
@@ -245,6 +249,8 @@ public struct StreamMessage {
 
     public static func hostPayloadLimit(for kind: StreamMessageKind) -> Int {
         switch kind {
+        case .skyfallResult: return 2048
+        case .skyfallAudio: return -1
         case .applicationActivationResult: return ApplicationActivationResult.maximumPayload
         case .activateApplication: return -1
         case .sentryReturnState: return SentryReturnState.maximumPayload

@@ -428,7 +428,7 @@ struct PortraitStreamScreen: View {
     /// Keyboard button (it is in the key row). `width`: the bar's row.
     private func windowBar(width: CGFloat) -> some View {
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
-        let layout = IPadToolbarLayout(width: width, baseButtons: closeMenu == nil ? 3 : 4, buttonWidth: metrics.buttonWidth,
+        let layout = IPadToolbarLayout(width: width, baseButtons: (closeMenu == nil ? 3 : 4) + (isPad ? 1 : 0), buttonWidth: metrics.buttonWidth,
                                       gap: 12, thumbWidth: metrics.thumbWidth,
                                       isPad: isPad, hasMenus: client.menus.hasMenus)
         return HStack(spacing: 12) {
@@ -444,6 +444,10 @@ struct PortraitStreamScreen: View {
                               radius: metrics.buttonRadius, iconSize: metrics.buttonIcon, spacing: metrics.buttonSpacing,
                               onOpen: menusOpened, onClose: menusClosed)
                     .transition(.opacity)
+            }
+
+            if isPad {
+                SkyfallButton(client: client, width: layout.buttonWidth, height: metrics.buttonHeight)
             }
 
             if layout.workspaceInline {
