@@ -30,6 +30,13 @@ import Foundation
 ///
 /// Pure: Foundation and CoreGraphics, checked on its own with swiftc (Tests/checks/capture-scale).
 enum CaptureScale {
+    // Keep both axes sharp even if the viewer fills a wider panel. Leave input in Mac points.
+    static func forPanel(_ scale: CGFloat, source: CGSize, panel: CGSize) -> CGFloat {
+        guard panel.width.isFinite, panel.height.isFinite, panel.width > 0, panel.height > 0,
+              source.width > 0, source.height > 0 else { return scale }
+        return min(scale, max(panel.width / source.width, panel.height / source.height))
+    }
+
     /// The scale of Sill's own virtual display, which VirtualStage makes at 2x (HiDPI): what a staged
     /// window's capture is held to, decided before the display exists. macOS kept it at 2x for every
     /// size but one with both sides under 800 points, five times in Sill.log an 800×832-point display at

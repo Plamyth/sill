@@ -611,6 +611,7 @@ package final class StreamCoordinator {
     private let tabletRotation: TabletRotation?
     private let tabletVoice = TabletVoice()
     private var tablets = Set<ObjectIdentifier>()
+    private var kznDisplays = Set<ObjectIdentifier>()
     /// Each admitted connection’s route from the server.
     private var routes: [ObjectIdentifier: ClientRoute] = [:]
     /// Connections the Mac no longer serves (StreamServer.closeSessions: a pairing removed, Remote
@@ -1492,6 +1493,7 @@ package final class StreamCoordinator {
                 if let lane = self.peerStreams[id] { lane.supportsScopedInput = hello.sourceInput == 1 }
                 if TabletRotation.matches(name), self.isTrustedTabletConnection(connection) {
                     self.tablets.insert(id)
+                    if name.hasPrefix("CCR Android (") { self.kznDisplays.insert(id) }
                     self.tabletRotation?.update(connected: true)
                 }
                 self.requestExtendedDesktop(for: connection, hello: hello)
@@ -4458,6 +4460,7 @@ package final class StreamCoordinator {
 
     private func tabletLeft(_ id: ObjectIdentifier) {
         guard tablets.remove(id) != nil else { return }
+        kznDisplays.remove(id)
         tabletVoice.cancel(id)
         tabletRotation?.update(connected: !tablets.isEmpty)
     }
@@ -8226,6 +8229,7 @@ extension StreamCoordinator {
               await server.enablePeerVideo(for: connection),
               !shuttingDown, routes[id] != nil, connection.state == .ready else { return false }
         let native = NativePeerCaptureDriver()
+        native.usesPanelPixels = { [weak self] in self?.kznDisplays.contains(id) == true }
         native.recentLook = { [weak self] in self?.catalog.desktopLook(id: $0) }
         native.takeEarly = { [weak self] in
             guard let self, let early = self.earlyCapture, early.device == id else { return nil }

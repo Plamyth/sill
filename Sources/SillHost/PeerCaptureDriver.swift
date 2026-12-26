@@ -48,6 +48,7 @@ final class NativePeerCaptureDriver: PeerCaptureDriver {
     private var plan: Plan?
     private var active: PeerCaptureDescription?
     private var captureToken: UUID?
+    var usesPanelPixels: () -> Bool = { false }
     private var software = false
     var usesSoftwareEncoder: Bool { software }
     var onStopped: (() -> Void)?
@@ -120,7 +121,11 @@ final class NativePeerCaptureDriver: PeerCaptureDriver {
         guard bounds.width.isFinite, bounds.height.isFinite, bounds.width > 0, bounds.height > 0 else { throw Failure.invalidGeometry }
         let quality = config.effective(away: false)
         let knob = min(max(quality.captureScale, 0.5), software ? 1 : 2)
-        let scale = CaptureScale.effective(knob: knob, displayScale: CGFloat(filter.pointPixelScale))
+        var scale = CaptureScale.effective(knob: knob, displayScale: CGFloat(filter.pointPixelScale))
+        if screen != nil, usesPanelPixels(), let viewport {
+            scale = CaptureScale.forPanel(scale, source: bounds.size,
+                panel: CGSize(width: viewport.width, height: viewport.height))
+        }
         func pixels(_ points: CGFloat) -> Int { max(2, min(16384, Int(points * scale)) & ~1) }
         let description = PeerCaptureDescription(source: source, bounds: bounds, width: pixels(bounds.width),
             height: pixels(bounds.height), displayID: screen?.displayID, windowPID: pid, title: title,

@@ -550,5 +550,11 @@ for _ in 0..<20_000 {
 }
 check(heldWrong == 0, "20,000 sizes: held only past 4096, then 4094…4096 on the longer side, even, at least 2, the shorter within 2 pixels of its shape's (\(heldWrong) not)")
 
+let fullHD = CGSize(width: 1920, height: 1080)
+for (source, scale, expected) in [(CGSize(width:1512,height:982), 2.0, CGSize(width:1920,height:1246)),
+    (CGSize(width:2560,height:1440), 1.0, fullHD), (fullHD, 0.5, CGSize(width:960,height:540))] {
+    let value = CaptureScale.forPanel(scale, source: source, panel: fullHD)
+    check(evenPixels(source.width * value) == Int(expected.width) && evenPixels(source.height * value) == Int(expected.height), "panel sampling \(source)")
+}
 print("\(checks) checks, \(failures) failed")
 exit(failures == 0 ? 0 : 1)
