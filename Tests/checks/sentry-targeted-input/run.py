@@ -68,10 +68,10 @@ markers = ['private struct Curtain {', 'private var isProtected:', 'private func
 input_program = read('Tests/checks/sentry-input-delivery/Main.swift').replace(
     '__PRODUCTION_PLATFORM__', level + '\n' + '\n'.join(block(platform, m) for m in markers))
 input_program = input_program.replace('__PRODUCTION_POST__', post.replace('event.post(tap: session ? .cgSessionEventTap : .cghidEventTap)',
-    'precondition(!session); posted.append(event.copy()!)') + '\n' + block(injector, 'private static func isKeyboard('))
+    'sessionPosts.append(session); posted.append(event.copy()!)') + '\n' + block(injector, 'private static func isKeyboard('))
 input_program = input_program.replace('static let remoteEventTag: Int64 = 0x435352',
     next(line.strip() for line in platform.splitlines() if 'static let remoteEventTag =' in line))
-input_program = authentication_input_policy + '\n' + input_program
+input_program = 'import os\n' + block(injector, 'enum OwnPosts {') + '\n' + authentication_input_policy + '\n' + input_program
 native = read('Tests/checks/sentry-native-auth/Main.swift').replace('__PRODUCTION__', re.sub(r'\bCGEvent\b', 'Event',
     '\n'.join(block(platform, m) for m in ['private var isProtected:', 'private func invalidate(', 'private func filter(',
         'private func updateCurtainText()', 'var reason: String?', '@objc private func returnRequested('])).replace('@objc ', ''))
@@ -144,7 +144,8 @@ assert 'self.peerStreams[device] === lane' in coord
 targeted = authentication_input_policy + '\n' + read('Sources/SillHost/SentryAdmission.swift') + '\n' + read('Sources/SillHost/HostSentry.swift') + '\n' + inert + '\n' + tag + read('Sources/SillHost/PeerInputQueue.swift') + '\n' + coord + '\n' + read('Tests/checks/sentry-targeted-input/Main.swift').replace('__PRODUCTION_EGRESS__', egress) + '\n' + read('Tests/checks/sentry-targeted-input/FollowupChecks.swift').replace('__PRODUCTION_RELEASE_BARRIER__', block(coordinator, 'prepareRelease: { [weak self] in').removeprefix('prepareRelease: '))
 assert not any(token in targeted + input_program for token in ['event.post(', '.postToPid(', '__PRODUCTION_'])
 assert coordinator.count('protectedScope: protectedPointerScope(device: device, epoch: epoch)') == 1
-assert coordinator.count('protectedScope: self.protectedPointerScope(device: id, epoch: epoch, isCurrent: { !turn.cancelled })') == 1
+for call in ['apply(scoped.event', 'pen(pen']:
+    assert coordinator.count('self.injector.' + call + ', in: rect, from: id,\n                    protectedScope: self.protectedPointerScope(device: id, epoch: epoch, isCurrent: { !turn.cancelled })') == 1
 assert 'platform?.protectedPointerEgress(event, scope: scope) == true' in coordinator
 filter_body = block(platform, 'private func filter(')
 assert not any(token in filter_body for token in ['CGWindowList', 'SecCode', 'AXUIElement', 'postToPid', 'NSWorkspace', 'environmentIsUsable', 'visibleReturnButton'])
@@ -156,6 +157,18 @@ control = read('Sources/SillHost/SentryAdmission.swift') + '\n' + read('Sources/
 payload = {'protocol': protocol, 'control': control, 'local-auth-window': authentication_window, 'local-auth-sdk': sdk_authentication_window, 'platformSDK': authentication_input_policy + '\n' + read('Sources/SillHost/LocalAuthenticationPresentation.swift') + '\n' + platform + '\n' + actual + '''
 enum StreamCoordinator { static func isSillVirtualDisplay(_ id: CGDirectDisplayID) -> Bool { false } }
 ''', 'input': input_program, 'native': native, 'panel': authentication_input_policy + '\n' + fixture['NativePanelChecks.swift'], 'sentry': sentry, 'targeted': targeted, 'suites': (['input','panel','sentry','targeted'] if args.suite=='affected' else ['panel','sentry'] if args.suite=='sentry' else [args.suite] if args.suite!='all' else ['input','native','panel','sentry','targeted','local-auth-window','local-auth-sdk'])}
+if args.suite == 'input':
+    # AppKit needs the Mac SDK and the current login session. The fixture intercepts all posts.
+    with tempfile.TemporaryDirectory(prefix='sill-local-input-') as temporary, log.open('xb') as output:
+        test = Path(temporary) / 'input'
+        subprocess.run(['xcrun','swiftc','-parse-as-library','-','-o',str(test)],input=input_program.encode(),
+                       stdout=output,stderr=subprocess.STDOUT,check=True)
+        result = subprocess.run([str(test)],stdout=output,stderr=subprocess.STDOUT)
+    record = {'exitCode':result.returncode,'sourceSHA256':hashes,'scope':'Mac local input fixture, no global posts',
+              'sourceUnchanged':all(hashlib.sha256((ROOT/name).read_bytes()).hexdigest()==sha for name,sha in hashes.items())}
+    receipt.write_text(json.dumps(record,indent=2))
+    print(result.returncode,log)
+    raise SystemExit(result.returncode if record['sourceUnchanged'] else 2)
 blob = json.dumps(payload, ensure_ascii=False, separators=(',', ':')).encode()
 remote = r'''
 import hashlib,json,pathlib,subprocess,sys,tempfile

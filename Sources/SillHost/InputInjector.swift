@@ -43,6 +43,7 @@ final class InputInjector {
         var clicks: Int64 = 1
         var lastDownAt: CFTimeInterval = -1_000
         var lastDownPoint: CGPoint = .zero
+        var sessionPoint: CGPoint?
         var lastDownDevice: KeyStrokes.Device?
     }
 
@@ -141,7 +142,14 @@ final class InputInjector {
                 if let owner = other.owner, owner != device,
                    protectedScope != nil || other.presented { return }
             }
-            pointer(action, at: point(x, y, in: rect), from: device)
+            // An up can arrive before WindowServer has moved the hardware cursor. Use only
+            // this button's accepted down/drag point, never an unvalidated up coordinate.
+            var landing: CGPoint?
+            if rect.isNull && postingTablet && !isolatesPhysicalInput {
+                if action == .leftUp, left.owner == device { landing = left.sessionPoint }
+                if action == .rightUp, right.owner == device { landing = right.sessionPoint }
+            }
+            pointer(action, at: landing ?? point(x, y, in: rect), from: device)
             if action == .leftDown, left.owner == device { left.presented = protectedScope != nil }
             if action == .rightDown, right.owner == device { right.presented = protectedScope != nil }
         case .scroll(let x, let y, let dx, let dy):
@@ -472,6 +480,10 @@ final class InputInjector {
         let attempted = post(event)
         if attempted { Stats.shared.bump("in.pointer") }
         if attempted || dryRun {
+            if postingTablet && !isolatesPhysicalInput {
+                if type == .leftMouseDown || type == .leftMouseDragged { left.sessionPoint = location }
+                if type == .rightMouseDown || type == .rightMouseDragged { right.sessionPoint = location }
+            }
             // A drag that returns to the starting point must not arm the next click.
             if type == .leftMouseDragged || type == .leftMouseUp { endSequenceIfMoved(&left, to: location) }
             if type == .rightMouseDragged || type == .rightMouseUp { endSequenceIfMoved(&right, to: location) }
@@ -496,6 +508,7 @@ final class InputInjector {
             if !posted { state = before }
         } else {
             state.owner = nil
+            state.sessionPoint = nil
             state.protectedScope = nil
         }
     }

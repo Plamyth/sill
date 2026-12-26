@@ -80,6 +80,16 @@ struct Check {
     static func main() {
         for (down, up, button) in [(PointerAction.leftDown, PointerAction.leftUp, "left"),
                                    (.rightDown, .rightUp, "right")] {
+            #if !SILL_BASELINE
+            let tablet = Fixture()
+            tablet.injector.tabletDevices.insert(tablet.first)
+            expect("\(button) tablet release", ["\(button) mouse down (none) at 300,300",
+                   "\(button) mouse drag (none) at 400,360", "\(button) mouse up (none) at 400,360"]) {
+                tablet.send(down)
+                tablet.send(.move, x: 0.75, y: 0.8)
+                tablet.send(up, x: 0, y: 0, rect: .null)
+            }
+            #endif
             let f = Fixture()
             expect("\(button) drag disconnect", ["\(button) mouse down (none) at 300,300",
                    "\(button) mouse drag (none) at 400,360", "\(button) mouse up (none) at 400,360"]) {

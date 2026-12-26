@@ -44,8 +44,11 @@ private final class HostSentryPlatform: NSObject {
         curtains[1] = curtain
         defer { curtain.panel.close() }
         print("SDK keyEligible=\(curtain.panel.canBecomeKey) mainEligible=\(curtain.panel.canBecomeMain) mouseIgnored=\(curtain.panel.ignoresMouseEvents)")
-        Checks.check(!curtain.panel.canBecomeKey && !curtain.panel.canBecomeMain,
-                     "기존 borderless nonactivating 커튼은 키·메인 창이 될 수 없음")
+        Checks.check(!curtain.panel.isVisible && !curtain.panel.isKeyWindow && !curtain.panel.isMainWindow &&
+                     curtain.panel.canBecomeKey && !curtain.panel.canBecomeMain &&
+                     !curtain.panel.styleMask.contains(.nonactivatingPanel) &&
+                     curtain.panel.identifier?.rawValue == "CCR.SentryCurtain",
+                     "인증에 쓸 수 있는 보호 패널은 시작 시 숨김·비포커스를 유지한다")
         let opaqueProperties = curtain.panel.isOpaque && curtain.panel.alphaValue == 1 &&
             curtain.panel.level == Self.curtainLevel && curtain.panel.sharingType == .none
         Checks.check(opaqueProperties, "비표시 커튼의 불투명도·레벨·캡처 제외 유지")
@@ -126,6 +129,18 @@ private final class HostSentryPlatform: NSObject {
         let unknownBefore = injector.posted.count
         Checks.check(!injector.send(unknown) && injector.posted.count == unknownBefore,
             "SDK 미확인 source state는 마커나 실제 post 없이 거절")
+        for tablet in [false,true] {
+            for protected in [false,true] {
+                injector.postingTablet = tablet
+                injector.isolatesPhysicalInput = protected
+                let key = CGEvent(source: source)!
+                key.type = .keyDown
+                Checks.check(injector.send(key) && injector.sessionPosts.last == (tablet && !protected),
+                             "승인된 일반 태블릿만 로그인 세션 입력")
+            }
+        }
+        injector.postingTablet = false
+        injector.isolatesPhysicalInput = false
         injector.dryRun = true
         let dry = CGEvent(source: source)!
         dry.type = .keyDown; dry.setIntegerValueField(.eventSourceUserData, value: 0)
@@ -211,6 +226,7 @@ private enum KeyStrokes { static let capsLock: UInt64 = 0x01_0000 }
     struct ProtectedPointerScope {}
     var protectedPointerEgress: ((CGEvent, ProtectedPointerScope?) -> Bool)?
     var postingScope: ProtectedPointerScope?
+    var sessionPosts: [Bool] = []
     var postingTablet = false
     var isolatesPhysicalInput = false
     var dryRun = false, testLog = false
