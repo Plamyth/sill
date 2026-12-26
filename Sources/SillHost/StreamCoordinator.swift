@@ -1029,6 +1029,10 @@ package final class StreamCoordinator {
             }
         }
         catalog.ownedDesktopID = { [weak self] in self?.headlessDisplay?.displayID }
+        extendedDesktop.beforeWork = { [weak self] in
+            guard let self, !self.tablets.isEmpty, !self.shuttingDown else { return }
+            await self.tabletRotation?.prepareForWorkScreen()
+        }
         tabletRotation?.displaysTurning = { [weak self] in
             guard let self else { return false }
             return self.extendedDesktop.turnsDisplays || (self.tablets.isEmpty && self.extendedDesktop.holdsWorkScreen)

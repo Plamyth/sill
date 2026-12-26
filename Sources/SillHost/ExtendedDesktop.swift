@@ -102,6 +102,7 @@ final class ExtendedDesktop {
     var restsWorkScreen: Bool { kept == .resting && creation != nil }
 
     /// The Mac's displays are turning for the work screen, either becoming the main display or going to rest.
+    var beforeWork: (@MainActor () async -> Void)?
     var turnsDisplays: Bool { bringsWorkScreen || restsWorkScreen }
 
     func request(_ requester: ObjectIdentifier) {
@@ -215,6 +216,10 @@ final class ExtendedDesktop {
             guard current() else { return }
             guard rests else { fail("the work screen could not rest", token: token); return }
             resting = true
+        }
+        if place == .work, let beforeWork {
+            await beforeWork()
+            guard current() else { return }
         }
         if place == .work, let work = display.work {
             let working = await work()

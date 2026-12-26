@@ -35,6 +35,19 @@ final class TabletRotation {
         }
     }
 
+    // Rotating a physical display can invalidate a live iPad mirror. Complete
+    // the physical change on the same queue before WorkScreen saves its layout.
+    func prepareForWorkScreen() async {
+        guard let driver, !stopped else { return }
+        pending?.cancel()
+        await withCheckedContinuation { continuation in
+            queue.async(execute: DispatchWorkItem {
+                driver.apply(connected: true)
+                continuation.resume()
+            })
+        }
+    }
+
     func stop() {
         stopped = true
         pending?.cancel()
@@ -59,6 +72,7 @@ final class TabletRotation {
         // With shared Spaces the native Dock belongs to the main display. Translate
         // the whole arrangement as a unit and undo this before restoring rotation.
         func applySession(connected: Bool, kzn: Bool) {
+            guard CGDisplayIsInMirrorSet(CGMainDisplayID()) == 0 else { return }
             let key = "CCRTabletPreviousMain.v1." + target
             let previous = defaults.string(forKey: key)
             if !kzn, let previous {
