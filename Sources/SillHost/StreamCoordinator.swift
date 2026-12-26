@@ -610,7 +610,9 @@ package final class StreamCoordinator {
     package let remote: RemoteAccess?
     private let tabletRotation: TabletRotation?
     private let tabletVoice = TabletVoice()
-    private var tablets = Set<ObjectIdentifier>()
+    private var tablets = Set<ObjectIdentifier>() {
+        didSet { injector.tabletDevices = tablets }
+    }
     private var kznDisplays = Set<ObjectIdentifier>()
     /// Each admitted connection’s route from the server.
     private var routes: [ObjectIdentifier: ClientRoute] = [:]
@@ -8697,7 +8699,7 @@ extension StreamCoordinator {
                       lane.inputRect(generation: gesture.generation, epoch: gesture.videoEpoch) != nil else { return }
                 var chords = self.peerGestureChords[id] ?? GestureChords()
                 let outcome = chords.resolve(gesture.gesture, table: self.hotKeyTable())
-                if case .chord(_, _, let key, let flags) = outcome { self.injector.chord(keyCode: key, flags: flags) }
+                if case .chord(_, _, let key, let flags) = outcome { self.injector.chord(keyCode: key, flags: flags, from: id) }
                 self.peerGestureChords[id] = chords
             }
         case .fetchMenu:

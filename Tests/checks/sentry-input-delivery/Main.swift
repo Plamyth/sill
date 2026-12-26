@@ -211,6 +211,7 @@ private enum KeyStrokes { static let capsLock: UInt64 = 0x01_0000 }
     struct ProtectedPointerScope {}
     var protectedPointerEgress: ((CGEvent, ProtectedPointerScope?) -> Bool)?
     var postingScope: ProtectedPointerScope?
+    var postingTablet = false
     var isolatesPhysicalInput = false
     var dryRun = false, testLog = false
     var posted: [CGEvent] = []

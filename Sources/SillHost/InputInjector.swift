@@ -109,6 +109,9 @@ final class InputInjector {
     /// button's up then going where the pointer is.
     func apply(_ event: InputEvent, in rect: CGRect, from device: KeyStrokes.Device,
                protectedScope: ProtectedPointerScope? = nil, displayScale: CGFloat? = nil) {
+        let previousTablet = postingTablet
+        postingTablet = tabletDevices.contains(device)
+        defer { postingTablet = previousTablet }
         let previousScale = self.displayScale
         if protectedScope != nil { self.displayScale = displayScale }
         defer { self.displayScale = previousScale }
@@ -194,6 +197,10 @@ final class InputInjector {
     }
     var protectedPointerEgress: ((CGEvent, ProtectedPointerScope?) -> Bool)?
     private var postingScope: ProtectedPointerScope?
+    // A hardware keyboard/mouse switch can own the HID stream for another computer.
+    // A paired tablet controls this Mac's login session, including button releases.
+    var tabletDevices = Set<KeyStrokes.Device>()
+    private var postingTablet = false
     private var scrollScope: ProtectedPointerScope?
     private(set) var protectedScrollPending = false
 
@@ -218,7 +225,9 @@ final class InputInjector {
         if (isolatesPhysicalInput || postingScope != nil) && !Self.isKeyboard(event.type) && (event.type != .mouseMoved || event.getIntegerValueField(.mouseEventSubtype) == Int64(CGEventMouseSubtype.tabletPoint.rawValue)) {
             return protectedPointerEgress?(event, postingScope) == true
         }
-        event.post(tap: .cghidEventTap)
+        // Keep protected input and authentication filters on their original routes.
+        let session = postingTablet && !isolatesPhysicalInput && postingScope == nil
+        event.post(tap: session ? .cgSessionEventTap : .cghidEventTap)
         return true
     }
 
@@ -1041,6 +1050,9 @@ final class InputInjector {
     /// A device left: its keys and buttons go up, a button where the pointer is now.
     /// Another device's buttons stay down. Key releases count as `in.keyLetGo` when posted.
     func releaseInput(of device: KeyStrokes.Device) {
+        let previousTablet = postingTablet
+        postingTablet = tabletDevices.contains(device)
+        defer { postingTablet = previousTablet }
         if left.lastDownDevice == device { left.lastDownDevice = nil }
         if right.lastDownDevice == device { right.lastDownDevice = nil }
         if penScope?.device == device { releasePen() }
@@ -1231,7 +1243,10 @@ final class InputInjector {
     /// scroll a control-scroll (the screen zooms where Accessibility's zoom uses control), as the
     /// Spotlight key's ⌘ once reached the text typed after it (`type`). The shortcut acts on the key
     /// down. `checkModifiersLeft` says so in the log if the table still holds the chord's modifiers.
-    func chord(keyCode: UInt16, flags: UInt64) {
+    func chord(keyCode: UInt16, flags: UInt64, from device: KeyStrokes.Device? = nil) {
+        let previousTablet = postingTablet
+        postingTablet = device.map { tabletDevices.contains($0) } ?? false
+        defer { postingTablet = previousTablet }
         // No gesture's shortcut at a locked Mac (LockPolicy): the coordinator refuses it first.
         if lockReading?().locked == true { Stats.shared.bump("in.locked"); return }
         if !dryRun { remindAboutAccessibilityIfNeeded() }

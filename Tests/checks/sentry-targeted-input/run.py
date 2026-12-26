@@ -54,7 +54,7 @@ injector = read('Sources/SillHost/InputInjector.swift')
 coordinator = read('Sources/SillHost/StreamCoordinator.swift')
 protocol = '\n'.join(p.read_text() for p in sorted((ROOT / 'Sources/StreamProtocol').glob('*.swift')))
 post = block(injector, 'private func post(_ event: CGEvent)')
-assert post.count('event.post(tap: .cghidEventTap)') == 1
+assert post.count('event.post(tap: session ? .cgSessionEventTap : .cghidEventTap)') == 1
 assert platform.count('event.postToPid(target.pid)') == 1
 assert not re.search(r'ignoresMouseEvents\s*=\s*true', platform)
 support = '\n'.join(read('Sources/SillHost/' + name + '.swift') for name in ['KeyStrokes', 'GestureChords']) + '''
@@ -67,8 +67,8 @@ markers = ['private struct Curtain {', 'private var isProtected:', 'private func
            'private func updateCurtainText()', 'private func invalidate(', 'private func filter(']
 input_program = read('Tests/checks/sentry-input-delivery/Main.swift').replace(
     '__PRODUCTION_PLATFORM__', level + '\n' + '\n'.join(block(platform, m) for m in markers))
-input_program = input_program.replace('__PRODUCTION_POST__', post.replace('event.post(tap: .cghidEventTap)',
-    'posted.append(event.copy()!)') + '\n' + block(injector, 'private static func isKeyboard('))
+input_program = input_program.replace('__PRODUCTION_POST__', post.replace('event.post(tap: session ? .cgSessionEventTap : .cghidEventTap)',
+    'precondition(!session); posted.append(event.copy()!)') + '\n' + block(injector, 'private static func isKeyboard('))
 input_program = input_program.replace('static let remoteEventTag: Int64 = 0x435352',
     next(line.strip() for line in platform.splitlines() if 'static let remoteEventTag =' in line))
 input_program = authentication_input_policy + '\n' + input_program
@@ -119,7 +119,8 @@ with tempfile.TemporaryDirectory(prefix='extraction-', dir=archive) as temporary
 sentry = authentication_input_policy + '\n' + '\n'.join([read('Sources/SillHost/SentryAdmission.swift'), read('Sources/SillHost/HostSentry.swift'),
     fixture['Main.swift'], fixture['CurtainChecks.swift'], fixture['CursorChecks.swift']])
 actual = injector + '\n' + support
-inert = actual.replace('event.post(tap: .cghidEventTap)', 'globalPosts.append(event.copy()!)')
+inert = actual.replace('event.post(tap: session ? .cgSessionEventTap : .cghidEventTap)', 'globalPosts.append(event.copy()!)')
+inert = inert.replace('event.postToPid(target.pid)', 'preconditionFailure("unexpected Craft post")')
 inert = inert.replace('final class InputInjector {', '''final class InputInjector {
     var globalPosts: [CGEvent] = []
     var rejectedGlobalTypes = Set<CGEventType>()
