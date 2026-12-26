@@ -293,7 +293,9 @@ struct DisplayScopedApplicationActivation<Element> {
                     }
                     return true
                 }
-                guard raise(element) else { return failed("raise") }
+                // Some Dock targets do not implement AXRaise. Only an app-level Dock request
+                // may continue, with the same live window verified before every effect and after focus.
+                guard raise(element) || (moving && windowID == nil) else { return failed("raise") }
                 guard await targetAfterEffectIsCurrent() else { return current() ? failed(targetFailure) : .refused }
                 makeKey(element)
                 guard await targetAfterEffectIsCurrent() else { return current() ? failed(targetFailure) : .refused }

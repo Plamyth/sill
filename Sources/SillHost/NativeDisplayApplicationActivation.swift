@@ -64,10 +64,11 @@ final class NativeDisplayApplicationActivation {
         guard Set(windows.map(\.windowID)).count == windows.count else { snapshotFailure = "sc-duplicate-id"; return nil }
         windowsByID = Dictionary(uniqueKeysWithValues: windows.map { ($0.windowID, $0) })
         var minimizedStates: [UInt32: Bool] = [:]
+        var unknown = Set<UInt32>()
         if needsWindowOrder, let pid = application?.processIdentifier {
             for window in windows where window.owningApplication?.processID == pid &&
                 !window.isOnScreen && WindowCatalog.isShareableWindow(window) {
-                guard let state = sizer.minimizedState(for: window) else { snapshotFailure = "ax-minimized-unknown"; return nil }
+                guard let state = sizer.minimizedState(for: window) else { unknown.insert(window.windowID); continue }
                 minimizedStates[window.windowID] = state
             }
         }
@@ -104,7 +105,7 @@ final class NativeDisplayApplicationActivation {
                   allByPID[pid, default: []].insert(id).inserted else { completeAll = false; continue }
         }
         let result = windows.map { window in
-            let appWindow = WindowCatalog.isShareableWindow(window) && minimizedStates[window.windowID] != false
+            let appWindow = !unknown.contains(window.windowID) && WindowCatalog.isShareableWindow(window) && minimizedStates[window.windowID] != false
             let visible = appWindow && window.isOnScreen && window.windowLayer == 0
             let frame = visible ? (WindowSizer.liveBounds(of: window.windowID) ?? .null) : (appWindow ? window.frame : .null)
             let source = frames.flatMap { frames in WindowDisplayScope.owner(of: frame, displays: frames).flatMap { frames[$0] } }
@@ -124,6 +125,14 @@ final class NativeDisplayApplicationActivation {
                                     dormant: minimizedStates[window.windowID] == false && !window.isOnScreen &&
                                         window.owningApplication?.bundleIdentifier == bundleID && !incompleteOrder &&
                                         front != nil && frontByPID[pid] == nil)
+        }
+        // A hidden inspector must not prevent raising the verified visible app window.
+        // Unknown windows are never candidates for restore or reopen.
+        if !unknown.isEmpty {
+            guard let pid = application?.processIdentifier, let first = frontByPID[pid],
+                  result.contains(where: { $0.pid == pid && $0.id == first && $0.isVisible &&
+                      $0.isFrontmostForApplication == true && $0.sourceBounds != nil && Operation.valid($0.frame) })
+            else { snapshotFailure = "ax-minimized-unknown"; return nil }
         }
         if let revealed, let app = application {
             let owned = windows.filter { $0.owningApplication?.processID == app.processIdentifier && WindowCatalog.isShareableWindow($0) }
@@ -351,12 +360,17 @@ final class NativeDisplayApplicationActivation {
             }
             return element
         }, frame: { self.liveFrame($0, $1) }, move: { WindowSizer.setPosition($0, $1) == .success },
-        raise: { WindowSizer.raise($0) }, makeKey: { WindowSizer.makeKey($0) }, activate: { pid in
+        raise: { window in
+            if self.needsWindowOrder { AXUIElementSetMessagingTimeout(window, 0.25) }
+            return WindowSizer.raise(window)
+        }, makeKey: { WindowSizer.makeKey($0) }, activate: { pid in
             guard let app = self.application, !app.isTerminated, app.processIdentifier == pid else { return false }
             guard current(), AXIsProcessTrusted(), self.runningPIDs() == [pid] else { return false }
             let element = AXUIElementCreateApplication(pid)
-            AXUIElementSetMessagingTimeout(element, 0.05)
-            return AXUIElementSetAttributeValue(element, kAXFrontmostAttribute as CFString, kCFBooleanTrue) == .success
+            AXUIElementSetMessagingTimeout(element, self.needsWindowOrder ? 0.25 : 0.05)
+            if AXUIElementSetAttributeValue(element, kAXFrontmostAttribute as CFString, kCFBooleanTrue) == .success { return true }
+            guard self.needsWindowOrder, current(), self.runningPIDs() == [pid] else { return false }
+            return app.activate(options: [])
         }, focused: { WindowSizer.hasKeyboardFocus($0, pid: $1) }, pause: { try? await Task.sleep(for: .milliseconds(100)) }, reportFailure: report,
         preDispatchWindowIDs: { observedPreDispatchIDs }, reopenIDs: { reopenIDs }, restore: { window in
             await self.restore(window, bounds: bounds, moving: request.moveWindowToSelectedDisplay == true, current: current)
