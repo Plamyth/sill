@@ -162,7 +162,8 @@ final class InputInjector {
             scrollGesture(phase, at: point(x, y, in: rect), from: device)
         case .key(let hidUsage, let down, let modifiers):
             if hidUsage == 0x90, postingTablet, kznDevices.contains(device) {
-                if down, modifiers == 0, !rect.isEmpty, protectedScope == nil { toggleKoreanInput() }
+                if down, modifiers == 0, !rect.isEmpty, let scope = protectedScope,
+                   scope.device == device, scope.isCurrent() { toggleKoreanInput() }
                 return
             }
             key(hidUsage: hidUsage, down: down, modifiers: modifiers, from: device)
