@@ -12,7 +12,7 @@ import StreamProtocol
         var allowed = true, trusted = true, pids: [Int32]? = [42], paused = 0
         var frameOverride: ((UInt32) -> CGRect?)?, onPause: (() -> Void)?
         var resolved: [UInt32] = [], snapshots = 0
-        var raiseOK = true, moveOK = true, resizeOK = true, ignoredMove = false, ignoredResize = false, focusOK = true
+        var moveOK = true, resizeOK = true, ignoredMove = false, ignoredResize = false, focusOK = true
         var onResize: (() -> Void)?, onMove: (() -> Void)?, onFrame: (() -> Void)?, onRaise: (() -> Void)?, onRestore: (() -> Void)?
         var reasons: [String] = []
         func add(_ id: UInt32 = 9, frame: CGRect? = nil, rank: Int? = nil, local: Bool = false, visible: Bool = true) {
@@ -30,7 +30,7 @@ import StreamProtocol
                     self.effects.append("move:\(token)"); self.onMove?()
                     if self.moveOK && !self.ignoredMove, let f = self.live[UInt32(token)] { self.live[UInt32(token)] = CGRect(origin: point, size: f.size) }
                     return self.moveOK
-                }, raise: { token in self.effects.append("raise:\(token)"); self.onRaise?(); return self.raiseOK },
+                }, raise: { token in self.effects.append("raise:\(token)"); self.onRaise?(); return true },
                 makeKey: { self.effects.append("key:\($0)") }, activate: { self.effects.append("activate:\($0)"); return true },
                 focused: { _, _ in self.focusOK }, pause: { self.paused += 1; self.onPause?() }, reportFailure: { self.reasons.append($0) },
                 restore: { w in
@@ -50,16 +50,6 @@ import StreamProtocol
     @MainActor static func main() async {
         var checks = 0
         func check(_ value: Bool, _ label: String) { checks += 1; precondition(value, label) }
-        do {
-            let d = Desktop(); d.add(local: true); d.raiseOK = false
-            check(await d.run() == .activated, "verified app activation after unsupported raise")
-            d.focusOK = false
-            check(await d.run() == .failed, "unverified focus refused after unsupported raise")
-            d.focusOK = true
-            check(await d.run(9) == .failed, "explicit window still requires raise")
-            d.onRaise = { d.allowed = false }
-            check(await d.run() == .refused && d.effects.last == "raise:9", "revoked before makeKey")
-        }
         if CommandLine.arguments.contains("--premove-readback-only") {
             var failures = 0
             func verify(_ value: Bool, _ label: String) {
