@@ -665,6 +665,7 @@ package final class StreamCoordinator {
     private let peerMenuReader = MenuReader()
     private let peerInputQueue = PeerInputQueue()
     private let applicationActivation = ApplicationActivationController<ObjectIdentifier>()
+    private var dockPress: (peer: ObjectIdentifier, tile: TabletDock)?
     private var peerDriverFactory: (@MainActor () -> any PeerCaptureDriver)?
     private var independentStreamsEnabled: Bool { !synthetic || peerDriverFactory != nil }
     #if PEER_STREAM_CONTRACT
@@ -3200,6 +3201,47 @@ package final class StreamCoordinator {
 
     // MARK: Source switching
 
+    // In a captured desktop the Dock is above normal windows. Looking for the layer-zero window
+    // under a Dock tile would activate the covered window instead of opening the tapped application.
+    private func handleDockTap(_ event: InputEvent, from connection: NWConnection, lane: PeerStreamSession,
+                               epoch: VideoEpoch, rect: CGRect) -> Bool {
+        guard case .pointer(let action, let x, let y) = event else { dockPress = nil; return false }
+        let peer = ObjectIdentifier(connection)
+        if dockPress?.peer != peer { dockPress = nil }
+        guard action == .leftDown || dockPress != nil else { return false }
+        guard lane.source == .desktop, let selection = lane.state.display, tablets.contains(peer),
+              !lockReading.locked, injector.canTapDock, isTrustedTabletConnection(connection) else {
+            dockPress = nil
+            return false
+        }
+        let point = InputLanding.point(x: x, y: y, in: rect, displayScale: nil)
+        if let tile = dockPress?.tile {
+            let same = tile.tracks(point, epoch: epoch, selection: selection)
+            if action == .move, same { return true }
+            dockPress = nil
+            if action == .leftUp {
+                guard same, ContinuousClock.now - tile.pressedAt <= .seconds(1), TabletDock.application(at: point) == tile.request.bundleID else { return true }
+                activateApplication(StreamMessage(kind: .activateApplication, timestamp: Date().timeIntervalSince1970,
+                    isKeyframe: false, payload: Wire.encode(tile.request)), from: connection, dockTap: true)
+                return true
+            }
+            if action == .move, !injector.isolatesPhysicalInput,
+               tile.tracks(tile.point, epoch: epoch, selection: selection),
+               TabletDock.application(at: tile.point) == tile.request.bundleID {
+                injector.apply(tile.down, in: rect, from: peer, protectedScope: protectedPointerScope(device: peer, epoch: epoch))
+            }
+        }
+        guard action == .leftDown, point.y >= rect.maxY - 200,
+              let bundle = TabletDock.application(at: point), dockApps().contains(where: { $0.bundleID == bundle }),
+              let participation = applicationActivationParticipation(connection) else { return false }
+        let request = ActivateApplication(requestID: UUID(), bundleID: bundle, generation: epoch.generation,
+            videoEpoch: epoch.id, displayID: selection.displayID, displayInventoryID: selection.inventoryID,
+            moveWindowToSelectedDisplay: true)
+        guard applicationActivationIsCurrent(request, connection: connection, participation: participation) else { return false }
+        dockPress = (peer, TabletDock(request: request, point: point, down: event))
+        return true
+    }
+
     private enum ApplicationActivationParticipation: Equatable {
         case peer(ObjectIdentifier, UUID)
         case legacy(UUID)
@@ -3264,7 +3306,7 @@ package final class StreamCoordinator {
         return display.frame
     }
 
-    private func activateApplication(_ message: StreamMessage, from connection: NWConnection) {
+    private func activateApplication(_ message: StreamMessage, from connection: NWConnection, dockTap: Bool = false) {
         guard message.payload.count <= StreamMessage.clientPayloadLimit(for: .activateApplication),
               let request = Wire.decode(ActivateApplication.self, from: message.payload),
               let participation = applicationActivationParticipation(connection) else { return }
@@ -3324,6 +3366,10 @@ package final class StreamCoordinator {
         }, reply: { [weak self, weak connection] result in
             guard let self, let connection, self.server.connectionIsCurrent(connection),
                   self.connections[ObjectIdentifier(connection)] === connection else { return }
+            if dockTap {
+                print("[AppActivation] Dock tap: \(result.status.rawValue)")
+                return
+            }
             self.server.send(StreamMessage(kind: .applicationActivationResult, timestamp: Date().timeIntervalSince1970,
                 isKeyframe: false, payload: Wire.encode(result)), to: connection)
         })
@@ -4459,6 +4505,7 @@ package final class StreamCoordinator {
     }
 
     private func tabletLeft(_ id: ObjectIdentifier) {
+        if dockPress?.peer == id { dockPress = nil }
         guard tablets.remove(id) != nil else { return }
         kznDisplays.remove(id)
         tabletVoice.cancel(id)
@@ -8295,6 +8342,7 @@ extension StreamCoordinator {
             if self.virtualDesktopOwner == id { _ = self.desktopLaunches.clear() }
             self.server.sentryAdmission.capture(nil, for: id)
             self.peerInputQueue.cancel(peer: id)
+            if self.dockPress?.peer == id { self.dockPress = nil }
             self.injector.releaseInput(of: id)
             self.peerMenus[id]?.sourceScopeChanged()
             self.server.setPeerPointerRect(nil, for: connection)
@@ -8586,7 +8634,8 @@ extension StreamCoordinator {
                 }
                 guard self.peerStreams[id] === lane, self.connections[id] === connection,
                       self.server.connectionIsCurrent(connection), self.server.sentryAdmission.allowsActions(id), !self.lockedOut(id), let epoch = lane.epoch,
-                      lane.inputRect(generation: scoped.generation, epoch: scoped.videoEpoch) != nil else { return }
+                      let tappedRect = lane.inputRect(generation: scoped.generation, epoch: scoped.videoEpoch) else { return }
+                if self.handleDockTap(scoped.event, from: connection, lane: lane, epoch: epoch, rect: tappedRect) { return }
                 guard await self.preparePeerInteraction(lane, epoch: epoch, event: scoped.event),
                       self.server.connectionIsCurrent(connection), self.server.sentryAdmission.allowsActions(id), !self.lockedOut(id), !turn.cancelled, self.peerStreams[id] === lane,
                       let rect = lane.inputRect(generation: scoped.generation, epoch: scoped.videoEpoch) else { return }

@@ -56,6 +56,11 @@ final class InputInjector {
     private var lastMoveArrival: CFTimeInterval = 0   // jitter probe, see apply()
     private var left = ButtonState()
     private var right = ButtonState()
+
+    var canTapDock: Bool {
+        let flags = isolatesPhysicalInput ? lastKeyFlags : CGEventSource.flagsState(.hidSystemState).rawValue
+        return !left.isDown && !right.isDown && !penButton.isDown && flags & Self.modifierBits == 0
+    }
     /// An Apple Pencil's left button, apart from kind 8's: as with Sidecar's Pencil, its down goes
     /// whoever else holds the button, and its stroke drags until its own up (PenTablet).
     private var penButton = ButtonState()
