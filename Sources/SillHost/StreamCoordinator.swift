@@ -613,7 +613,9 @@ package final class StreamCoordinator {
     private var tablets = Set<ObjectIdentifier>() {
         didSet { injector.tabletDevices = tablets }
     }
-    private var kznDisplays = Set<ObjectIdentifier>()
+    private var kznDisplays = Set<ObjectIdentifier>() {
+        didSet { injector.kznDevices = kznDisplays }
+    }
     /// Each admitted connection’s route from the server.
     private var routes: [ObjectIdentifier: ClientRoute] = [:]
     /// Connections the Mac no longer serves (StreamServer.closeSessions: a pairing removed, Remote

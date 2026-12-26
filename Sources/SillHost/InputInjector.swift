@@ -1,5 +1,6 @@
 import Foundation
 import AppKit
+import Carbon.HIToolbox
 import QuartzCore
 import CoreGraphics
 import ApplicationServices
@@ -160,6 +161,10 @@ final class InputInjector {
             }
             scrollGesture(phase, at: point(x, y, in: rect), from: device)
         case .key(let hidUsage, let down, let modifiers):
+            if hidUsage == 0x90, postingTablet, kznDevices.contains(device) {
+                if down, modifiers == 0, !rect.isEmpty, protectedScope == nil { toggleKoreanInput() }
+                return
+            }
             key(hidUsage: hidUsage, down: down, modifiers: modifiers, from: device)
         case .magnify(let phase, let x, let y, let amount):
             guard !rect.isNull, !rect.isInfinite, !rect.isEmpty,
@@ -200,6 +205,27 @@ final class InputInjector {
     private var postingScope: ProtectedPointerScope?
     // A hardware keyboard/mouse switch can own the HID stream for another computer.
     // A paired tablet controls this Mac's login session, including button releases.
+    var kznDevices = Set<KeyStrokes.Device>()
+    // USB HID LANG1 (Hangul/English). A session CGEvent cannot reliably invoke
+    // the system input-source shortcut while the physical keyboard is shared.
+    private func toggleKoreanInput() {
+        guard !dryRun, !isolatesPhysicalInput, postingScope == nil, !IsSecureEventInputEnabled(),
+              AXIsProcessTrusted(), let current = TISCopyCurrentKeyboardInputSource()?.takeRetainedValue()
+        else { return }
+        func identifier(_ source: TISInputSource) -> String? {
+            guard let value = TISGetInputSourceProperty(source, kTISPropertyInputSourceID) else { return nil }
+            return Unmanaged<CFString>.fromOpaque(value).takeUnretainedValue() as String
+        }
+        let korean = "com.apple.inputmethod.Korean.2SetKorean"
+        let english = "com.apple.keylayout.ABC"
+        guard let active = identifier(current), active == korean || active == english else { return }
+        let next = active == korean ? english : korean
+        let query = [kTISPropertyInputSourceID as String: next] as CFDictionary
+        guard let matches = TISCreateInputSourceList(query, false)?.takeRetainedValue() as? [TISInputSource],
+              let target = matches.first, TISSelectInputSource(target) == noErr else { return }
+        Stats.shared.bump("in.language")
+    }
+
     var tabletDevices = Set<KeyStrokes.Device>()
     private var postingTablet = false
 
