@@ -7002,6 +7002,11 @@ final class StreamClient: ObservableObject {
         pendingApplicationActivation == nil && captureApplicationActivationTarget() != nil
     }
 
+    private func acceptsActivationDisplay(_ display: DisplayInfo, canMove: Bool) -> Bool {
+        if display.role == nil { return true }
+        return !isSecondaryScene && canMove && display.isMain && display.role == "ipadExtendedDesktop"
+    }
+
     private var applicationActivationUnavailableReason: String? {
         #if os(iOS)
         if isSecondaryScene, active != .desktop { return "이 원격 창의 물리 모니터가 선택되지 않았습니다." }
@@ -7009,8 +7014,9 @@ final class StreamClient: ObservableObject {
             return "이 Mac은 선택한 모니터에서 앱 열기를 지원하지 않습니다. Mac 호스트 업데이트가 필요합니다."
         }
         if active == .desktop, let id = activeDisplayID,
-           displays.first(where: { $0.id == id })?.role != nil {
-            return "현재는 물리 모니터에서만 앱을 열 수 있습니다. 가상 확장 화면은 지원하지 않습니다."
+           let selected = displays.first(where: { $0.id == id }),
+           !acceptsActivationDisplay(selected, canMove: moveWindowToSelectedDisplayAvailable) {
+            return "이 가상 화면에서는 앱을 열 수 없습니다."
         }
         #endif
         return applicationActivationCapability == 1 ? nil : "이 Mac은 앱 활성화를 지원하지 않습니다."
@@ -7032,7 +7038,8 @@ final class StreamClient: ObservableObject {
         if list.active == .desktop, list.displaySelection == 1,
            let id = list.activeDisplayID, let inventory = list.displayInventoryID,
            list.displays?.filter({ $0.id == id }).count == 1,
-           list.displays?.first(where: { $0.id == id })?.role == nil {
+           let selected = list.displays?.first(where: { $0.id == id }),
+           acceptsActivationDisplay(selected, canMove: list.displayScopedAppActivation == 1 && list.moveWindowToSelectedDisplay == 1) {
             display = ApplicationActivationDisplay(id: id, inventory: inventory)
         } else { display = nil }
         #else
@@ -7085,7 +7092,8 @@ final class StreamClient: ObservableObject {
             guard let display = catalog.display, displaySelectionReady,
                   activeDisplayID == display.id, displayInventoryID == display.inventory,
                   displays.filter({ $0.id == display.id }).count == 1,
-                  displays.first(where: { $0.id == display.id })?.role == nil else { return nil }
+                  let selected = displays.first(where: { $0.id == display.id }),
+                  acceptsActivationDisplay(selected, canMove: moveWindowToSelectedDisplayAvailable) else { return nil }
         }
         #endif
         if active == .none {

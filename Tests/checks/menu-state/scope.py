@@ -58,7 +58,7 @@ methods = ['func subscribeToMenus()', 'func fetchTopMenu(', 'func fetchMenu(_ ro
            'private func receiveMenus(', 'private func finishMenus(', 'private var menusTimeout:',
            'private func scheduleMenusExpiry()', 'private func expireMenus()', 'func resetMenus()',
            'func menusMoved()', 'private func nextMenuToken()', 'private func runningChanged()', 'func pictureInPictureChanged(', 'var canActivateApplication:', 'var applicationActivationMessage:',
-           'private var applicationActivationUnavailableReason:', 'private func observeApplicationActivationCatalog(', 'private func captureApplicationActivationTarget()',
+           'private func acceptsActivationDisplay(', 'private var applicationActivationUnavailableReason:', 'private func observeApplicationActivationCatalog(', 'private func captureApplicationActivationTarget()',
            'func activateApplication(', 'private func receiveApplicationActivation(', 'private func cancelApplicationActivation(',
            'private func scheduleActivationExpiry(', 'private func expireApplicationActivation(', 'var orderedWindows:', 'var activationWindows:',
            'func moveWindow(', 'func canCommandWindow(', 'func otherMacWindows(', 'private func showGlobalWindowFocusFeedback(', 'private func invalidatePresentedInput()']
@@ -113,6 +113,7 @@ final class RecoveryProbe {
     func leftForeground() { leaves += 1 }
 }
 enum PenStrokes { struct Palm {} }
+func askDefaultExtendedDesktop() {}
 final class StreamClient {
     var palm = PenStrokes.Palm()
     func suspendPen() {}
@@ -123,6 +124,10 @@ final class StreamClient {
     var appInBackground = false
     func considerKeyframeAsk() {}
     func pictureBackInSill() {}
+    var workScreenWanted = false
+    var unprotectedSince: Double?
+    var voiceTarget: UUID?
+    func cancelVoiceCommand() {}
     var applicationActivationCapability: Int?
     var displayScopedApplicationActivationCapability: Int?
     var isSecondaryScene = false
@@ -164,10 +169,10 @@ final class StreamClient {
     func activationCatalog(_ epoch: VideoEpoch?, peer: NWConnection, capability: Int? = 1, generation: String? = nil,
                            scoped: Int? = 1, displayID: UInt32? = 7, inventory: UUID? = nil, role: String? = nil,
                            activationIDs: [UInt32]? = nil, additionalWindows: [WindowInfo] = [], globalFocus: Int? = nil,
-                           moveWindow: Int? = nil) {
+                           moveWindow: Int? = nil, isMain: Bool = false) {
         activeDisplayID = active == .desktop ? displayID : nil
         displayInventoryID = active == .desktop ? (inventory ?? fixtureInventory) : nil
-        displays = activeDisplayID.map { [DisplayInfo(id: $0, name: "fixture", width: 1920, height: 1080, isMain: false, role: role)] } ?? []
+        displays = activeDisplayID.map { [DisplayInfo(id: $0, name: "fixture", width: 1920, height: 1080, isMain: isMain, role: role)] } ?? []
         windows = [WindowInfo(id: 42, title: "Test", appName: "Finder", bundleID: "com.apple.finder", width: 100, height: 100)] + additionalWindows
         dockApps = [AppInfo(name: "Finder", bundleID: "com.apple.finder")]
         apps = [AppInfo(name: "Closed", bundleID: "org.test.closed")]
@@ -759,6 +764,14 @@ func check(_ ok: @autoclosure () -> Bool, _ name: String) {
         virtual.install(e, peer: virtualPeer); virtual.activationCatalog(e, peer: virtualPeer, role: "extended")
         virtual.activateApplication(bundleID: "com.apple.finder"); await drain(virtual)
         check(virtualPeer.writes.isEmpty && virtual.applicationActivationMessage?.contains("가상") == true, "virtual role explicitly refused")
+        for (main, secondary, move) in [(true, false, 1), (false, false, 1), (true, true, 1), (true, false, 0)] {
+            let work = StreamClient(), peer = NWConnection()
+            work.isSecondaryScene = secondary
+            work.install(e, peer: peer)
+            work.activationCatalog(e, peer: peer, role: "ipadExtendedDesktop", moveWindow: move, isMain: main)
+            work.activateApplication(bundleID: "com.apple.finder"); await drain(work)
+            check((!peer.writes.isEmpty) == (main && !secondary && move == 1), "only the host-authorized iPad work screen opens an app")
+        }
         for source in [StreamSource.none, .window(42)] {
             let client = StreamClient(), peer = NWConnection(), video = source == .none ? nil : epoch(source)
             client.isSecondaryScene = true; client.install(video, peer: peer); client.active = source
