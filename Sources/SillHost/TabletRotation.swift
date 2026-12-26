@@ -22,7 +22,7 @@ final class TabletRotation {
         driver = Driver(target: id, defaults: preferences, read: Self.screens, turn: Self.turn, place: Self.place)
     }
 
-    func update(connected: Bool) {
+    func update(connected: Bool, kzn: Bool = false) {
         guard let driver, !stopped else { return }
         pending?.cancel()
         pending = Task { [weak self] in
@@ -30,7 +30,7 @@ final class TabletRotation {
                 try await Task.sleep(for: connected ? .milliseconds(650) : .seconds(1))
                 while self?.displaysTurning() == true { try await Task.sleep(for: .milliseconds(200)) }
                 try Task.checkCancellation()
-                self?.queue.async(execute: DispatchWorkItem { driver.apply(connected: connected) })
+                self?.queue.async(execute: DispatchWorkItem { driver.applySession(connected: connected, kzn: kzn) })
             } catch { return }
         }
     }
@@ -38,7 +38,7 @@ final class TabletRotation {
     func stop() {
         stopped = true
         pending?.cancel()
-        if let driver { queue.sync { driver.apply(connected: false) } }
+        if let driver { queue.sync { driver.applySession(connected: false, kzn: false) } }
     }
 
     struct Screen: Codable, Equatable {
@@ -55,6 +55,30 @@ final class TabletRotation {
         let turn: (Screen) -> Void
         let place: ([Screen]) -> Bool
         var record: String { "CCRTabletPortrait.v1." + target }
+
+        // With shared Spaces the native Dock belongs to the main display. Translate
+        // the whole arrangement as a unit and undo this before restoring rotation.
+        func applySession(connected: Bool, kzn: Bool) {
+            let key = "CCRTabletPreviousMain.v1." + target
+            let previous = defaults.string(forKey: key)
+            if !kzn, let previous {
+                if WorkScreen.key(of: CGMainDisplayID()) == target {
+                    guard TabletRotation.makeMain(previous) else { return }
+                }
+                if WorkScreen.key(of: CGMainDisplayID()) == previous { defaults.removeObject(forKey: key) }
+            }
+            apply(connected: connected)
+            guard connected, kzn, defaults.data(forKey: record) != nil,
+                  CGDisplayIsInMirrorSet(CGMainDisplayID()) == 0, let current = WorkScreen.key(of: CGMainDisplayID()), current != target,
+                  previous == nil || previous == current,
+                  read().contains(where: { $0.key == target && $0.degrees == 0 && $0.frame.width > $0.frame.height })
+            else { return }
+            if previous == nil {
+                defaults.set(current, forKey: key)
+                guard defaults.synchronize(), defaults.string(forKey: key) == current else { return }
+            }
+            _ = TabletRotation.makeMain(target)
+        }
 
         func apply(connected: Bool) {
             let saved = defaults.data(forKey: record)
@@ -127,6 +151,29 @@ final class TabletRotation {
             }
             if rotating { print("Tablet rotation: \(goal.degrees) degrees at \(goal.hz) Hz.") }
         }
+    }
+
+    nonisolated static func translated(_ frame: CGRect, relativeTo main: CGRect) -> CGPoint {
+        CGPoint(x: frame.minX - main.minX, y: frame.minY - main.minY)
+    }
+
+    private nonisolated static func makeMain(_ key: String) -> Bool {
+        let ids = WindowCatalog.onlineDisplayIDs().filter { CGDisplayIsActive($0) != 0 }
+        guard let target = ids.first(where: { WorkScreen.key(of: $0) == key }),
+              ids.allSatisfy({ CGDisplayIsInMirrorSet($0) == 0 }) else { return false }
+        let origin = CGDisplayBounds(target)
+        var transaction: CGDisplayConfigRef?
+        guard CGBeginDisplayConfiguration(&transaction) == .success, let transaction else { return false }
+        for id in [target] + ids.filter({ $0 != target }) {
+            let p = translated(CGDisplayBounds(id), relativeTo: origin)
+            guard CGConfigureDisplayOrigin(transaction, id, Int32(p.x), Int32(p.y)) == .success else {
+                CGCancelDisplayConfiguration(transaction)
+                return false
+            }
+        }
+        guard CGCompleteDisplayConfiguration(transaction, .forSession) == .success else { return false }
+        print("Tablet Dock: native main display changed, confirmed=\(CGMainDisplayID() == target)")
+        return CGMainDisplayID() == target
     }
 
     private nonisolated static func screens() -> [Screen] {

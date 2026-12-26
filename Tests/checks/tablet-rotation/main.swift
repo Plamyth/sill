@@ -102,3 +102,13 @@ monitors.append(extra)
 first.apply(connected: false)
 precondition(!saved() && monitors == [portrait, left, extra])
 print("Passed: tablet identification, reconnect, arrangement, previous landscape, absence, failures and relaunch")
+
+let landscapeRect = CGRect(x: -2560, y: -1139, width: 2560, height: 1440)
+let shiftedPanel = CGRect(x: 2560, y: 1139, width: 1512, height: 982)
+for rect in [landscapeRect, CGRect(x: 0, y: 0, width: 1512, height: 982),
+             CGRect(x: -5120, y: -1139, width: 2560, height: 1440), extra.frame] {
+    var shifted = rect
+    shifted.origin = TabletRotation.translated(rect, relativeTo: landscapeRect)
+    precondition(TabletRotation.translated(shifted, relativeTo: shiftedPanel) == rect.origin)
+}
+print("PASS native Dock main display and reverse translation")

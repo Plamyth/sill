@@ -1495,7 +1495,7 @@ package final class StreamCoordinator {
                 if TabletRotation.matches(name), self.isTrustedTabletConnection(connection) {
                     self.tablets.insert(id)
                     if name.hasPrefix("CCR Android (") { self.kznDisplays.insert(id) }
-                    self.tabletRotation?.update(connected: true)
+                    self.tabletRotation?.update(connected: true, kzn: !self.kznDisplays.isEmpty)
                 }
                 self.requestExtendedDesktop(for: connection, hello: hello)
                 guard !name.isEmpty else { return }
@@ -3220,9 +3220,14 @@ package final class StreamCoordinator {
             if action == .move, same { return true }
             dockPress = nil
             if action == .leftUp {
-                guard same, ContinuousClock.now - tile.pressedAt <= .seconds(1), TabletDock.application(at: point) == tile.request.bundleID else { return true }
-                activateApplication(StreamMessage(kind: .activateApplication, timestamp: Date().timeIntervalSince1970,
-                    isKeyframe: false, payload: Wire.encode(tile.request)), from: connection, dockTap: true)
+                guard same, ContinuousClock.now - tile.pressedAt <= .seconds(1),
+                      let participation = applicationActivationParticipation(connection),
+                      applicationActivationIsCurrent(tile.request, connection: connection, participation: participation)
+                else { return true }
+                // Press exactly the macOS Dock tile now under the finger. A delayed AX reply
+                // is not a reason to repeat the click or launch another copy.
+                let pressed = TabletDock.press(at: point, bundleID: tile.request.bundleID)
+                print("[AppActivation] Native Dock press accepted=\(pressed)")
                 return true
             }
             if action == .move, !injector.isolatesPhysicalInput,
@@ -3306,7 +3311,7 @@ package final class StreamCoordinator {
         return display.frame
     }
 
-    private func activateApplication(_ message: StreamMessage, from connection: NWConnection, dockTap: Bool = false) {
+    private func activateApplication(_ message: StreamMessage, from connection: NWConnection) {
         guard message.payload.count <= StreamMessage.clientPayloadLimit(for: .activateApplication),
               let request = Wire.decode(ActivateApplication.self, from: message.payload),
               let participation = applicationActivationParticipation(connection) else { return }
@@ -3366,10 +3371,6 @@ package final class StreamCoordinator {
         }, reply: { [weak self, weak connection] result in
             guard let self, let connection, self.server.connectionIsCurrent(connection),
                   self.connections[ObjectIdentifier(connection)] === connection else { return }
-            if dockTap {
-                print("[AppActivation] Dock tap: \(result.status.rawValue)")
-                return
-            }
             self.server.send(StreamMessage(kind: .applicationActivationResult, timestamp: Date().timeIntervalSince1970,
                 isKeyframe: false, payload: Wire.encode(result)), to: connection)
         })
@@ -4509,7 +4510,7 @@ package final class StreamCoordinator {
         guard tablets.remove(id) != nil else { return }
         kznDisplays.remove(id)
         tabletVoice.cancel(id)
-        tabletRotation?.update(connected: !tablets.isEmpty)
+        tabletRotation?.update(connected: !tablets.isEmpty, kzn: !kznDisplays.isEmpty)
     }
 
     private func markRevoked(_ id: ObjectIdentifier) {
@@ -7191,7 +7192,7 @@ package final class StreamCoordinator {
     }
 
     private func displaysChanged() {
-        tabletRotation?.update(connected: !tablets.isEmpty)
+        tabletRotation?.update(connected: !tablets.isEmpty, kzn: !kznDisplays.isEmpty)
         desktopGestureSelection?.state = .cancelled
         guard !synthetic else { return }
         if !peerStreams.isEmpty {

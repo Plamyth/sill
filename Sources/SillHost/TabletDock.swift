@@ -15,7 +15,17 @@ struct TabletDock {
     }
 
     @MainActor
-    static func application(at point: CGPoint) -> String? {
+    static func application(at point: CGPoint) -> String? { item(at: point)?.bundle }
+
+    @MainActor
+    static func press(at point: CGPoint, bundleID: String) -> Bool {
+        guard let tile = item(at: point), tile.bundle == bundleID else { return false }
+        AXUIElementSetMessagingTimeout(tile.element, 0.25)
+        return AXUIElementPerformAction(tile.element, kAXPressAction as CFString) == .success
+    }
+
+    @MainActor
+    private static func item(at point: CGPoint) -> (element: AXUIElement, bundle: String)? {
         let system = AXUIElementCreateSystemWide()
         var found: AXUIElement?
         var pid: pid_t = 0
@@ -31,6 +41,7 @@ struct TabletDock {
         guard value(kAXRoleAttribute) as? String == kAXDockItemRole,
               value(kAXSubroleAttribute) as? String == kAXApplicationDockItemSubrole,
               let url = value(kAXURLAttribute) as? URL, url.isFileURL, url.pathExtension == "app" else { return nil }
-        return Bundle(url: url)?.bundleIdentifier
+        guard let id = Bundle(url: url)?.bundleIdentifier else { return nil }
+        return (item, id)
     }
 }
