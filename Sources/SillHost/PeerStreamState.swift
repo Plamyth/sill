@@ -39,7 +39,8 @@ struct PeerStreamState {
         sequence &+= 1
         let physical = display.flatMap { selection -> DisplayInfo? in
             let matches = inventory.infos.filter { $0.id == selection.displayID }
-            guard matches.count == 1, matches[0].role == nil else { return nil }
+            guard matches.count == 1, matches[0].role == nil ||
+                (matches[0].role == "ipadExtendedDesktop" && matches[0].isMain) else { return nil }
             return matches[0]
         }
         let ticket = Ticket(incarnation: incarnation, operation: UUID(), source: source, display: display,

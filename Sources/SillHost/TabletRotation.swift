@@ -158,9 +158,12 @@ final class TabletRotation {
     }
 
     private nonisolated static func makeMain(_ key: String) -> Bool {
-        let ids = WindowCatalog.onlineDisplayIDs().filter { CGDisplayIsActive($0) != 0 }
+        // Never break an unrelated mirror group. Its source owns its position.
+        let ids = WindowCatalog.onlineDisplayIDs().filter {
+            CGDisplayIsActive($0) != 0 && CGDisplayMirrorsDisplay($0) == kCGNullDirectDisplay
+        }
         guard let target = ids.first(where: { WorkScreen.key(of: $0) == key }),
-              ids.allSatisfy({ CGDisplayIsInMirrorSet($0) == 0 }) else { return false }
+              CGDisplayIsInMirrorSet(target) == 0, CGDisplayIsInMirrorSet(CGMainDisplayID()) == 0 else { return false }
         let origin = CGDisplayBounds(target)
         var transaction: CGDisplayConfigRef?
         guard CGBeginDisplayConfiguration(&transaction) == .success, let transaction else { return false }

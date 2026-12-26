@@ -433,6 +433,25 @@ struct Checks {
               "a second inventory change before the capture starts keeps the ticket's physical frame")
         await scopedPeer.close()
 
+        target.bounds?.x = 30
+        target.role = "ipadExtendedDesktop"
+        target.isMain = true
+        refresh("gx/portrait")
+        let work = PeerStreamSession(driver: FakeCapture(), configuration: { .standard }, inventory: { scoped })
+        work.selectDisplay(DisplaySelection(displayID: 1, inventoryID: scoped.revision!, origin: .human))
+        await settle()
+        let workEpoch = work.epoch
+        refresh("gx/landscape")
+        work.catalogChanged(); await settle()
+        check(workEpoch != nil && work.epoch == workEpoch && work.state.display?.inventoryID == scoped.revision,
+              "same iPad main display keeps native Dock after GX turns")
+        let activeWork = scoped.revision
+        target.isMain = false
+        refresh("gx/primary")
+        work.catalogChanged(); await settle()
+        check(work.state.display?.inventoryID == activeWork, "a resting work display cannot renew Dock access")
+        await work.close()
+
         let displayDriver = FakeCapture()
         let displayPeer = PeerStreamSession(driver: displayDriver, configuration: { .standard }, inventory: { inventory })
         displayPeer.selectDisplay(DisplaySelection(displayID: 1, inventoryID: inventory.revision!)); await settle()

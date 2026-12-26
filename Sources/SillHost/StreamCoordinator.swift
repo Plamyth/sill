@@ -3237,7 +3237,7 @@ package final class StreamCoordinator {
             }
         }
         guard action == .leftDown, point.y >= rect.maxY - 200,
-              let bundle = TabletDock.application(at: point), dockApps().contains(where: { $0.bundleID == bundle }),
+              let bundle = TabletDock.application(at: point),
               let participation = applicationActivationParticipation(connection) else { return false }
         let request = ActivateApplication(requestID: UUID(), bundleID: bundle, generation: epoch.generation,
             videoEpoch: epoch.id, displayID: selection.displayID, displayInventoryID: selection.inventoryID,
