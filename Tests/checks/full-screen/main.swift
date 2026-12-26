@@ -406,17 +406,127 @@ check(!FullScreenPolicy.offered(window: .zero, screen: screen), "no window, noth
 typealias S = FullScreenPolicy.Situation
 check(FullScreenPolicy.mustShow(S()) == nil, "nothing calls the interface back while a window streams")
 let reasons: [(S, FullScreenPolicy.ShowReason)] = [
-    (S(tour: true), .tour), (S(pairing: true), .pairing), (S(linkLine: true), .linkLine),
+    (S(tour: true), .tour), (S(pairing: true), .pairing),
     (S(lockCover: true), .locked), (S(offConsoleView: true), .offConsoleView), (S(streaming: false), .nothingStreams),
     (S(coversScreen: false), .window),
 ]
 for (s, reason) in reasons { check(FullScreenPolicy.mustShow(s) == reason, "\(reason.rawValue) brings the interface back") }
-check(FullScreenPolicy.mustShow(S(coversScreen: false, streaming: false, tour: true, pairing: true, linkLine: true, lockCover: true, offConsoleView: true)) == .tour,
+check(FullScreenPolicy.mustShow(S(coversScreen: false, streaming: false, tour: true, pairing: true, lockCover: true, offConsoleView: true)) == .tour,
       "the first reason in order is the one said")
 check(FullScreenPolicy.mustShow(S(somethingOpen: true)) == nil, "something open over the stream is no reason to show")
+check(FullScreenPolicy.ShowReason.allCases.count == 6, "six reasons bring the interface back by itself: the link's line is a line over the picture, not one of them")
 check(FullScreenPolicy.hideAllowed(S()), "a hide is allowed while a window streams")
 check(!FullScreenPolicy.hideAllowed(S(somethingOpen: true)), "no hide while something is open over the stream")
 for (s, reason) in reasons { check(!FullScreenPolicy.hideAllowed(s), "no hide while \(reason.rawValue) would bring it back") }
+
+// MARK: - The keyboard's way in (⌃⌥⌘S)
+
+do {
+    let control: UInt64 = 0x40000, option: UInt64 = 0x80000, command: UInt64 = 0x100000, shift: UInt64 = 0x20000
+    let capsLock: UInt64 = 0x10000, keypad: UInt64 = 0x200000
+    let s = SillMenuChord.usage
+    check(s == 0x16, "the chord's key is S (HID usage 0x16)")
+    check(SillMenuChord.matches(usage: s, modifiers: control | option | command), "⌃⌥⌘S is the chord")
+    check(SillMenuChord.matches(usage: s, modifiers: control | option | command | capsLock), "Caps Lock on does not change it")
+    check(SillMenuChord.matches(usage: s, modifiers: control | option | command | keypad), "nor does the keypad's bit")
+    check(!SillMenuChord.matches(usage: s, modifiers: control | option | command | shift), "⌃⌥⇧⌘S is another shortcut: the Mac's")
+    for (name, flags) in [("⌘S", command), ("⌃⌘S", control | command), ("⌥⌘S", option | command), ("⌃⌥S", control | option), ("S", 0)] {
+        check(!SillMenuChord.matches(usage: s, modifiers: flags), "\(name) is the Mac's, not the chord")
+    }
+    check(!SillMenuChord.matches(usage: 0x17, modifiers: control | option | command), "⌃⌥⌘T is the Mac's, not the chord")
+    check(FullScreenPolicy.summon(.hidden, hideAllowed: true) == .show, "the chord brings a hidden interface in")
+    check(FullScreenPolicy.summon(.hidden, hideAllowed: false) == .show, "the chord brings it in whatever a hide would be")
+    check(FullScreenPolicy.summon(.shown, hideAllowed: true) == .hide, "the chord puts a shown interface away")
+    check(FullScreenPolicy.summon(.shown, hideAllowed: false) == nil, "nothing while something that would bring it back is open")
+}
+
+// MARK: - The menu as a switch (build 114; build 111's tap to close is gone)
+
+do {
+    // The connection's one hide waits only while nobody has turned the menu on.
+    check(FullScreenPolicy.connectionHidePending(true, shownByPerson: false), "shown by itself: the connection's hide still waits")
+    check(!FullScreenPolicy.connectionHidePending(true, shownByPerson: true), "a person turned it on: the connection's hide no longer comes")
+    check(!FullScreenPolicy.connectionHidePending(false, shownByPerson: false) && !FullScreenPolicy.connectionHidePending(false, shownByPerson: true),
+          "done once: never again")
+    // Only what came by itself goes by itself (putAwayAgain): a person's menu stays whatever the Mac gets.
+    check(!FullScreenPolicy.putAwayAgain(.shown, shownByItself: false, S()), "a menu a person opened stays open")
+    check(FullScreenPolicy.putAwayAgain(.shown, shownByItself: true, S()), "a menu that came by itself goes when nothing needs it")
+    // ⌃⌥⌘S closes it (one of the three ways).
+    check(FullScreenPolicy.summon(.shown, hideAllowed: true) == .hide, "⌃⌥⌘S closes the open menu")
+}
+
+// MARK: - Two fingers from the top (build 112, the iPad)
+
+do {
+    typealias M = TwoFingerMenuSwipe
+    let band = M.reach(topInset: 0)
+    func judge(_ level: ChromeLevel = .hidden, allowed: Bool = true, panel: Bool = false, pad: Bool = true, fingers: Int = 2,
+               y: Double = 20, dx: Double = 0, dy: Double = 30) -> M.Verdict {
+        M.judge(level, hideAllowed: allowed, panelOpen: panel, onIPad: pad, fingers: fingers, landingY: y, band: band, dx: dx, dy: dy)
+    }
+    check(band == 48 && M.reach(topInset: 24) == 72, "the band: 48 pt under the window's top inset")
+    // The five cases the decision fixes.
+    check(judge(y: 20, dy: 30) == .open, "two fingers landing in the band and going down: open")
+    check(judge(y: 300, dy: 30) == .macScroll, "landing below the band: the Mac's scroll")
+    check(judge(.shown, dy: -30) == .close, "the menu open, two fingers up: close")
+    check(judge(fingers: 1) == .notApplicable && judge(.shown, fingers: 1, dy: -30) == .notApplicable, "one finger: not this rule's")
+    check(judge(panel: true) == .notApplicable && judge(.shown, panel: true, dy: -30) == .notApplicable, "a panel open: nothing")
+    // The edges of it.
+    check(judge(y: band) == .open && judge(y: band + 0.5) == .macScroll, "the band's edge is in it")
+    check(judge(dx: 30, dy: 30) == .open && judge(dx: 31, dy: 30) == .macScroll, "45 degrees opens, steeper sideways scrolls")
+    check(judge(dy: -30) == .macScroll, "up from the band with the menu away: the Mac's scroll")
+    check(judge(.shown, dy: 30) == .macScroll && judge(.shown, dx: 30, dy: 0) == .macScroll, "the menu open, down or sideways: still the Mac's scroll")
+    check(judge(.shown, allowed: false, dy: -30) == .notApplicable, "the menu open with something that needs it: nothing closes")
+    check(judge(pad: false) == .notApplicable, "an iPhone keeps its left edge")
+    check(judge(fingers: 3) == .notApplicable, "three fingers are the Mac's gesture")
+    // Who is held at landing: with the menu away only the band, so the Mac's Dock at the bottom waits for nothing.
+    check(M.holdsAtLanding(.hidden, y: 10, band: band), "a finger in the band is held while judged")
+    check(!M.holdsAtLanding(.hidden, y: 1000, band: band), "a tap on the Mac's Dock at the bottom is let go at its landing")
+    check(!M.holdsAtLanding(.hidden, y: band + 1, band: band), "just below the band: let go")
+    check(M.holdsAtLanding(.shown, y: 1000, band: band), "with the menu open a stroke anywhere may be the push up")
+    // At the lift.
+    check(M.completes(.open, travel: 60, velocity: 0) && !M.completes(.open, travel: 59, velocity: 0), "60 pt down opens it")
+    check(M.completes(.open, travel: 20, velocity: 400) && !M.completes(.open, travel: 19, velocity: 1000)
+          && !M.completes(.open, travel: 20, velocity: 399), "a quick flick of 20 pt opens it")
+    check(M.completes(.close, travel: -60, velocity: 0) && !M.completes(.close, travel: 60, velocity: 0), "60 pt up closes it, down does not")
+    check(!M.completes(.macScroll, travel: 500, velocity: 2000) && !M.completes(.notApplicable, travel: -500, velocity: -2000), "a scroll never opens or closes")
+}
+
+// MARK: - The system's edges while the menu is away (build 112)
+
+// The top too (build 117's field report: two fingers from the top rarely brought the menu in): a top edge left to iPadOS
+// is the system's first (UIKit's preferredScreenEdgesDeferringSystemGestures), so Notification Center and Control Center
+// take or hold the strokes that start there, the two-finger menu swipe's and the Mac's own top swipes (MacEdgeSwipe).
+check(FullScreenPolicy.deferredEdges(hidden: true, onIPad: true) == [.top, .bottom],
+      "an iPad defers its top edge (Sill's menu, the Mac's menu bar and Control Center) and its bottom edge (the Mac's Dock), not the left")
+check(FullScreenPolicy.deferredEdges(hidden: true, onIPad: false) == [.leading], "an iPhone defers its left edge, its swipe in")
+check(FullScreenPolicy.deferredEdges(hidden: false, onIPad: true).isEmpty && FullScreenPolicy.deferredEdges(hidden: false, onIPad: false).isEmpty,
+      "with the menu shown nothing is deferred")
+// A tap in the bottom band reaches the Mac with no wait: nothing in the window holds it with the menu away.
+for y in stride(from: 600.0, through: 1366.0, by: 1) {
+    if TwoFingerMenuSwipe.holdsAtLanding(.hidden, y: y, band: TwoFingerMenuSwipe.reach(topInset: 24)) {
+        check(false, "a finger at \(y) pt with the menu away is held"); break
+    }
+}
+
+// MARK: - Put away again (an iPad's interface that came back by itself)
+
+do {
+    // A person's interface (shownByItself false) stays whatever the situation; Sill's goes once nothing needs it.
+    check(!FullScreenPolicy.putAwayAgain(.shown, shownByItself: false, S()), "an interface a person brought in stays when nothing needs it")
+    check(FullScreenPolicy.putAwayAgain(.shown, shownByItself: true, S()), "an interface that came by itself goes when nothing needs it")
+    for (s, reason) in reasons {
+        check(!FullScreenPolicy.putAwayAgain(.shown, shownByItself: true, s), "it stays while \(reason.rawValue) needs it")
+        check(!FullScreenPolicy.putAwayAgain(.shown, shownByItself: false, s), "a person's stays while \(reason.rawValue) needs it, too")
+    }
+    check(!FullScreenPolicy.putAwayAgain(.shown, shownByItself: true, S(somethingOpen: true)), "it stays while something is open over the stream")
+    check(!FullScreenPolicy.putAwayAgain(.hidden, shownByItself: true, S()), "nothing to put away when it is hidden")
+    // One lock of the Mac: it comes in by itself, the cover goes, it goes.
+    var lock = S(lockCover: true)
+    check(FullScreenPolicy.mustShow(lock) == .locked && !FullScreenPolicy.putAwayAgain(.shown, shownByItself: true, lock), "the cover is up: it stays")
+    lock.lockCover = false
+    check(FullScreenPolicy.putAwayAgain(.shown, shownByItself: true, lock), "the cover is gone: it goes")
+}
 
 // MARK: - The shake and the Settings rows
 
@@ -432,10 +542,13 @@ check(FullScreenPolicy.rowsPlace(macSettingsShown: false) == .thisDevice, "they 
 
 // MARK: - The hint
 
-check(FullScreenPolicy.showsHint(shownBefore: 0, forced: false), "the first time, the hint")
-check(FullScreenPolicy.showsHint(shownBefore: FullScreenPolicy.hintTimes - 1, forced: false), "the third time, the hint")
-check(!FullScreenPolicy.showsHint(shownBefore: FullScreenPolicy.hintTimes, forced: false), "the fourth time, none")
-check(FullScreenPolicy.showsHint(shownBefore: 99, forced: true), "-SillFullScreenHint 1 forces it")
+check(FullScreenPolicy.showsHint(shownBefore: 0, forced: false, onIPad: false), "the first time, the hint")
+check(FullScreenPolicy.showsHint(shownBefore: FullScreenPolicy.hintTimes - 1, forced: false, onIPad: false), "the third time, the hint")
+check(!FullScreenPolicy.showsHint(shownBefore: FullScreenPolicy.hintTimes, forced: false, onIPad: false), "the fourth time, none")
+check(FullScreenPolicy.showsHint(shownBefore: 99, forced: true, onIPad: false), "-SillFullScreenHint 1 forces it")
+// An iPad: never by itself (build 115, AutoGuide); only the DEBUG flag, for a photo.
+check(!FullScreenPolicy.showsHint(shownBefore: 0, forced: false, onIPad: true), "an iPad's first time: no hint")
+check(FullScreenPolicy.showsHint(shownBefore: 0, forced: true, onIPad: true), "an iPad: -SillFullScreenHint 1 still forces it")
 check(FullScreenPolicy.hintTimes == 3 && FullScreenPolicy.hintSeconds == 2.5, "three times, two and a half seconds")
 
 // MARK: - The room
@@ -466,19 +579,75 @@ check(FullScreenPolicy.room(size: CGSize(width: 466, height: 678), insets: I(bot
       == CGRect(x: 0, y: 0, width: 382, height: 678), "the Duo's cover upright: clear of the camera strip")
 check(FullScreenPolicy.room(size: CGSize(width: 10, height: 10), insets: I(top: 20, left: 20), choice: .safeArea).width == 0,
       "insets larger than the screen leave no room, never a negative one")
+// The same room measured while the controls show (phase 2b's `Viewport.room`): the reader keeps the top and the sides.
+check(FullScreenPolicy.hiddenRoom(reader: CGSize(width: 393, height: 793), readerInsets: I(top: 59), insets: I(top: 59, bottom: 34),
+                                  choice: .clearOfHousing)
+      == FullScreenPolicy.room(size: phoneUpright, insets: I(top: 59, bottom: 34), choice: .clearOfHousing),
+      "the room while shown: an iPhone upright, the reader under the island, the same room as hidden")
+check(FullScreenPolicy.hiddenRoom(reader: CGSize(width: 734, height: 393), readerInsets: I(left: 59, right: 59),
+                                  insets: I(left: 59, bottom: 21, right: 59), choice: .clearOfHousing)
+      == CGRect(x: 59, y: 0, width: 734, height: 393), "…sideways, the reader between the housing's sides: the same room as hidden")
+check(FullScreenPolicy.hiddenRoom(reader: phoneSideways, readerInsets: I(), insets: I(left: 59, bottom: 21, right: 59), choice: .clearOfHousing)
+      == FullScreenPolicy.room(size: phoneSideways, insets: I(left: 59, bottom: 21, right: 59), choice: .clearOfHousing),
+      "…hidden (the reader the whole screen, no insets of its own): the room itself")
+check(FullScreenPolicy.hiddenRoom(reader: CGSize(width: 669, height: 927), readerInsets: I(top: 24), insets: I(top: 24, bottom: 34),
+                                  choice: .clearOfHousing, topIsStatusBar: true, foldTop: 431.5)
+      == CGRect(x: 0, y: 0, width: 669, height: 455.5), "the Duo's laptop pose while shown: above the fold, the fold moved by the kept top")
+check(FullScreenPolicy.hiddenRoom(reader: CGSize(width: 1133, height: 724), readerInsets: I(top: 20), insets: I(top: 20, bottom: 20),
+                                  choice: .clearOfHousing, topIsStatusBar: true).size == CGSize(width: 1133, height: 744),
+      "an iPad mini with its status bar showing: its whole screen, 1133 × 744")
 
 // MARK: - The levels and the words
 
 check(ChromeLevel.shown.afterHide == .hidden && ChromeLevel.hidden.afterReveal == .shown, "one level: Full Screen hides it all, a swipe brings it all")
 check(ChromeLevel.shown < ChromeLevel.hidden && ChromeLevel.allCases.count == 2, "two levels in this build, ordered")
 check(ChromeLevel.hidden.rawValue - ChromeLevel.shown.rawValue == 2, "room for a level between (#279's second step)")
-check(FullScreenPolicy.Copy.footnote == "Sill의 조작 버튼을 숨기고 화면만 표시합니다. 왼쪽 가장자리에서 안쪽으로 쓸어넘기면 다시 표시됩니다.",
+check(FullScreenPolicy.Copy.footnote == "Sill의 조작 버튼을 숨기고 화면만 표시합니다. 왼쪽 가장자리에서 안쪽으로 쓸어넘기거나 ⌃⌥⌘S를 누르면 다시 표시됩니다.",
       "Full Screen's words")
+check(FullScreenPolicy.Copy.settingsFootnote(onIPad: false) == FullScreenPolicy.Copy.footnote, "the iPhone's Settings line as it was")
+check(FullScreenPolicy.Copy.settingsFootnote(onIPad: true).hasPrefix(FullScreenPolicy.Copy.iPadFootnote + " ")
+      && FullScreenPolicy.Copy.iPadFootnote.contains("두 손가락으로 화면 위쪽 가장자리에서 아래로") && !FullScreenPolicy.Copy.iPadFootnote.contains("왼쪽")
+      && FullScreenPolicy.Copy.closeLine.contains("두 손가락으로 위로 쓸어올리거나 ⌃⌥⌘S를 누르거나 메뉴의 닫기 버튼") && !FullScreenPolicy.Copy.closeLine.contains("한 번 눌러"),
+      "the iPad's Settings line: two fingers down to open; two up, ⌃⌥⌘S or the close button to close; no tap")
+check(FullScreenPolicy.Copy.hint(onIPad: false) == FullScreenPolicy.Copy.hintLine && FullScreenPolicy.Copy.hint(onIPad: true) == FullScreenPolicy.Copy.iPadHintLine
+      && !FullScreenPolicy.Copy.iPadHintLine.contains("왼쪽"), "the hint: the iPhone's left edge, the iPad's two fingers")
 check(FullScreenPolicy.Copy.shakeTitle == "흔들어서 조작 버튼 표시", "the switch's title")
 check(FullScreenPolicy.Copy.shakeFootnote(device: "iPad") == "iPad를 흔들어도 조작 버튼이 다시 표시됩니다.", "the switch's words name the device")
 check(FullScreenPolicy.Copy.notOffered == "Sill이 화면 전체를 채울 때 전체 화면을 사용할 수 있습니다.", "while Sill does not fill the screen")
 check(FullScreenPolicy.Copy.pictureLabel(mac: "Mac mini") == "Mac mini 화면입니다. Sill의 조작 버튼이 숨겨져 있습니다.", "the picture's label")
 check(FullScreenPolicy.Copy.inputLabels.first == FullScreenPolicy.Copy.action, "Voice Control's first name is the action's")
+
+// MARK: - The window held at the screen's size (SceneSizeLock, build 114)
+
+do {
+    let system = SceneSizeLock.Limits(minimum: CGSize(width: 320, height: 320), maximum: CGSize(width: 4000, height: 4000))
+    let landscape = CGSize(width: 1376, height: 1032), portrait = CGSize(width: 1032, height: 1376)
+    let on = SceneSizeLock.Situation(onIPad: true, mainScene: true, externalScreen: false, connected: true)
+    check(SceneSizeLock.limits(on, screen: landscape, released: system) == .init(minimum: landscape, maximum: landscape),
+          "connected on the iPad's main scene: held at the screen's size both ways")
+    check(SceneSizeLock.limits(on, screen: portrait, released: system) == .init(minimum: portrait, maximum: portrait),
+          "a turn: held again at the new size")
+    let external = CGSize(width: 2560, height: 1440)
+    check(SceneSizeLock.limits(on, screen: external, released: system).minimum == external, "a new screen size: held at it")
+    var off = on; off.connected = false
+    check(SceneSizeLock.limits(off, screen: landscape, released: system) == system, "disconnected (the connection screen): the system's own")
+    off = on; off.mainScene = false
+    check(SceneSizeLock.limits(off, screen: landscape, released: system) == system, "a second window of Sill's: the system's own")
+    off = on; off.externalScreen = true
+    check(SceneSizeLock.limits(off, screen: external, released: system) == system, "on an external display: the system's own")
+    off = on; off.onIPad = false
+    check(SceneSizeLock.limits(off, screen: CGSize(width: 393, height: 852), released: system) == system, "an iPhone: untouched")
+    check(SceneSizeLock.limits(on, screen: .zero, released: system) == system, "no screen size yet: the system's own")
+    var count = 0
+    for bits in 0..<16 {
+        let s = SceneSizeLock.Situation(onIPad: bits & 1 != 0, mainScene: bits & 2 != 0, externalScreen: bits & 4 != 0, connected: bits & 8 != 0)
+        if SceneSizeLock.locks(s) { count += 1 }
+        check(SceneSizeLock.locks(s) == (s == on), "only the iPad's main scene, on its own screen, connected, locks: \(s)")
+    }
+    check(count == 1, "one situation of sixteen locks")
+    check(FullScreenPolicy.Copy.stageManagerLine.contains("Stage Manager") && FullScreenPolicy.Copy.stageManagerLine.contains("연결된 동안")
+          && FullScreenPolicy.Copy.stageManagerLine.contains("화면 전체"), "the tour's line says Sill takes the screen while connected")
+}
 
 print("full-screen: \(checks) checks, \(failures) failed (\(swiped) of 30,000 random strokes swiped in, \(outside) let go at their landing)")
 exit(failures == 0 ? 0 : 1)

@@ -286,6 +286,14 @@ struct TrackpadGestures {
 /// Relative one-finger motion. UIKit supplies the user's multi-tap grouping. Only a tap
 /// actually delivered by this pad can arm the next stroke. A stationary tap stays a click.
 struct PadStroke {
+    static func precisionStep(_ delta: CGPoint, elapsed: TimeInterval) -> CGPoint {
+        guard elapsed > 0 else { return delta }
+        let speed = hypot(delta.x, delta.y) / min(elapsed, 1.0 / 30)
+        let t = min(1, max(0, (speed - 45) / 240))
+        let gain = 0.38 + 0.62 * t * t * (3 - 2 * t)
+        return CGPoint(x: delta.x * gain, y: delta.y * gain)
+    }
+
     enum Step: Equatable {
         case press
         case move(CGPoint)

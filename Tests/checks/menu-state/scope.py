@@ -58,7 +58,7 @@ methods = ['func subscribeToMenus()', 'func fetchTopMenu(', 'func fetchMenu(_ ro
            'private func receiveMenus(', 'private func finishMenus(', 'private var menusTimeout:',
            'private func scheduleMenusExpiry()', 'private func expireMenus()', 'func resetMenus()',
            'func menusMoved()', 'private func nextMenuToken()', 'private func runningChanged()', 'func pictureInPictureChanged(', 'var canActivateApplication:', 'var applicationActivationMessage:',
-           'private var applicationActivationUnavailableReason:', 'private func observeApplicationActivationCatalog(', 'private func captureApplicationActivationTarget()',
+           'private func acceptsActivationDisplay(', 'private var applicationActivationUnavailableReason:', 'private func observeApplicationActivationCatalog(', 'private func captureApplicationActivationTarget()',
            'func activateApplication(', 'private func receiveApplicationActivation(', 'private func cancelApplicationActivation(',
            'private func scheduleActivationExpiry(', 'private func expireApplicationActivation(', 'var orderedWindows:', 'var activationWindows:',
            'func moveWindow(', 'func canCommandWindow(', 'func otherMacWindows(', 'private func showGlobalWindowFocusFeedback(', 'private func invalidatePresentedInput()']
@@ -77,9 +77,26 @@ activation = extract(source, 'private func observePictureActivation()')
 deactivation = activation.rsplit('guard let self, ours(note) else { return }', 1)[1].split('\n            }', 1)[0]
 scene_observer = 'func fixtureSceneDeactivation() {' + deactivation + '\n}\n'
 
+voiceReply = source.split('case .skyfallResult:', 1)[1].split('#endif', 1)[0]
+fields += '\n    enum VoicePhase' + source.split('    enum VoicePhase', 1)[1].split('#endif', 1)[0].replace('@Published ', '')
+fields += '\n    @MainActor\n    func startVoiceCommand()' + source.split('    func startVoiceCommand()', 1)[1].split('#endif', 1)[0]
 fixture = r'''
 import Foundation
 import StreamProtocol
+
+struct AVCaptureDevice {
+    enum Media { case audio }
+    static var allowed = true
+    static func requestAccess(for: Media) async -> Bool { allowed }
+}
+class IPadMicrophoneCapture {
+    static var busy = false
+    struct Busy: Error {}
+    func start(sampleRate: Int, emitBatch: @escaping @Sendable ([IPadMicrophonePCMFrame]) -> Void) async throws {
+        if Self.busy { throw Busy() }
+    }
+    func stop() throws {}
+}
 final class UIImage { let bytes: Data; init?(data: Data) { bytes = data } }
 final class NWConnection {
     enum Completion { case contentProcessed((Error?) -> Void) }
@@ -113,6 +130,7 @@ final class RecoveryProbe {
     func leftForeground() { leaves += 1 }
 }
 enum PenStrokes { struct Palm {} }
+func askDefaultExtendedDesktop() {}
 final class StreamClient {
     var palm = PenStrokes.Palm()
     func suspendPen() {}
@@ -123,6 +141,20 @@ final class StreamClient {
     var appInBackground = false
     func considerKeyframeAsk() {}
     func pictureBackInSill() {}
+    var workScreenWanted = false
+    var unprotectedSince: Double?
+
+    var lockView = false
+    var interactivePrimaryTarget: Int? = 1
+    var observedVoiceID: UUID? { voiceID }
+    func mockVoice(_ count: Int, sound: Bool = true) {
+        guard let id = voiceID else { return }
+        let samples = Data(repeating: sound ? 55 : 0, count: 1920)
+        hear(Array(repeating: .init(sequence: 1, frameCount: 960, pcm: samples), count: count), id: id)
+    }
+    func receiveVoice(_ data: Data, peer: NWConnection) {
+''' + voiceReply + r'''
+    }
     var applicationActivationCapability: Int?
     var displayScopedApplicationActivationCapability: Int?
     var isSecondaryScene = false
@@ -164,10 +196,10 @@ final class StreamClient {
     func activationCatalog(_ epoch: VideoEpoch?, peer: NWConnection, capability: Int? = 1, generation: String? = nil,
                            scoped: Int? = 1, displayID: UInt32? = 7, inventory: UUID? = nil, role: String? = nil,
                            activationIDs: [UInt32]? = nil, additionalWindows: [WindowInfo] = [], globalFocus: Int? = nil,
-                           moveWindow: Int? = nil) {
+                           moveWindow: Int? = nil, isMain: Bool = false) {
         activeDisplayID = active == .desktop ? displayID : nil
         displayInventoryID = active == .desktop ? (inventory ?? fixtureInventory) : nil
-        displays = activeDisplayID.map { [DisplayInfo(id: $0, name: "fixture", width: 1920, height: 1080, isMain: false, role: role)] } ?? []
+        displays = activeDisplayID.map { [DisplayInfo(id: $0, name: "fixture", width: 1920, height: 1080, isMain: isMain, role: role)] } ?? []
         windows = [WindowInfo(id: 42, title: "Test", appName: "Finder", bundleID: "com.apple.finder", width: 100, height: 100)] + additionalWindows
         dockApps = [AppInfo(name: "Finder", bundleID: "com.apple.finder")]
         apps = [AppInfo(name: "Closed", bundleID: "org.test.closed")]
@@ -249,7 +281,7 @@ activation_fields += '\n' + select_platform(extract(viewport, 'func sendViewport
 
 fixture = fixture.rstrip()[:-1] + '\n'+activation_fields+'\n'+fields+'\n'+permit+'\n'+binding+'\n'+pause+'\n'+held+'\n'+pip_only+'\n'+scene_observer+'\n'+selected+'\n}\n'
 geometry = 'enum HEVCDisplayView {\n' + extract((root/'iOSClient/HEVCDisplayView.swift').read_text(), 'static func videoRect(') + '\n}\n'
-geometry += 'struct GeometryProbe { let screenScale: CGFloat? = nil; var bounds: CGRect; var videoSize: CGSize; var zoom = StreamZoom()\n'
+geometry += 'struct GeometryProbe { let screenScale: CGFloat? = nil; var bounds: CGRect; var videoSize: CGSize; var zoom = StreamZoom(); var fillPan: (() -> PicturePan?)? = nil\n'
 geometry += extract((root/'iOSClient/InputOverlay.swift').read_text(), 'private var videoRect:').replace('private ', '') + '\n'
 geometry += extract((root/'iOSClient/InputOverlay.swift').read_text(), 'private func normalized(').replace('private ', '') + '\n}\n'
 geometry += extract(screen, 'enum IPadViewportSizing {') + '\n'
@@ -290,7 +322,76 @@ func check(_ ok: @autoclosure () -> Bool, _ name: String) {
         c.queue.sync {}
         await withCheckedContinuation { done in DispatchQueue.main.async { done.resume() } }
     }
+    @MainActor static func checkVoice() async {
+        let e = epoch(), v = StreamClient(), q = NWConnection(), p = NWConnection()
+        await v.startVoiceCommand()
+        check(v.voicePhase == .idle, "no session")
+        v.install(e, peer: q)
+        AVCaptureDevice.allowed = false
+        await v.startVoiceCommand()
+        check(v.voicePhase == .idle, "permission")
+        AVCaptureDevice.allowed = true
+        IPadMicrophoneCapture.busy = true
+        await v.startVoiceCommand()
+        check(v.voicePhase == .idle, "busy")
+        IPadMicrophoneCapture.busy = false
+        await v.startVoiceCommand()
+        check(v.voicePhase == .listening, "recording")
+        v.mockVoice(6)
+        v.cancelVoiceCommand()
+        v.finishVoiceCommand()
+        await drain(v)
+        check(q.writes.isEmpty && v.voicePhase == .idle, "cancel before submit")
+        await v.startVoiceCommand()
+        v.mockVoice(3)
+        v.finishVoiceCommand()
+        await drain(v)
+        check(q.writes.isEmpty && v.voicePhase == .idle, "too short")
+        await v.startVoiceCommand()
+        v.mockVoice(6)
+        v.install(epoch(), peer: q)
+        v.finishVoiceCommand()
+        await drain(v)
+        check(q.writes.isEmpty && v.voicePhase == .idle, "changed epoch")
+        await v.startVoiceCommand()
+        v.mockVoice(6)
+        v.lockView = true
+        v.finishVoiceCommand()
+        await drain(v)
+        check(q.writes.isEmpty && v.voicePhase == .idle, "lock")
+        v.lockView = false
+        await v.startVoiceCommand()
+        let gateVoice = DispatchSemaphore(value: 0)
+        v.queue.async { gateVoice.wait() }
+        v.mockVoice(6)
+        v.finishVoiceCommand()
+        v.cancelVoiceCommand()
+        gateVoice.signal()
+        await drain(v)
+        check(q.writes.isEmpty && v.voicePhase == .idle, "cancel before queue admission")
+        await v.startVoiceCommand()
+        let idVoice = v.observedVoiceID!
+        v.mockVoice(6)
+        v.mockVoice(17, sound: false)
+        v.finishVoiceCommand()
+        await drain(v)
+        check(q.writes.count == 1 && v.voicePhase == .waiting, "one request on audio pause")
+        let dataVoice = q.writes.first!
+        check(StreamMessage.parseHeader(dataVoice.prefix(StreamMessage.headerLength))?.kind == .skyfallAudio, "audio kind")
+        check(String(decoding:dataVoice.dropFirst(StreamMessage.headerLength).prefix(36), as: UTF8.self) == idVoice.uuidString, "uuid and pcm")
+        func result(_ id: UUID) -> Data {
+            try! JSONSerialization.data(withJSONObject: ["requestID": id.uuidString.lowercased(), "ok": true, "message": "테스트 완료"])
+        }
+        v.receiveVoice(result(UUID()), peer: q)
+        v.receiveVoice(result(idVoice), peer: p)
+        await drain(v)
+        check(v.voicePhase == .waiting, "only expected peer and reply")
+        v.receiveVoice(result(idVoice), peer: q)
+        await drain(v)
+        check(v.voicePhase == .idle && v.globalWindowFocusFeedback == "테스트 완료", "reply")
+    }
     @MainActor static func main() async {
+        await checkVoice()
         let e = epoch(), p = NWConnection(), c = StreamClient()
         c.connection = p; c.subscribeToMenus()
         let subscription = payload(p.writes.last!, FetchMenu.self)
@@ -759,6 +860,14 @@ func check(_ ok: @autoclosure () -> Bool, _ name: String) {
         virtual.install(e, peer: virtualPeer); virtual.activationCatalog(e, peer: virtualPeer, role: "extended")
         virtual.activateApplication(bundleID: "com.apple.finder"); await drain(virtual)
         check(virtualPeer.writes.isEmpty && virtual.applicationActivationMessage?.contains("가상") == true, "virtual role explicitly refused")
+        for (main, secondary, move) in [(true, false, 1), (false, false, 1), (true, true, 1), (true, false, 0)] {
+            let work = StreamClient(), peer = NWConnection()
+            work.isSecondaryScene = secondary
+            work.install(e, peer: peer)
+            work.activationCatalog(e, peer: peer, role: "ipadExtendedDesktop", moveWindow: move, isMain: main)
+            work.activateApplication(bundleID: "com.apple.finder"); await drain(work)
+            check((!peer.writes.isEmpty) == (main && !secondary && move == 1), "only the host-authorized iPad work screen opens an app")
+        }
         for source in [StreamSource.none, .window(42)] {
             let client = StreamClient(), peer = NWConnection(), video = source == .none ? nil : epoch(source)
             client.isSecondaryScene = true; client.install(video, peer: peer); client.active = source
@@ -833,6 +942,16 @@ func check(_ ok: @autoclosure () -> Bool, _ name: String) {
                 producer.sendViewport(); await producer.pendingViewport?.value
                 let sent = payload(peer.writes.last!, Viewport.self)
                 check(sent.width == panel.width && sent.height == panel.height && sent.scale == nil, "viewport reports reduced panel without changing scale")
+                // The iPad's first connection (docs/ccr-ipad-mac-parity-plan.md, P1): the extended desktop is made as big as the
+                // whole screen (the room with Sill's interface hidden), in either turn and whatever the panel is.
+                let wholeClient = StreamClient(), wholePeer = NWConnection(); wholeClient.connection = wholePeer
+                let whole = WorkspaceViewportProducer(client: wholeClient, panel: panel, available: size)
+                whole.hiddenRoomSize = size
+                whole.sendViewport(); await whole.pendingViewport?.value
+                let wholeSent = payload(wholePeer.writes.last!, Viewport.self)
+                check(wholeSent.extendedDesktop?.width == Double(size.width) && wholeSent.extendedDesktop?.height == Double(size.height),
+                      "the extended desktop is the whole iPad screen: no margin, no bar, no Dock")
+                check(wholeSent.width == panel.width && wholeSent.height == panel.height, "the panel's own size still goes as the viewport")
                 for video in [CGSize(width:1920,height:1080), CGSize(width:1440,height:2560)] {
                     var geometry = GeometryProbe(bounds: CGRect(origin:.zero,size:panel), videoSize:video)
                     let rect = geometry.videoRect
@@ -857,7 +976,7 @@ link = (root/'iOSClient/SessionLink.swift').read_text().replace('import Network'
 input_source = (root/'visionOSClient/VisionInputDebt.swift').read_text()
 debt = extract(input_source, 'enum VisionInputBinding:') + '\n' + extract(input_source, 'struct CapturedVisionInput {')
 state = (root/'iOSClient/MacMenuState.swift').read_text()
-program = (root/'iOSClient/PictureFit.swift').read_text()+'\n'+fixture+'\n'+link+'\n'+debt+'\n'+state+'\n'+(root/'iOSClient/PictureInPicturePolicy.swift').read_text()+'\n'+(root/'iOSClient/StreamZoom.swift').read_text()
+program = (root/'iOSClient/IPadMicrophonePCM.swift').read_text()+'\n'+(root/'iOSClient/PictureFit.swift').read_text()+'\n'+fixture+'\n'+link+'\n'+debt+'\n'+state+'\n'+(root/'iOSClient/PictureInPicturePolicy.swift').read_text()+'\n'+(root/'iOSClient/StreamZoom.swift').read_text()
 path = out/'scope.swift'; path.write_text(program)
 commands = [(['xcrun','swiftc','-emit-library','-emit-module','-module-name','StreamProtocol',
               *map(str,sorted((root/'Sources/StreamProtocol').glob('*.swift'))),
@@ -877,7 +996,7 @@ for command, name in commands:
     'sourceSHA256':{name:hashlib.sha256((root/name).read_bytes()).hexdigest() for name in [
         'iOSClient/StreamClient.swift','iOSClient/StreamClient+Viewport.swift','iOSClient/InputOverlay.swift',
         'iOSClient/HEVCDisplayView.swift','iOSClient/PictureFit.swift','iOSClient/StreamZoom.swift','iOSClient/StreamScreen.swift',
-        'iOSClient/IPadInteractiveScenes.swift','iOSClient/SessionLink.swift','Sources/StreamProtocol/Switcher.swift',
+        'iOSClient/IPadInteractiveScenes.swift','iOSClient/SessionLink.swift','iOSClient/IPadMicrophonePCM.swift','Sources/StreamProtocol/Switcher.swift',
         'Sources/StreamProtocol/MacMenu.swift','Tests/checks/menu-state/scope.py']},
     'scope':'extracted source methods and real SessionLink/viewport/coordinate functions; inert image/TLS/UI dependencies; Host246 menu predicate; no UIKit/AX/device',
     'actualAppHostDeviceOperations':0}, indent=2)+'\n')

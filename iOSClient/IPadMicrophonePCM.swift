@@ -47,3 +47,38 @@ struct IPadMicrophonePCM {
         nextSequence = 1
     }
 }
+
+struct SkyfallUtterance {
+    static let rate = 16_000
+    private var audio = Data()
+    private var lastSound = 0
+    private var speechFrames = 0
+    private var noise: Double = 90
+
+    enum Boundary { case listening, pause, limit }
+
+    mutating func append(_ frame: IPadMicrophonePCMFrame) -> Boundary {
+        guard audio.count + frame.pcm.count <= Self.rate * 2 * 12 else { return .limit }
+        audio.append(frame.pcm)
+        let energy = frame.pcm.withUnsafeBytes { raw -> Double in
+            var sum = 0.0
+            for i in stride(from: 0, to: raw.count, by: 2) {
+                let sample = Double(raw.loadUnaligned(fromByteOffset: i, as: Int16.self))
+                sum += sample * sample
+            }
+            return sqrt(sum / Double(frame.frameCount))
+        }
+        if energy > max(160, noise * 2.5) {
+            lastSound = audio.count
+            speechFrames += frame.frameCount
+        } else {
+            noise = noise * 0.85 + energy * 0.15
+        }
+        return speechFrames >= Self.rate / 6 && audio.count - lastSound >= Self.rate * 2 ? .pause : .listening
+    }
+
+    func payload(id: UUID) -> Data? {
+        guard audio.count >= Self.rate / 2 else { return nil }
+        return Data(id.uuidString.utf8) + audio
+    }
+}

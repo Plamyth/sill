@@ -8,7 +8,7 @@ for window in [screen, small] {
     precondition(ExternalPictureFit.option(external: false, situation: situation) == nil)
     let expected: ExternalPictureFit = window == screen ? .screen : .window
     precondition(ExternalPictureFit.option(external: true, situation: situation) == expected)
-    for key in [\FullScreenPolicy.Situation.tour, \.pairing, \.lockCover, \.offConsoleView, \.linkLine, \.somethingOpen] {
+    for key in [\FullScreenPolicy.Situation.tour, \.pairing, \.lockCover, \.offConsoleView, \.somethingOpen] {
         var busy = situation
         busy[keyPath: key] = true
         precondition(ExternalPictureFit.option(external: true, situation: busy) == nil)

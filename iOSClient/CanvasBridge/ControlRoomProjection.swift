@@ -685,9 +685,9 @@ enum ControlRoomStatusFilter: String, CaseIterable, Identifiable {
     func matches(_ slot: ControlRoomSlot) -> Bool {
         switch self {
         case .all: return true
-        case .unavailable: return slot.availableCard == nil
-        case .needsInput: return slot.availableCard?.needsInput == true
-        case .running: return slot.availableCard?.isRunning == true
+        case .unavailable: return slot.viewableCard == nil
+        case .needsInput: return slot.viewableCard?.needsInput == true
+        case .running: return slot.viewableCard?.isRunning == true
         }
     }
 }
@@ -721,7 +721,7 @@ enum ControlRoomCardReference: Identifiable {
         case .slot(let layoutID, let index, let threadId):
             return projection.slots(layoutID:layoutID).first(where: {
                 $0.index == index && $0.threadId == threadId
-            })?.availableCard
+            })?.viewableCard
         }
     }
 }
@@ -753,6 +753,16 @@ struct ControlRoomSlot: Decodable, Identifiable {
         return card
     }
 
+    /// The card the grid shows and opens: an available one, or a read-only Claude or Cursor card (CCR PR #377), which
+    /// the relay marks unavailable (a non-Codex card is never "fresh" to it) yet is there to be read. A hidden slot
+    /// shows nothing either way.
+    var viewableCard: ControlRoomCard? {
+        if let card = availableCard { return card }
+        guard kind != "hidden", unavailableReason != "hidden", let card, card.id == threadId, card.isReadOnlyExternal
+        else { return nil }
+        return card
+    }
+
     func matchesBrainTrinityOwner(_ ref: BrainTrinityRowReference, projects: [ControlRoomProject]) -> Bool {
         guard ["normal","voice","project"].contains(kind), chatgptProjectId == nil,
               unavailableReason == nil || unavailableReason == "empty-slot" else { return false }
@@ -772,6 +782,7 @@ struct ControlRoomSlot: Decodable, Identifiable {
 
     var sourceKindLabel: String {
         if chatgptProjectId != nil { return "ChatGPT 프로젝트 · 읽기 전용" }
+        if let card, card.id == threadId, let external = card.external { return "\(external.name) 대화 · 읽기 전용" }
         if let card, card.id == threadId, let source = card.source {
             return source == "codex" ? "Codex 대화" : "대화 출처 · \(source)"
         }
@@ -787,6 +798,8 @@ struct ControlRoomSlot: Decodable, Identifiable {
 
     var availabilityLabel: String? {
         guard availableCard == nil else { return nil }
+        // A read-only card says why it is read-only, never "stale" (the relay's word for a card that is not Codex's).
+        if let card, card.id == threadId, let readOnly = card.readOnlyLabel { return readOnly }
         if let reason = unavailableReason, reason != "empty-slot" { return "사용 불가 · \(reason)" }
         if let reason = card?.unavailableReason { return "사용 불가 · \(reason)" }
         if card?.stale == true { return "사용 불가 · stale" }
@@ -829,6 +842,22 @@ struct ControlRoomCard: Decodable, Identifiable {
     let inputRequest: ProjectionValue?
     let executions: ProjectionValue?
     let events: [ControlRoomEvent]?
+    /// A Claude or Cursor conversation (CCR PR #377): read here, never sent to or renamed, `readOnlyReason` saying why.
+    /// Both optional: a projection from before them decodes as before.
+    let readOnly: Bool?
+    let readOnlyReason: String?
+    let external: ControlRoomExternal?
+
+    /// A Claude or Cursor card to read: read-only, and neither hidden, archived nor gone at its source.
+    var isReadOnlyExternal: Bool {
+        readOnly == true && external != nil && hidden != true && archived != true && sourceMissing != true
+    }
+    /// What the grid and the card say in place of "unavailable · stale": nil for a card that is not read-only.
+    var readOnlyLabel: String? {
+        guard readOnly == true else { return nil }
+        let reason = readOnlyReason?.trimmingCharacters(in:.whitespacesAndNewlines) ?? ""
+        return "읽기 전용 · " + (reason.isEmpty ? "이 기기에서 보내거나 이름을 바꿀 수 없는 대화" : reason)
+    }
 
     var isAvailable: Bool {
         available == true && unavailableReason == nil && sourceMissing != true && stale != true &&
@@ -841,6 +870,37 @@ struct ControlRoomCard: Decodable, Identifiable {
         guard !needsInput else { return false }
         if let turnStatus { return turnStatus == "inProgress" }
         return status == "진행 중" || status == "running"
+    }
+}
+
+/// Where a non-Codex card really lives (`external: {provider, id}`, CCR PR #377). Parsed at the boundary and never
+/// throws: a malformed value leaves the card a card, its provider unknown.
+struct ControlRoomExternal: Decodable, Equatable {
+    enum Provider: String { case claude, cursor }
+    let provider: String?
+    let id: String?
+
+    private enum CodingKeys: String, CodingKey { case provider, id }
+
+    init(provider: String?, id: String?) {
+        self.provider = provider
+        self.id = id
+    }
+
+    init(from decoder: Decoder) {
+        let c = try? decoder.container(keyedBy:CodingKeys.self)
+        provider = (try? c?.decodeIfPresent(String.self,forKey:.provider)) ?? nil
+        id = (try? c?.decodeIfPresent(String.self,forKey:.id)) ?? nil
+    }
+
+    var known: Provider? { provider.flatMap { Provider(rawValue:$0.lowercased()) } }
+    /// The badge's word.
+    var name: String {
+        switch known {
+        case .claude: return "Claude"
+        case .cursor: return "Cursor"
+        case nil: return provider.flatMap { $0.isEmpty ? nil : $0 } ?? "외부"
+        }
     }
 }
 

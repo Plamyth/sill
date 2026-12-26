@@ -199,6 +199,8 @@ struct PortraitStreamScreen: View {
     var chromeTransition: AnyTransition = .identity
     /// The hidden picture's Show Controls (HiddenPictureElement).
     var showChrome: () -> Void = {}
+    /// The iPad bar's close button for Sill's menu (build 114); nil on an iPhone and a second window.
+    var closeMenu: BarCloseMenu? = nil
 
     private var streamShape: RoundedRectangle { RoundedRectangle(cornerRadius: hidden ? 0 : 12, style: .continuous) }
     /// The Duo's fold across this screen (StreamScreen, iOS 27.1): where the halves split.
@@ -426,13 +428,15 @@ struct PortraitStreamScreen: View {
     /// Keyboard button (it is in the key row). `width`: the bar's row.
     private func windowBar(width: CGFloat) -> some View {
         let isPad = UIDevice.current.userInterfaceIdiom == .pad
-        let layout = IPadToolbarLayout(width: width, baseButtons: 3, buttonWidth: metrics.buttonWidth,
+        let layout = IPadToolbarLayout(width: width, baseButtons: (closeMenu == nil ? 3 : 4) + (isPad ? 1 : 0), buttonWidth: metrics.buttonWidth,
                                       gap: 12, thumbWidth: metrics.thumbWidth,
                                       isPad: isPad, hasMenus: client.menus.hasMenus)
         return HStack(spacing: 12) {
             appsButton(width: layout.buttonWidth)
 
-            windowStrip
+            // The iPad has no strip of windows, as in the landscape bar: the Mac's own Dock and Mission Control
+            // switch them (docs/ccr-ipad-mac-parity-plan.md, P1); the buttons keep the bar's right side.
+            if isPad { Spacer(minLength: 0) } else { windowStrip }
 
             // The Mac's menus, as in the landscape bar: only while the Mac sent some.
             if client.menus.hasMenus, layout.menusInline {
@@ -440,6 +444,10 @@ struct PortraitStreamScreen: View {
                               radius: metrics.buttonRadius, iconSize: metrics.buttonIcon, spacing: metrics.buttonSpacing,
                               onOpen: menusOpened, onClose: menusClosed)
                     .transition(.opacity)
+            }
+
+            if isPad {
+                SkyfallButton(client: client, width: layout.buttonWidth, height: metrics.buttonHeight)
             }
 
             if layout.workspaceInline {
@@ -457,6 +465,19 @@ struct PortraitStreamScreen: View {
             }
 
 
+            if isPad, let closeMenu {
+                BarButton(open: false, width: layout.buttonWidth, height: metrics.buttonHeight,
+                          radius: metrics.buttonRadius, accessibilityLabel: FullScreenPolicy.Copy.closeButtonLabel,
+                          action: closeMenu.close) {
+                    VStack(spacing: metrics.buttonSpacing) {
+                        Image(systemName: BarCloseMenu.symbol)
+                            .font(.system(size: metrics.buttonIcon))
+                        Text(FullScreenPolicy.Copy.closeButton).font(.system(size: 11, weight: .medium))
+                    }
+                }
+                .disabled(!closeMenu.enabled)
+            }
+
             desktopButton(width: layout.buttonWidth)
 
             Group {
@@ -466,6 +487,9 @@ struct PortraitStreamScreen: View {
                                       spacing: metrics.buttonSpacing, settingsOpen: settingsOpen,
                                       openSettings: { setSettings(!settingsOpen, true) },
                                       openCanvas: openCanvas,
+                                      keyboardShown: keyboardShown,
+                                      toggleKeyboard: { setSettings(false, false); overlay.toggleKeyboard() },
+                                      arrangeWindows: client.macOffersWindowPresets ? { client.arrangeWindows($0) } : nil,
                                       onOpenChange: workspaceMenuChanged)
                         .tourTarget(.settings)
                 } else {

@@ -6,7 +6,7 @@ import Foundation
 /// device's own, stored in UserDefaults and never sent; `-Sill.pinchZoomsMac 1` and `-Sill.rotateOnMac 1`
 /// set them for one run.
 ///
-/// - Zoom Picture, the default, is as before: two fingers on the picture zoom it on this device, up to 5×
+/// - Zoom Picture, an iPhone's default (an iPad's is Zoom on ‹Mac› from build 113), is as before: two fingers on the picture zoom it on this device, up to 5×
 ///   (StreamZoom), and nothing goes to the Mac. A pinch on a trackpad (the on-screen one, Trackpad mode's over the
 ///   picture, or one connected to an iPad) does what it did: the on-screen trackpad's two fingers scroll, and a
 ///   connected trackpad's pinch goes nowhere.
@@ -50,8 +50,11 @@ enum PinchRouting {
 
     /// UserDefaults' key for Pinch: true is Zoom on ‹Mac›. The pull request's own key, kept.
     static let zoomOnMacKey = "Sill.pinchZoomsMac"
-    /// Zoom Picture unless Zoom on ‹Mac› is chosen: new behaviour is off unless turned on (Noah, 2026-11-18).
-    static let zoomOnMacDefault = false
+    /// What Pinch is until it is chosen. An iPad: Zoom on ‹Mac› (build 113), as a MacBook Pro's pinch zooms what is under
+    /// the fingers (docs/macos27-touch-reference.md row 19, TN3212); the picture's own zoom stays a choice in Settings, and
+    /// a Mac that cannot take the pinch still zooms the picture. An iPhone: Zoom Picture, as before (Noah, 2026-11-18:
+    /// new behaviour is off unless turned on), its screen too small to work the Mac's at 1×.
+    static func zoomOnMacDefault(onIPad: Bool) -> Bool { onIPad }
     /// UserDefaults' key for Rotate on ‹Mac›.
     static let rotateKey = "Sill.rotateOnMac"
     /// Off unless turned on, as the Mac keeps Rotate a checkbox of its own in its Trackpad settings.
@@ -84,9 +87,10 @@ enum PinchRouting {
         }
     }
 
-    /// Pinch as stored now (`-Sill.pinchZoomsMac 1` too).
-    static var zoomOnMacStored: Bool {
-        on(stored: UserDefaults.standard.object(forKey: zoomOnMacKey), standard: zoomOnMacDefault)
+    /// Pinch as stored now (`-Sill.pinchZoomsMac 1` too). An iPad's pinch is always the Mac's (build 113, PadPinch):
+    /// what it zooms there is the magnifier's to say, and the row is not shown.
+    static func zoomOnMacStored(onIPad: Bool) -> Bool {
+        onIPad || on(stored: UserDefaults.standard.object(forKey: zoomOnMacKey), standard: zoomOnMacDefault(onIPad: onIPad))
     }
     /// Rotate on ‹Mac› as stored now (`-Sill.rotateOnMac 1` too).
     static var rotateStored: Bool {
@@ -150,4 +154,91 @@ struct MacPinchSent: Equatable, Sendable {
     mutating func ended(_ kind: Kind) { open[kind] = nil }
     /// The Mac no longer takes the pinch (another session): nothing is open as far as this surface is concerned.
     mutating func forget() { open = [:] }
+}
+
+/// An iPad's pinch on its main scene (build 113; docs/macos27-touch-reference.md row 19, the user's 2026-12-17 choice):
+/// always the Mac's, never the picture's. Which of the Mac's zooms it works:
+/// - Sill's magnifier on (the menu's 돋보기, `MacMagnifier`): the Mac's Accessibility Zoom, ⌥⌘= in and ⌥⌘- out, one key
+///   a `PinchKeys.step` of the pinch. The Mac's zoom follows its pointer, so two fingers dragging scroll as ever.
+/// - Off, for a Mac that takes the pinch: the app's own zoom, as a trackpad's magnify where the fingers are.
+/// - Off, for a Mac that does not: the app's zoom shortcuts, ⌘= in and ⌘- out.
+/// The picture's own zoom (StreamZoom) stays for the iPhone and the other scenes. Pure, checked in Tests/checks/touch-judge.
+enum PadPinch: Equatable {
+    case macZoomKeys
+    case appMagnify
+    case appZoomKeys
+
+    static func route(magnifierOn: Bool, macTakesPinch: Bool) -> PadPinch {
+        if magnifierOn { return .macZoomKeys }
+        return macTakesPinch ? .appMagnify : .appZoomKeys
+    }
+
+    /// The shortcut a step of the pinch sends on `route`, in (`zoomIn`) or out, as SystemShortcuts sends a keyboard's:
+    /// nil for the magnify.
+    static func key(_ route: PadPinch, zoomIn: Bool) -> SystemShortcuts.Shortcut? {
+        switch route {
+        case .macZoomKeys: return zoomIn ? SystemShortcuts.macZoomIn : SystemShortcuts.macZoomOut
+        case .appZoomKeys: return zoomIn ? SystemShortcuts.appZoomIn : SystemShortcuts.appZoomOut
+        case .appMagnify: return nil
+        }
+    }
+}
+
+/// A pinch turned into zoom keys (PadPinch): its magnification added up since it began, one key for each `step` of it,
+/// in while it spreads and out while it pinches. Pure.
+struct PinchKeys: Equatable {
+    /// A quarter of the size: a pinch from one finger's width to a hand's sends three or four.
+    static let step = 0.25
+    private(set) var total = 0.0
+    private var sent = 0
+
+    mutating func began() { total = 0; sent = 0 }
+
+    /// The keys for a change of `amount`: +1 for each step in, -1 for each step out, in order.
+    mutating func changed(_ amount: Double) -> [Int] {
+        guard amount.isFinite else { return [] }
+        total += amount
+        let due = Int((total / Self.step).rounded(.towardZero))
+        var out: [Int] = []
+        while sent < due { sent += 1; out.append(1) }
+        while sent > due { sent -= 1; out.append(-1) }
+        return out
+    }
+}
+
+/// Sill's magnifier (the iPad menu's 돋보기): it turns the Mac's Accessibility Zoom on and off with ⌥⌘8, the Mac's own
+/// shortcut, which the Mac takes only while System Settings › Accessibility › Zoom › "Use keyboard shortcuts to zoom" is on
+/// (off on a Mac as shipped; a host that turns it on is the plan's H6). The iPad cannot read the Mac's zoom, so `on` is
+/// what Sill last sent. Where that switch is, Settings' footnote says; nothing comes up to say it (build 115, AutoGuide). Pure.
+struct MacMagnifier: Equatable {
+    /// ⌥⌘8, the keyboard's own (SystemShortcuts.macZoomToggle).
+    static let toggle = SystemShortcuts.macZoomToggle
+
+    private(set) var on = false
+    /// The Mac has said what its zoom is (`mac(zoomOn:)`, H6d): from then `on` is its word, never a guess.
+    private(set) var reported = false
+
+    /// The button: flips `on`, as ⌥⌘8 goes. Once the Mac reports, it only asks: the answer comes back as `zoomOn`, so a
+    /// Mac whose zoom shortcuts are off never shows a zoom that is not there.
+    mutating func toggle() { if !reported { on.toggle() } }
+
+    /// The Mac's `MacState.zoomOn`; nil (an older host, or a field it left out) changes nothing.
+    mutating func mac(zoomOn: Bool?) {
+        guard let zoomOn else { return }
+        reported = true
+        on = zoomOn
+    }
+
+    /// One short line, when the person asks for zoom of a Mac whose zoom shortcuts are off; else nil.
+    static func hotkeysOffLine(zoomHotkeys: Bool?) -> String? {
+        zoomHotkeys == false ? "Mac의 ‘키보드 단축키를 사용하여 확대/축소’가 꺼져 있어 돋보기가 켜지지 않습니다." : nil
+    }
+
+    /// The indicator's tap or the toggle's off: off, as sent.
+    mutating func turnOff() { on = false }
+
+    static let buttonTitle = "돋보기"
+    static let indicator = "돋보기 켜짐 · 끄기"
+    static let guide = "Mac에서 확대되지 않으면 Mac의 시스템 설정 › 손쉬운 사용 › 확대/축소에서 ‘키보드 단축키를 사용하여 확대/축소’를 켜세요."
+    static let footnote = "두 손가락을 벌리거나 오므리면 Mac에서 손가락 아래 내용이 확대되거나 축소됩니다. Sill 메뉴의 돋보기를 켜면 Mac의 손쉬운 사용 확대/축소를 켜고, 그동안 두 손가락 핀치로 Mac 화면 전체의 배율을 조절합니다. " + guide
 }

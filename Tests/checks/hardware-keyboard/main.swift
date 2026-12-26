@@ -36,6 +36,7 @@ enum Event: CustomStringConvertible, Equatable {
     case show(Bool)      // setKeyboard(shown:): a restore of the person's keyboard, or a taker taking it down
     case otherTakes      // another responder (a text field the rule does not know) takes the keyboard
     case givesBack       // UIKit makes the view first responder by itself
+    case foreground      // the app came back to the front, or the view's window became key again
 
     var description: String {
         switch self {
@@ -47,6 +48,7 @@ enum Event: CustomStringConvertible, Equatable {
         case .show(let s): return "show(\(s))"
         case .otherTakes: return "otherTakes"
         case .givesBack: return "givesBack"
+        case .foreground: return "foreground"
         }
     }
 }
@@ -121,6 +123,8 @@ struct Sim {
             guard responder != .none else { return }
             responder = .none
             policy.resigned()
+        case .foreground:
+            perform(policy.foregrounded())
         case .givesBack:
             guard inWindow, responder == .none else { return }
             // The view asks the rule for the kind before it becomes first responder (its input view).
@@ -282,6 +286,43 @@ do {
     s.apply(.takers([.drawer])); s.apply(.takers(none))
     check("then a taker closing: taken back", s.actions == [.take(automatic: true)])
 }
+// A trip to another app (P1 of docs/ccr-ipad-mac-parity-plan.md): a keyboard that typed to the Mac before it types to
+// it after. The scene going inactive lets the hold go; coming back takes it, and takes it again at the next moment when
+// UIKit refused the first (a window not key yet), whatever the person's own keyboard was.
+do {
+    var s = run([.join])
+    check("a keyboard attached: the hold is the keyboard's", s.policy.hold == .automatic)
+    s.apply(.takers([.inactive]))
+    check("the app leaves: the keys stop at the Mac", s.policy.hold == .none && s.responder == .none)
+    s.apply(.takers(none))
+    check("the app returns: the keyboard's again", s.policy.hold == .automatic && s.responder == .automatic)
+    var refused = run([.join, .takers([.inactive])])
+    refused.actions = []
+    refused.apply(.takers(none))
+    refused.responder = .none            // UIKit refused: the window was not key yet
+    refused.policy.resigned()
+    refused.actions = []
+    refused.apply(.foreground)
+    check("a refused take: the next foreground takes it", refused.actions == [.take(automatic: true)] && refused.policy.hold == .automatic)
+    refused.actions = []
+    refused.apply(.foreground)
+    check("a foreground over the keyboard's own hold: nothing", refused.actions.isEmpty)
+    var own = run([.join, .toggle, .takers([.inactive])])
+    own.apply(.takers(none))
+    check("the person's own keyboard before the trip: the Mac still has the keys", own.policy.hold == .automatic)
+    var noKeyboard = run([.join], attached: false)
+    noKeyboard.actions = []
+    noKeyboard.apply(.foreground)
+    check("a foreground with no keyboard attached: nothing", noKeyboard.actions.isEmpty)
+    var open = run([.join, .takers([.drawer])])
+    open.actions = []
+    open.apply(.foreground)
+    check("a foreground with something open: nothing", open.actions.isEmpty)
+    var gone = run([.join, .leave])
+    gone.actions = []
+    gone.apply(.foreground)
+    check("a foreground with no view in a window: nothing", gone.actions.isEmpty)
+}
 // UIKit gives the keyboard back by itself (after a presentation): what the view held.
 do {
     var s = run([.join, .takers([.menus])])
@@ -419,7 +460,7 @@ for session in 0..<20_000 {
     if rng.chance(85) { sim.apply(.join); history.append(.join) }
     for _ in 0..<(10 + rng.below(50)) {
         let e: Event
-        switch rng.below(13) {
+        switch rng.below(14) {
         case 0: e = .join
         case 1: e = rng.chance(30) ? .leave : .join
         case 2, 3: e = .attach(rng.chance(55))
@@ -433,6 +474,7 @@ for session in 0..<20_000 {
         case 9: e = .show(rng.chance(50))
         case 10: e = .otherTakes
         case 11: e = .givesBack
+        case 12: e = .foreground
         default: e = .takers(sim.takers.isEmpty ? [.drawer] : none)
         }
         let before = sim.responder
@@ -474,6 +516,7 @@ for session in 0..<20_000 {
         case .attach(let a): moment = a && !attachedBefore
         case .takers(let t): moment = t.isEmpty && !takersBefore.isEmpty
         case .toggle: moment = before == .own
+        case .foreground: moment = true
         default: moment = false
         }
         if moment, sim.wanted, sim.responder == .none {
@@ -595,6 +638,58 @@ do {
         if !zip(sent(totals), readings).allSatisfy({ near($0, $1, 0.001) }) { bad += 1 }
     }
     check("10,000 random scrolls (\(events) later events): at the pointer, UIKit's own total, each reading sent as it came", bad == 0)
+}
+
+// The software keyboard by itself (build 112): only with no hardware keyboard and a Mac text field focused.
+check("하드웨어 키보드 연결: 가상 키보드 없음", !HardwareKeyboardPolicy.softwareKeyboardWanted(attached: true, macTextFocus: true)
+      && !HardwareKeyboardPolicy.softwareKeyboardWanted(attached: true, macTextFocus: false)
+      && !HardwareKeyboardPolicy.softwareKeyboardWanted(attached: true, macTextFocus: nil))
+check("키보드 없음 + Mac 입력란 포커스: 가상 키보드 표시", HardwareKeyboardPolicy.softwareKeyboardWanted(attached: false, macTextFocus: true))
+check("키보드 없음 + 포커스 없음: 표시 안 함", !HardwareKeyboardPolicy.softwareKeyboardWanted(attached: false, macTextFocus: false))
+check("키보드 없음 + Mac이 포커스를 알리지 않음: 표시 안 함", !HardwareKeyboardPolicy.softwareKeyboardWanted(attached: false, macTextFocus: nil))
+do {
+    // Detaching the keyboard lets the automatic hold go at once, and attaching takes it at once.
+    var p = HardwareKeyboardPolicy(attached: true)
+    _ = p.joined()
+    _ = p.became(automatic: true)
+    let gone = p.keyboard(attached: false)
+    var q = HardwareKeyboardPolicy(attached: false)
+    _ = q.joined()
+    let came = q.keyboard(attached: true)
+    check("연결 해제 즉시 자동 보유 해제, 연결 즉시 다시 보유", gone == [.letGo] && came == [.take(automatic: true)])
+}
+
+// CurrentInputView (build 115): the current input view is the newest made that is in a window. The owner's report
+// (2026-12-17): a Stage Manager window made smaller, then full screen and back, and no finger reached the Mac again:
+// a view made last for a layout that went at once left the one on screen never current again.
+do {
+    let inWindow: (Set<String>) -> (String) -> Bool = { on in { on.contains($0) } }
+    check("두 뷰가 모두 창에 있으면 새 뷰", CurrentInputView.pick(made: ["A", "B"], inWindow: inWindow(["A", "B"])) == "B")
+    check("새 뷰가 바로 사라지면 화면에 남은 뷰가 현재 뷰(이번 결함)", CurrentInputView.pick(made: ["A", "B"], inWindow: inWindow(["A"])) == "A")
+    check("창에 있는 뷰 중 가장 새 뷰", CurrentInputView.pick(made: ["A", "B", "C"], inWindow: inWindow(["A", "C"])) == "C")
+    check("아직 창에 없는 새 뷰는 마지막으로 만든 뷰", CurrentInputView.pick(made: ["A", "B"], inWindow: inWindow([])) == "B")
+    check("만든 뷰가 없으면 없음", CurrentInputView.pick(made: [String](), inWindow: inWindow([])) == nil)
+    // Leaving: the old layout's view after the new one is made changes nothing; the transient view going hands the
+    // keyboard to the one on screen; the last one going is gone.
+    // The new view not placed yet: the old one goes, and the new one joins as it is placed (the same end state).
+    check("새 뷰가 아직 창 밖일 때 옛 뷰가 떠나면 없음, 새 뷰는 창에 들어오며 합류",
+          CurrentInputView.leaving("A", made: ["A", "B"], inWindow: inWindow([])) == .gone)
+    check("새 뷰가 창에 들어간 뒤 옛 뷰가 떠나도 변화 없음",
+          CurrentInputView.leaving("A", made: ["A", "B"], inWindow: inWindow(["B"])) == .notCurrent)
+    check("잠깐 만든 뷰가 떠나면 화면의 뷰가 이어받음",
+          CurrentInputView.leaving("B", made: ["A", "B"], inWindow: inWindow(["A"])) == .handedTo("A"))
+    check("마지막 뷰가 떠나면 없음", CurrentInputView.leaving("A", made: ["A"], inWindow: inWindow([])) == .gone)
+    // The whole report, as the proxy sees it: A on screen (small window), B made for full screen, A2 back, B and A2
+    // dropped by the bounce while A never left. Every step, the view on screen is the current one.
+    var made = ["A"], on: Set<String> = ["A"]
+    check("처음엔 A", CurrentInputView.pick(made: made, inWindow: inWindow(on)) == "A")
+    made.append("B"); on.insert("B")
+    check("전체 화면의 B", CurrentInputView.pick(made: made, inWindow: inWindow(on)) == "B")
+    on.remove("B")
+    check("B가 떠나면 A가 이어받음", CurrentInputView.leaving("B", made: made, inWindow: inWindow(on)) == .handedTo("A")
+          && CurrentInputView.pick(made: made, inWindow: inWindow(on)) == "A")
+    made.removeAll { $0 == "B" }
+    check("B가 해제된 뒤에도 A", CurrentInputView.pick(made: made, inWindow: inWindow(on)) == "A")
 }
 
 print(fails == 0 ? "통과: \(passes)개 검사 (키보드 20,000세션·스크롤 10,000회 포함)" : "실패: 전체 \(passes + fails)개 중 \(fails)개")

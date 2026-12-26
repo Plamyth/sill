@@ -860,6 +860,10 @@ check("5,000 random strokes (\(tallies.sorted { $0.key < $1.key }.map { "\($0.ke
 check("the random strokes reach every gesture, with three fingers and with four", G.Gesture.allCases.allSatisfy { g in tallies["\(g.rawValue)3"] != nil }
       && tallies.keys.contains { $0.hasSuffix("4") })
 
+let slowStep = PadStroke.precisionStep(CGPoint(x: 1, y: 0), elapsed: 1.0 / 40)
+check("one slow point moves less than half a point", slowStep.x > 0 && slowStep.x < 0.5 && slowStep.y == 0)
+check("frame rate does not change precision", PadStroke.precisionStep(CGPoint(x: 0.5, y: 0), elapsed: 1.0 / 80).x * 2 == slowStep.x)
+check("fast diagonal retains original travel", PadStroke.precisionStep(CGPoint(x: 4, y: -5), elapsed: 1.0 / 60) == CGPoint(x: 4, y: -5))
 var padStroke = PadStroke()
 let landing = CGPoint(x: 60, y: 24)
 padStroke.begin(at: landing, followsTap: false)

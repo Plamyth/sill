@@ -1,6 +1,7 @@
 import AVFoundation
 import AVKit
 import UIKit
+import os
 
 // MARK: - One window's Picture in Picture
 
@@ -12,9 +13,9 @@ import UIKit
 /// object exists until the window's picture is first offered, so with the switch off (the default) nothing
 /// of this runs.
 ///
-/// Sill never starts Picture in Picture itself in a Release build: iOS does, as the person leaves Sill
-/// (`canStartPictureInPictureAutomaticallyFromInline`, while PictureInPictureHub says the picture is
-/// offered); App Review rejects an app that starts it on its way to the background. It stops it (the
+/// Sill starts Picture in Picture itself as the person leaves it (`startAsSillLeaves`), and from its menu:
+/// iOS's automatic start (`canStartPictureInPictureAutomaticallyFromInline`) never came on the owner's iPad.
+/// App Review rejects an app that does this, so an App Store build has to drop it. It stops it (the
 /// session's end, the window back in front, the device's lock, ten minutes paused), which is allowed.
 /// Main thread, as AVKit calls its delegates.
 final class PictureInPicture: NSObject {
@@ -37,9 +38,13 @@ final class PictureInPicture: NSObject {
     private var pausedForAVKit = false
     private var playbackController: ObjectIdentifier?
     private var observers: [NSObjectProtocol] = []
-    #if DEBUG
     private var possibleObservation: NSKeyValueObservation?
-    #endif
+
+    /// Release builds too (Console, or `log collect` on a Mac): whether the picture was offered, whether AVKit
+    /// said Picture in Picture was possible, the audio session and AVKit's callbacks, as Sill leaves.
+    static let log = Logger(subsystem: "me.saffer.sill", category: "PictureInPicture")
+    /// The Sill menu asks for Picture in Picture now.
+    static let startRequested = Notification.Name("SillPictureInPictureStartRequested")
 
     init(client: StreamClient) {
         self.client = client
@@ -58,6 +63,72 @@ final class PictureInPicture: NSObject {
             guard let self, let scene = note.object as? UIScene, scene === self.client?.displayView.window?.windowScene else { return }
             self.end(.backInFront, why: "its window is in front again")
         })
+        // The Sill menu's "PiP로 띄우기": start now, with Sill in front. iOS refuses a start once Sill is in the
+        // background (AVKit -1001), and under Stage Manager its automatic start never comes.
+        observers.append(center.addObserver(forName: Self.startRequested, object: nil, queue: .main) { [weak self] _ in
+            guard let self, let c = self.controller, !c.isPictureInPictureActive else {
+                Self.trace("pip: menu start: no controller or already on"); return
+            }
+            Self.trace("pip: menu start: possible \(c.isPictureInPicturePossible)")
+            self.startedInFront = true
+            c.startPictureInPicture()
+        })
+        // This window's scene is about to stop being active, and still is: the last moment iOS takes a start
+        // (once it is in the background, AVKit -1001). Something over Sill for a moment (Control Center) starts
+        // it too; the scene's coming back ends it, as any return does.
+        observers.append(center.addObserver(forName: UIScene.willDeactivateNotification, object: nil, queue: .main) { [weak self] note in
+            guard let self, let scene = note.object as? UIScene, scene === self.client?.displayView.window?.windowScene else { return }
+            self.startAsSillLeaves(scene)
+        })
+        // As Sill leaves, what iOS's automatic start will find.
+        for (name, when) in [(UIApplication.willResignActiveNotification, "Sill resigns active"),
+                             (UIApplication.didEnterBackgroundNotification, "Sill entered the background")] {
+            observers.append(center.addObserver(forName: name, object: nil, queue: .main) { [weak self] _ in
+                guard let self else { return }
+                guard self.offered || self.controller != nil else {
+                    Self.trace("pip: \(when): not offered, no controller, switch \(StreamClient.pictureInPictureOn), supported \(Self.systemSupports)")
+                    return
+                }
+                self.logSnapshot(when)
+            })
+        }
+    }
+
+    /// One line of what iOS's automatic start depends on, in Release builds too.
+    private func logSnapshot(_ when: String) {
+        let c = controller
+        let layer = client?.displayView.sampleBufferLayer
+        let scene = client?.displayView.window?.windowScene?.activationState
+        let line = "pip: \(when): offered \(offered), controller \(c != nil), possible \(c?.isPictureInPicturePossible ?? false), "
+            + "active \(c?.isPictureInPictureActive ?? false), autoStart \(c?.canStartPictureInPictureAutomaticallyFromInline ?? false), "
+            + "state \(state.active ? (state.paused ? "paused" : "playing") : "off"), "
+            + "layer \(layer.map { "status \($0.status.rawValue) ready \($0.isReadyForDisplay) attached \($0.superlayer != nil) same \(ObjectIdentifier($0) == controllerLayer)" } ?? "none"), "
+            + "scene \(scene.map { "\($0.rawValue)" } ?? "none"), \(Self.audioSummary())"
+        Self.log.notice("\(line, privacy: .public)")
+        Self.trace(line)
+    }
+
+    /// Release builds too: PiP's lines also go to Caches/CCRPiPDiagnostics.jsonl, read off the device with
+    /// `devicectl device copy from --domain-type appDataContainer` when its os_log needs root.
+    static func trace(_ line: String) {
+        guard let dir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first,
+              var bytes = try? JSONSerialization.data(withJSONObject: ["t": Date().timeIntervalSince1970, "line": line]) else { return }
+        bytes.append(10)
+        let url = dir.appendingPathComponent("CCRPiPDiagnostics.jsonl")
+        let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+        if size + bytes.count > 262_144 || !FileManager.default.fileExists(atPath: url.path) {
+            try? bytes.write(to: url, options: .atomic)
+        } else if let handle = try? FileHandle(forWritingTo: url) {
+            _ = try? handle.seekToEnd(); try? handle.write(contentsOf: bytes); try? handle.close()
+        }
+    }
+
+    /// The app's audio session as iOS sees it now.
+    static func audioSummary() -> String {
+        let s = AVAudioSession.sharedInstance()
+        return "audio \(s.category.rawValue) mode \(s.mode.rawValue) options \(s.categoryOptions.rawValue)"
+            + (s.categoryOptions.contains(.mixWithOthers) ? " (mixWithOthers)" : "")
+            + " otherAudio \(s.isOtherAudioPlaying) silenceHint \(s.secondaryAudioShouldBeSilencedHint)"
     }
 
     deinit {
@@ -92,12 +163,12 @@ final class PictureInPicture: NSObject {
         forgetIfUnused()
         guard on != offered else { return }
         offered = on
+        client?.displayView.setPictureInPictureOffered(on)
         if on, controller == nil { makeController() }
         controller?.canStartPictureInPictureAutomaticallyFromInline = on
         holdSession(on || state.active)
+        logSnapshot(on ? "offered: iOS may take this window's picture into Picture in Picture as Sill leaves" : "not offered")
         #if DEBUG
-        print("pip: " + (on ? "offered: iOS may take this window's picture into Picture in Picture as Sill leaves"
-                            : "not offered") + (controller.map { " (possible \($0.isPictureInPicturePossible))" } ?? ""))
         if on { scheduleDebugStart() }
         #endif
         forgetIfUnused()
@@ -111,6 +182,7 @@ final class PictureInPicture: NSObject {
             if offered, controller == nil, layer != nil { makeController() }
             return
         }
+        Self.log.notice("pip: the display layer changed (\(layer == nil ? "gone" : "new", privacy: .public)): controller \(self.offered && layer != nil ? "made again" : "let go", privacy: .public)")
         discardController()
         event("영상 레이어 세대 변경") { $0.ended() }
         if offered { makeController() }
@@ -121,9 +193,7 @@ final class PictureInPicture: NSObject {
         controller = nil
         controllerLayer = nil
         pausedLock.withLock { playbackController = nil }
-        #if DEBUG
         possibleObservation = nil
-        #endif
         Self.retire(old)
     }
 
@@ -152,27 +222,28 @@ final class PictureInPicture: NSObject {
         controller = made
         controllerLayer = ObjectIdentifier(layer)
         pausedLock.withLock { playbackController = ObjectIdentifier(made) }
-        #if DEBUG
-        possibleObservation = made.observe(\.isPictureInPicturePossible, options: [.new]) { c, _ in
-            let possible = c.isPictureInPicturePossible
-            DispatchQueue.main.async { print("pip: possible \(possible)") }
+        possibleObservation = made.observe(\.isPictureInPicturePossible, options: [.initial, .new]) { c, _ in
+            Self.log.notice("pip: possible \(c.isPictureInPicturePossible, privacy: .public)"); Self.trace("pip: possible \(c.isPictureInPicturePossible)")
         }
-        print("pip: 현재 영상 레이어에 controller 연결")
-        #endif
+        Self.log.notice("pip: controller made on the current display layer (autoStart \(self.offered, privacy: .public))")
     }
 
     /// The switch off, nothing showing and nothing offered: AVKit's controller goes (the next offer makes one
     /// again), and with it its hold on the layer.
     private func forgetIfUnused() {
         guard controller != nil, !offered, !state.active, !StreamClient.pictureInPictureOn else { return }
-        #if DEBUG
-        possibleObservation = nil
-        print("pip: controller let go (the switch is off)")
-        #endif
+        Self.log.notice("pip: controller let go (the switch is off)")
         discardController()
     }
 
     // MARK: Endings
+
+    private func startAsSillLeaves(_ scene: UIScene) {
+        guard offered, let c = controller, !c.isPictureInPictureActive, !state.active else { return }
+        Self.trace("pip: leaving: possible \(c.isPictureInPicturePossible), scene \(scene.activationState.rawValue)")
+        guard c.isPictureInPicturePossible else { return }
+        c.startPictureInPicture()
+    }
 
     /// One of Sill's endings (PictureInPicturePolicy.Ending): stops Picture in Picture when the rule says.
     /// Main thread.
@@ -190,9 +261,7 @@ final class PictureInPicture: NSObject {
         if let at = effects.lookAt { lookAgain(at: at) }
         if effects.invalidate { controller?.invalidatePlaybackState() }
         if effects.stop {
-            #if DEBUG
-            print("pip: stopping: \(why)")
-            #endif
+            Self.log.notice("pip: stopping: \(why, privacy: .public)"); Self.trace("pip: stopping: \(why)")
             controller?.stopPictureInPicture()
         }
     }
@@ -202,8 +271,8 @@ final class PictureInPicture: NSObject {
         pausedLock.withLock { pausedForAVKit = now.paused }
         #if DEBUG
         print("pip: \(now.active ? (now.paused ? "paused" : "playing") : "off") (\(why))")
-        if !now.active { startedInFront = false }
         #endif
+        if !now.active { startedInFront = false }
         holdSession(offered || now.active)
         client?.pictureInPictureChanged(from: old, to: now)
         forgetIfUnused()
@@ -251,9 +320,10 @@ final class PictureInPicture: NSObject {
             } else if !want, held {
                 held = AudioOutput.holdSessionForPictureInPicture(false, leaseId: leaseId)
             }
-            #if DEBUG
-            if held != was { print("pip: audio session \(held ? "CCR 공유 재생 lease 유지" : "let go")") }
-            #endif
+            if held != was || want != held {
+                let line = "pip: audio session \(want ? "asked" : "let go"), lease \(held ? "held" : "not held"); \(PictureInPicture.audioSummary())"
+                PictureInPicture.log.notice("\(line, privacy: .public)")
+            }
         }
     }
 
@@ -272,13 +342,15 @@ final class PictureInPicture: NSObject {
         #endif
     }
 
+    /// The menu (or `-SillPiPStartAt`) started it with Sill in front, on purpose: no stop for that
+    /// (`pictureInPictureControllerDidStart`).
+    private var startedInFront = false
+
     // MARK: DEBUG stand-ins for what a test cannot do
 
     #if DEBUG
     private var debugStartScheduled = false
     private var debugAfterStartScheduled = false
-    /// The stand-in started it with Sill in front: no stop for that (`pictureInPictureControllerDidStart`).
-    private var startedInFront = false
 
     /// `-SillPiPStartAt <s>`: s seconds after this window's picture is first offered, Picture in Picture
     /// starts as iOS's automatic start would as Sill leaves (startPictureInPicture, with Sill in front: a
@@ -334,11 +406,13 @@ final class PictureInPicture: NSObject {
 extension PictureInPicture: AVPictureInPictureControllerDelegate {
     func pictureInPictureControllerWillStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         guard controller === pictureInPictureController else { return }
+        Self.log.notice("pip: willStart"); Self.trace("pip: willStart")
         event("iOS starts Picture in Picture") { $0.willStart() }
     }
 
     func pictureInPictureControllerDidStartPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         guard controller === pictureInPictureController else { return }
+        Self.log.notice("pip: didStart"); Self.trace("pip: didStart")
         #if DEBUG
         print("pip: started")
         scheduleDebugAfterStart()
@@ -348,9 +422,7 @@ extension PictureInPicture: AVPictureInPictureControllerDelegate {
         // settled (a scene in the middle of leaving can still read active).
         DispatchQueue.main.asyncAfter(deadline: .now() + Self.settle) { [weak self] in
             guard let self, self.controller === pictureInPictureController, self.state.active, self.windowInFront else { return }
-            #if DEBUG
-            if self.startedInFront { return }      // -SillPiPStartAt starts it with Sill in front, on purpose
-            #endif
+            if self.startedInFront { return }      // the menu starts it with Sill in front, on purpose
             self.end(.backInFront, why: "its window was in front as it started")
         }
     }
@@ -366,21 +438,21 @@ extension PictureInPicture: AVPictureInPictureControllerDelegate {
     func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController,
                                     failedToStartPictureInPictureWithError error: Error) {
         guard controller === pictureInPictureController else { return }
-        #if DEBUG
-        print("pip: failed to start: \((error as NSError).domain) \((error as NSError).code) \(error.localizedDescription)")
-        #endif
+        let e = error as NSError
+        Self.log.error("pip: failed to start: \(e.domain, privacy: .public) \(e.code, privacy: .public) \(e.localizedDescription, privacy: .public) reason \(e.localizedFailureReason ?? "none", privacy: .public)")
+        Self.trace("pip: failed to start: \(e.domain) \(e.code) \(e.localizedDescription) reason \(e.localizedFailureReason ?? "none")")
+        startedInFront = false
         event("it failed to start") { $0.ended() }
     }
 
     func pictureInPictureControllerWillStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         guard controller === pictureInPictureController else { return }
-        #if DEBUG
-        print("pip: stopping (AVKit)")
-        #endif
+        Self.log.notice("pip: willStop"); Self.trace("pip: willStop")
     }
 
     func pictureInPictureControllerDidStopPictureInPicture(_ pictureInPictureController: AVPictureInPictureController) {
         guard controller === pictureInPictureController else { return }
+        Self.log.notice("pip: didStop"); Self.trace("pip: didStop")
         event("it stopped") { $0.ended() }
     }
 
@@ -423,6 +495,7 @@ extension PictureInPicture: AVPictureInPictureSampleBufferPlaybackDelegate {
 
     func pictureInPictureController(_ pictureInPictureController: AVPictureInPictureController,
                                     didTransitionToRenderSize newRenderSize: CMVideoDimensions) {
+        Self.trace("pip: render size \(newRenderSize.width)×\(newRenderSize.height)")
         #if DEBUG
         print("pip: the window shows the picture at \(newRenderSize.width)×\(newRenderSize.height) px")
         #endif
@@ -527,22 +600,19 @@ final class PictureInPictureHub {
         for entry in entries {
             guard let client = entry.client, let session = sessions[entry.id] else { continue }
             let offered = PictureInPicturePolicy.offered(session, chosen: entry.id == chosen)
-            #if DEBUG
-            // With the switch on, why a window's picture is offered or not, once a change (the gates read it).
+            // With the switch on, why a window's picture is offered or not, once a change (the gates read it),
+            // in Release builds too.
             if session.switchOn {
                 let front = windows.first { $0.id == entry.id }?.foregroundActive ?? false
                 let line = "pip: window \(entry.id) \(offered ? "offered" : "not offered"): iOS has it \(session.supported) "
                     + "(AVKit \(PictureInPicture.systemSupports)), connected \(session.connected), streaming \(session.streaming), "
                     + "picture \(session.pictureCame), covered \(session.covered), in front \(front), chosen \(entry.id == chosen)"
-                if debugLines[entry.id] != line { debugLines[entry.id] = line; print(line) }
+                if debugLines[entry.id] != line { debugLines[entry.id] = line; PictureInPicture.log.notice("\(line, privacy: .public)") }
             }
-            #endif
             client.pictureInPicture.setOffered(offered)
         }
     }
 
-    #if DEBUG
     /// Each window's last "offered or not, and why" line, so each prints once a change.
     private var debugLines: [Int: String] = [:]
-    #endif
 }

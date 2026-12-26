@@ -16,6 +16,8 @@ precondition(CanvasRelay.loadConnection() == nil && keychainCalls == 1)
 keychainData = try JSONSerialization.data(withJSONObject: ["address": address, "token": sample])
 let saved = CanvasRelay.loadConnection()
 precondition(saved?.address == address && saved?.token == sample && keychainCalls == 2)
+precondition(CanvasRelay.reachable("http://192.168.45.4:8791") == "http://100.112.191.3:8791")
+precondition(CanvasRelay.reachable("http://192.168.45.4:8793") == "http://192.168.45.4:8793" && CanvasRelay.reachable(address) == address)
 print("PASS Files cannot replace a paired Canvas relay. Existing Keychain item readable.")
 """
 with tempfile.TemporaryDirectory() as temp:

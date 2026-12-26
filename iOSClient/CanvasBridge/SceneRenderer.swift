@@ -130,3 +130,50 @@ enum SceneRenderer {
         return image.pngData()
     }
 }
+
+/// Launch arguments that only a paired Mac's developer tools can pass: they prove a real save from
+/// this iPad without touching its screen. An ordinary launch has none of them.
+enum CanvasLaunch {
+    static let opensCanvas = ProcessInfo.processInfo.arguments.contains("-CCROpenCanvas")
+
+    /// Saves a throwaway drawing to the vault, reads it back, saves over it, and checks that a stale save is refused.
+    @MainActor static func checkSaveWhenAsked() async {
+        guard ProcessInfo.processInfo.arguments.contains("-CCRCanvasSaveCheck") else { return }
+        func say(_ text: String) { print("CANVASCHECK " + text); fflush(stdout) }
+        guard let paired = CanvasRelay.loadConnection() else { say("FAIL no paired relay"); return }
+        let relay = CanvasRelay(address:paired.address,token:paired.token)
+        var scene = CanvasScene()
+        scene.schemaVersion = 3
+        scene.revision = 1
+        scene.nodes = [CanvasNode(id:UUID(),kind:.ellipse,frame:CanvasRect(x:200,y:200,width:400,height:200),
+                                  text:"저장 점검",confidence:.confirmed,sourceStrokeIds:[])]
+        say("id \(scene.id.uuidString.lowercased())")
+        do {
+            guard let image = await SceneRenderer.png(scene:scene) else { say("FAIL picture"); return }
+            let first = try await relay.saveVaultCanvas(scene:scene,imagePNG:image,baseSha256:nil)
+            let back = try await relay.vaultCanvas(id:scene.id)
+            guard back?.noteSha256 == first.noteSha256, back?.sceneSha256 == first.sceneSha256 else { say("FAIL readback"); return }
+            say("saved and read back")
+            scene.revision = 2
+            scene.nodes[0].text = "저장 점검 2"
+            let second = try await relay.saveVaultCanvas(scene:scene,imagePNG:image,baseSha256:first.noteSha256)
+            guard second.noteSha256 != first.noteSha256 else { say("FAIL second save"); return }
+            say("saved again")
+            scene.revision = 3
+            do {
+                _ = try await relay.saveVaultCanvas(scene:scene,imagePNG:image,baseSha256:first.noteSha256)
+                say("FAIL stale save accepted")
+            } catch { say("stale save refused \((error as NSError).code)") }
+            var document = try CanvasDocument(legacy:CanvasScene())
+            _ = try document.addBlankPage(after:document.activePageID,expectedRevision:document.revision)
+            say("document \(document.id.uuidString.lowercased())")
+            var previews: [UUID:Data] = [:]
+            for page in document.pages { previews[page.id] = await SceneRenderer.png(scene:page) }
+            let bytes = try document.bytes()
+            let saved = try await relay.saveVaultDocument(documentJSON:bytes,previews:previews,base:nil,isCurrent:{ true })
+            guard saved.documentJSON == bytes, saved.summary.pages.count == 2 else { say("FAIL document readback"); return }
+            say("two-page document saved and read back")
+            say("PASS")
+        } catch { say("FAIL \((error as NSError).domain) \((error as NSError).code) \(error.localizedDescription)") }
+    }
+}

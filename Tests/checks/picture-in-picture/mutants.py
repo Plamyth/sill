@@ -1,4 +1,4 @@
-"""Mutants of PictureInPicturePolicy.swift (iOSClient, issue #291): each changes it in one place and must
+"""Mutants of PictureInPicturePolicy.swift (iOSClient, issues #291 and #379): each changes it in one place and must
 make the check (main.swift) fail. usage: mutants.py"""
 import os, subprocess, sys
 SP = os.path.dirname(os.path.abspath(__file__))
@@ -10,9 +10,10 @@ orig = open(SRC).read()
 Q = "s.switchOn && s.supported && s.connected && s.streaming && s.pictureCame && !s.covered"
 TIE = "if (w.lastUsedAt ?? -.infinity) > (b.lastUsedAt ?? -.infinity) { best = w }"
 STOPS = "case .sessionEnded, .backInFront, .deviceLocked: return pip.active"
+ENDS = "old.active && !new.active && !appForeground"
 MUTANTS = [
     # The constants.
-    ("M1 on by default", "static let defaultOn = false", "static let defaultOn = true"),
+    ("M1 off by default", "static let defaultOn = true", "static let defaultOn = false"),
     ("M2 a pause stops it after 5 minutes", "static let pausedLimit: Double = 600", "static let pausedLimit: Double = 300"),
     # Offered.
     ("M3 offered with the switch off", Q, "s.supported && s.connected && s.streaming && s.pictureCame && !s.covered"),
@@ -67,13 +68,28 @@ MUTANTS = [
     ("M38 a look before the limit owes none", "return Effects(lookAt: pausedAt + PictureInPicturePolicy.pausedLimit)", "return .none"),
     ("M39 every ending stops it", "Effects(stop: PictureInPicturePolicy.stops(ending, pip: state))", "Effects(stop: true)"),
     ("M42 a start tells AVKit nothing", "return Effects(invalidate: true)", "return .none"),
+    # Ended with Sill in the background (#379).
+    ("M43 the session ends with Sill in front", ENDS, "old.active && !new.active"),
+    ("M44 the session never ends with it", ENDS, "false"),
+    ("M45 a stay in the background without it ends the session", ENDS, "!new.active && !appForeground"),
+    ("M46 a pause with Sill away ends the session", ENDS, "old.active && !(new.active && !new.paused) && !appForeground"),
+    ("M47 the session ends while it still shows", ENDS, "old.active && !appForeground"),
+    ("M48 ended in the background, no second look", "static let endSettle: Double = 0.5", "static let endSettle: Double = 0"),
     ("M40 a second willStart starts it afresh", "guard !state.active else { return .none }\n            state = State(active: true, paused: false)",
         "state = State(active: true, paused: false)"),
     # The words.
     ("M41 the footnote without iOS's own switch",
-        "\"iOS starts it only while its own Start PiP Automatically setting is on.\"", "\"\""),
-]
-# The check must pass on the rule as it is first: a check that fails anyway catches every mutant for nothing.
+        "\"기기 설정에서 ‘화면 속 화면 자동 시작’을 켜야 합니다.\"", "\"\""),
+    ("M43 the footnote promises a reconnect on the way back", "다시 연결하지 않고 Sill로 돌아옵니다", "Sill로 돌아와 다시 연결합니다"),
+    ("M44 the switch's title back to the old name", "다른 앱으로 갈 때 작은 화면(PiP)으로 연결 유지", "화면 속 화면"),
+    # The handoff as Sill leaves.
+    ("M50 no grace after the background", "static let handoffGrace: Double = 2", "static let handoffGrace: Double = 0"),
+    ("M51 the layer torn down at the background even while offered", "pipActive || (offered && (!appBackgrounded || graceOpen))", "pipActive || (offered && !appBackgrounded)"),
+    ("M52 an offered layer kept in the background for good", "pipActive || (offered && (!appBackgrounded || graceOpen))", "pipActive || offered"),
+    ("M53 a layer kept without an offer", "pipActive || (offered && (!appBackgrounded || graceOpen))", "pipActive || !appBackgrounded || graceOpen"),
+    ("M54 Picture in Picture showing does not keep its layer", "pipActive || (offered && (!appBackgrounded || graceOpen))", "offered && (!appBackgrounded || graceOpen)"),
+    ("M55 the offer alone keeps nothing in the foreground", "pipActive || (offered && (!appBackgrounded || graceOpen))", "pipActive || (offered && graceOpen)"),
+]# The check must pass on the rule as it is first: a check that fails anyway catches every mutant for nothing.
 base = os.path.join(OUT, "unmutated")
 c = subprocess.run(["swiftc", "-O", SRC, os.path.join(SP, "main.swift"), "-o", base], capture_output=True, text=True)
 if c.returncode != 0 or subprocess.run([base], capture_output=True, text=True, timeout=600).returncode != 0:

@@ -29,6 +29,7 @@ struct CanvasWorkspace: View {
     private var inkTextEditing: CanvasInkTextEditing { store.isDocumentSource ? store.documentGlyphEditor : legacyInkTextEditing }
     private var inkSpacing: CanvasInkSpacingProposal { store.isDocumentSource ? store.documentSpacingEditor : legacyInkSpacing }
     @State private var documentFilesMode = false
+    @State private var pdfControlsOpen = false
     @State private var pageManagerOpen = false
     @State private var documentConflictOpen = false
     @State private var documentConflictConfirm = false
@@ -404,7 +405,7 @@ struct CanvasWorkspace: View {
         .sheet(isPresented:$dictationOpen,onDismiss:{ dictation.cancel() }) {
             dictationSheet
         }
-        .sheet(isPresented:$vaultOpen,onDismiss:{ noteConflictGeneration &+= 1; noteConflict = nil }) { vaultSheet }
+        .sheet(isPresented:$vaultOpen,onDismiss:{ noteConflictGeneration &+= 1; noteConflict = nil }) { vaultSheet.presentationSizing(.page) }
         .sheet(item:$expandedCard) { reference in
             ControlRoomCardDetail(reference:reference,projection:readProjection,message:projectionMessage)
         }
@@ -1137,9 +1138,14 @@ struct CanvasWorkspace: View {
                 } else if let reader = pdfReader {
                     VaultPDFPageControls(reader:reader).id(ObjectIdentifier(reader))
                         .disabled(store.vaultSaving || pdfLoading).padding(.horizontal)
-                    VaultPDFViewEditingControls(store:store,reader:reader,
-                        onSave:{ request in Task { await savePDFView(request,reader:reader) } },
-                        onReload:{ let connection = relay; Task { await store.reloadPDFView(reader:reader,load:connection.vaultNote) } })
+                    DisclosureGroup("보기 설정 · 책갈피 · 자르기",isExpanded:$pdfControlsOpen) {
+                        ScrollView {
+                            VaultPDFViewEditingControls(store:store,reader:reader,
+                                onSave:{ request in Task { await savePDFView(request,reader:reader) } },
+                                onReload:{ let connection = relay; Task { await store.reloadPDFView(reader:reader,load:connection.vaultNote) } })
+                                .frame(maxWidth:.infinity)
+                        }.frame(maxHeight:240)
+                    }.padding(.horizontal).accessibilityIdentifier("pdfViewSettings")
                     if store.hasPendingPDFView || store.pdfViewChoice?.closed == false {
                         Button("보기 설정 충돌 원문 비교") {
                             let connection = relay
@@ -1179,7 +1185,7 @@ struct CanvasWorkspace: View {
                             }.padding()
                         }.frame(maxHeight:320)
                     }
-                    VaultPDFView(reader:reader).frame(maxWidth:.infinity,maxHeight:.infinity)
+                    VaultPDFView(reader:reader).frame(maxWidth:.infinity,minHeight:200,maxHeight:.infinity)
                         .accessibilityLabel("PDF 원문 · 보기 설정")
                     Text(reader.snapshot.path).font(.caption).textSelection(.enabled)
                     Button("선택 텍스트를 발췌 노트로 저장하고 카드 연결") {
@@ -1323,6 +1329,7 @@ struct CanvasWorkspace: View {
                 }
             }
             .navigationTitle(epubReader != nil ? "EPUB 원문" : pdfReader == nil ? (store.vaultNote == nil ? "Obsidian 노트" : "노트 편집") : "PDF 원문 · 보기 설정")
+            .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.topBarLeading) {
                     if noteConflict != nil { EmptyView() }
@@ -3366,7 +3373,9 @@ struct VaultMarkdownEditor: UIViewRepresentable {
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.parent = self
         context.coordinator.invalidateSelectionCorrection()
-        view.isEditable = context.environment.isEnabled && context.coordinator.isCurrent
+        // Not isEditable: turned off under the keyboard (a save), iPadOS 27 answered with SwiftUI updates
+        // without end and the app froze. The delegate refuses input instead, and the keyboard stays.
+        context.coordinator.accepting = context.environment.isEnabled && context.coordinator.isCurrent
         guard context.coordinator.isCurrent, view.markedTextRange == nil,
               !context.coordinator.scribbling, !context.coordinator.correcting,
               context.coordinator.pendingCorrection == nil else { return }
@@ -3410,6 +3419,8 @@ struct VaultMarkdownEditor: UIViewRepresentable {
         var parent: VaultMarkdownEditor
         var updating = false
         var scribbling = false
+        /// The editor takes input now (not while a save or a load runs).
+        var accepting = true
         private let session: UUID?
         private var active = true
         fileprivate weak var editor: UITextView?
@@ -3507,7 +3518,7 @@ struct VaultMarkdownEditor: UIViewRepresentable {
             refreshControls(view)
         }
         func refreshControls(_ view: UITextView) {
-            let ready = isCurrent && view.isEditable && view.markedTextRange == nil && !scribbling && !correcting && pendingCorrection == nil
+            let ready = isCurrent && accepting && view.markedTextRange == nil && !scribbling && !correcting && pendingCorrection == nil
             correction?.isEnabled = ready
             selectionCorrection?.isEnabled = ready &&
                 canvasSelectedCharacterRange(in:view.text,selection:view.selectedRange) == view.selectedRange && view.selectedRange.length > 0
@@ -3517,7 +3528,8 @@ struct VaultMarkdownEditor: UIViewRepresentable {
         }
         private func publishInputState(_ view: UITextView) {
             guard isCurrent else { return }
-            parent.inputBusy.wrappedValue = view.markedTextRange != nil || scribbling || correcting || pendingCorrection != nil
+            let busy = view.markedTextRange != nil || scribbling || correcting || pendingCorrection != nil
+            if parent.inputBusy.wrappedValue != busy { parent.inputBusy.wrappedValue = busy }
             refreshControls(view)
         }
         @objc private func toggleCorrection() {
@@ -3529,7 +3541,7 @@ struct VaultMarkdownEditor: UIViewRepresentable {
             (editor as? NodeTextView)?.correctionTrace.path = nil
         }
         func applyCorrection(_ points: [CGPoint], expectedText: String) {
-            guard isCurrent, correctionEnabled, let editor, editor.isEditable,
+            guard isCurrent, correctionEnabled, let editor, accepting,
                   editor.markedTextRange == nil, !scribbling, pendingCorrection == nil,
                   editor.text.utf8.elementsEqual(expectedText.utf8),
                   parent.text.utf8.elementsEqual(expectedText.utf8),
@@ -3616,7 +3628,7 @@ struct VaultMarkdownEditor: UIViewRepresentable {
             return targets[0].range
         }
         func beginSelectionCorrection() -> CanvasPencilTextSnapshot? {
-            guard isCurrent, let session, let editor, editor.isEditable,
+            guard isCurrent, let session, let editor, accepting,
                   editor.markedTextRange == nil, !scribbling, !correcting, pendingCorrection == nil,
                   editor.text.utf8.elementsEqual(parent.text.utf8), editor.selectedRange.length > 0,
                   canvasSelectedCharacterRange(in:editor.text,selection:editor.selectedRange) == editor.selectedRange else { return nil }
@@ -3648,7 +3660,7 @@ struct VaultMarkdownEditor: UIViewRepresentable {
             if let editor { publishInputState(editor) }
         }
         private func selectionCorrectionIsCurrent(_ snapshot: CanvasPencilTextSnapshot) -> Bool {
-            guard isCurrent, let editor, editor.isEditable, editor.markedTextRange == nil, !scribbling, !correcting else { return false }
+            guard isCurrent, let editor, accepting, editor.markedTextRange == nil, !scribbling, !correcting else { return false }
             return snapshot.matches(text:editor.text,session:parent.editSession(),selection:editor.selectedRange) &&
                 parent.text.utf8.elementsEqual(snapshot.text.utf8)
         }
@@ -3714,7 +3726,7 @@ struct VaultMarkdownEditor: UIViewRepresentable {
         @available(iOS 16.0, *)
         func textView(_ textView: UITextView, editMenuForTextIn range: NSRange,
                       suggestedActions: [UIMenuElement]) -> UIMenu? {
-            guard textView === editor, isCurrent, textView.isEditable, textView.markedTextRange == nil,
+            guard textView === editor, isCurrent, accepting, textView.markedTextRange == nil,
                   !scribbling, !correcting, pendingCorrection == nil,
                   range == textView.selectedRange, range.length > 0,
                   canvasSelectedCharacterRange(in:textView.text,selection:range) == range else {
@@ -3729,7 +3741,7 @@ struct VaultMarkdownEditor: UIViewRepresentable {
             return UIMenu(children:suggestedActions + [action])
         }
         @objc private func eraseSelection() {
-            guard isCurrent, let editor, editor.isEditable, editor.markedTextRange == nil, !scribbling, !correcting, pendingCorrection == nil,
+            guard isCurrent, let editor, accepting, editor.markedTextRange == nil, !scribbling, !correcting, pendingCorrection == nil,
                   let range = canvasSelectedCharacterRange(in:editor.text,selection:editor.selectedRange),
                   let start = editor.position(from:editor.beginningOfDocument,offset:range.location),
                   let end = editor.position(from:start,offset:range.length),
@@ -3739,14 +3751,18 @@ struct VaultMarkdownEditor: UIViewRepresentable {
             textViewDidChange(editor)
         }
         @objc private func undoEdit() {
-            guard isCurrent, let editor, editor.isEditable, editor.markedTextRange == nil, !scribbling, !correcting, pendingCorrection == nil else { return }
+            guard isCurrent, let editor, accepting, editor.markedTextRange == nil, !scribbling, !correcting, pendingCorrection == nil else { return }
             editor.undoManager?.undo()
             textViewDidChange(editor)
         }
         @objc private func redoEdit() {
-            guard isCurrent, let editor, editor.isEditable, editor.markedTextRange == nil, !scribbling, !correcting, pendingCorrection == nil else { return }
+            guard isCurrent, let editor, accepting, editor.markedTextRange == nil, !scribbling, !correcting, pendingCorrection == nil else { return }
             editor.undoManager?.redo()
             textViewDidChange(editor)
+        }
+        func textViewShouldBeginEditing(_ view: UITextView) -> Bool { isCurrent && accepting }
+        func textView(_ view: UITextView, shouldChangeTextIn range: NSRange, replacementText text: String) -> Bool {
+            isCurrent && accepting
         }
         func textViewDidChange(_ view: UITextView) {
             guard !updating, isCurrent, view === editor else { return }
@@ -3767,7 +3783,7 @@ struct VaultMarkdownEditor: UIViewRepresentable {
 #if !os(visionOS)
 extension VaultMarkdownEditor.Coordinator: UIScribbleInteractionDelegate {
     func scribbleInteraction(_ interaction: UIScribbleInteraction, shouldBeginAt location: CGPoint) -> Bool {
-        isCurrent && !correctionEnabled && pendingCorrection == nil && editor?.isEditable == true
+        isCurrent && !correctionEnabled && pendingCorrection == nil && accepting && editor != nil
     }
     func scribbleInteractionWillBeginWriting(_ interaction: UIScribbleInteraction) {
         guard isCurrent else { return }

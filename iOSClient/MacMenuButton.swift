@@ -129,11 +129,14 @@ struct MacMenuTrigger: UIViewRepresentable {
 /// delegate).
 final class MacMenuTriggerButton: UIButton {
     var onOpenChange: ((Bool) -> Void)?
+    /// The pull-down is on screen: a new `menu` now would leave the shown one's items answering nothing.
+    private(set) var menuShown = false
 
     override func contextMenuInteraction(_ interaction: UIContextMenuInteraction,
                                          willDisplayMenuFor configuration: UIContextMenuConfiguration,
                                          animator: UIContextMenuInteractionAnimating?) {
         super.contextMenuInteraction(interaction, willDisplayMenuFor: configuration, animator: animator)
+        menuShown = true
         onOpenChange?(true)
     }
 
@@ -141,6 +144,7 @@ final class MacMenuTriggerButton: UIButton {
                                          willEndFor configuration: UIContextMenuConfiguration,
                                          animator: UIContextMenuInteractionAnimating?) {
         super.contextMenuInteraction(interaction, willEndFor: configuration, animator: animator)
+        menuShown = false
         onOpenChange?(false)
     }
 
