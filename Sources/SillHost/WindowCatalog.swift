@@ -339,10 +339,14 @@ final class WindowCatalog {
     func activationDisplayFrames(inventoryID: UUID?) -> [UInt32: CGRect]? {
         guard let inventoryID, inventoryID == displayInventory.revision,
               let version = topology.version, version == inventoryTopologyVersion else { return nil }
-        let physical = displayInventory.infos.filter { $0.role == nil }
-        guard !physical.isEmpty, Set(physical.map(\.id)).count == physical.count else { return nil }
+        let selectable = displayInventory.infos.filter { info in
+            if info.role == nil { return CGDisplayMirrorsDisplay(info.id) == kCGNullDirectDisplay }
+            return info.id == extendedDesktopID && info.role == "ipadExtendedDesktop" &&
+                info.isMain && CGMainDisplayID() == info.id
+        }
+        guard !selectable.isEmpty, Set(selectable.map(\.id)).count == selectable.count else { return nil }
         var frames: [UInt32: CGRect] = [:]
-        for info in physical {
+        for info in selectable {
             guard let bounds = info.bounds, bounds.isValid, let display = display(id: info.id) else { return nil }
             let frame = CGRect(x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height)
             guard display.frame == frame, CGDisplayBounds(info.id) == frame else { return nil }

@@ -3227,6 +3227,9 @@ package final class StreamCoordinator {
         if independentStreamsEnabled {
             guard let lane = peerStreams[id], !lane.hasPendingLaunch, lane.generation == request.generation else { return false }
             if let displayID = request.displayID, let inventoryID = request.displayInventoryID {
+                if catalog.displayInventory.infos.first(where: { $0.id == displayID })?.role != nil {
+                    guard tablets.contains(id), request.moveWindowToSelectedDisplay == true else { return false }
+                }
                 guard lane.source == .desktop, lane.state.pending == nil,
                       lane.currentDisplayID == displayID, lane.state.display?.inventoryID == inventoryID,
                       catalog.displayInventory.revision == inventoryID,
@@ -3252,7 +3255,7 @@ package final class StreamCoordinator {
         guard let id = request.displayID, let revision = request.displayInventoryID,
               catalog.displayInventory.revision == revision,
               catalog.displayInventory.infos.filter({ $0.id == id }).count == 1,
-              let info = catalog.displayInventory.infos.first(where: { $0.id == id }), info.role == nil,
+              let info = catalog.displayInventory.infos.first(where: { $0.id == id }), info.role == nil || isWorkScreen(info),
               let bounds = info.bounds, bounds.isValid, let display = catalog.display(id: id),
               display.frame == CGRect(x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height),
               CGDisplayBounds(id) == display.frame else { return nil }
@@ -8462,7 +8465,9 @@ extension StreamCoordinator {
         list.pencil = peerPenCaps[ObjectIdentifier(connection)] == true ? PenInput.generation : nil
         list.pinch = lane.supportsScopedInput ? Pinch.generation : nil
         decorateActivationWindows(&list)
-        if lane.state.display?.inventoryID != list.displayInventoryID {
+        let workScreen = list.displays?.first(where: { $0.id == list.activeDisplayID && $0.role == "ipadExtendedDesktop" })
+        if lane.state.display?.inventoryID != list.displayInventoryID ||
+            (workScreen != nil && (!tablets.contains(id) || !extendedDesktop.holdsWorkScreen)) {
             list.activationWindowIDs = nil
             list.moveWindowToSelectedDisplay = nil
         }

@@ -143,6 +143,9 @@ final class Server {
     let catalog = WindowCatalog()
     let sizer = WindowSizer()
     var applicationActivation = ApplicationActivationController<ObjectIdentifier>()
+    var tablets = Set<ObjectIdentifier>()
+    var workHeld = false
+    func isWorkScreen(_ info: DisplayInfo) -> Bool { workHeld && info.role == "ipadExtendedDesktop" && info.isMain }
     __PRODUCTION_ACTIVATION__
 
     func send(_ request: ActivateApplication, connection: NWConnection) {
@@ -371,6 +374,22 @@ final class Server {
         }
         let scopeCases: [(String, (Coordinator, NWConnection, Lane, inout ActivateApplication) -> Void)] = [
             ("valid", { _, _, _, _ in }),
+            ("work screen", { h, c, _, r in
+                h.catalog.displayInventory.infos[0].role = "ipadExtendedDesktop"
+                h.workHeld = true; h.tablets.insert(ObjectIdentifier(c)); r.moveWindowToSelectedDisplay = true
+            }),
+            ("other device", { h, _, _, r in
+                h.catalog.displayInventory.infos[0].role = "ipadExtendedDesktop"
+                h.workHeld = true; r.moveWindowToSelectedDisplay = true
+            }),
+            ("resting display", { h, c, _, r in
+                h.catalog.displayInventory.infos[0].role = "ipadExtendedDesktop"
+                h.tablets.insert(ObjectIdentifier(c)); r.moveWindowToSelectedDisplay = true
+            }),
+            ("other virtual display", { h, c, _, r in
+                h.catalog.displayInventory.infos[0].role = "sillVirtualDesktop"
+                h.workHeld = true; h.tablets.insert(ObjectIdentifier(c)); r.moveWindowToSelectedDisplay = true
+            }),
             ("wrong display", { _, _, _, r in r.displayID = 2 }),
             ("old inventory", { _, _, _, r in r.displayInventoryID = UUID() }),
             ("partial pair", { _, _, _, r in r.displayInventoryID = nil }),
@@ -396,7 +415,7 @@ final class Server {
             let epoch = l.epoch, revision = l.selectionRevision, source = l.source
             h.send(request, connection: c)
             for _ in 0..<20 { await Task.yield() }
-            if label == "valid" {
+            if label == "valid" || label == "work screen" {
                 precondition(NativeDisplayApplicationActivation.calls == 1 && h.server.sent.last?.status == .activated)
             } else {
                 precondition(NativeDisplayApplicationActivation.calls == 0 && h.server.sent.allSatisfy { $0.status != .activated }, label)
