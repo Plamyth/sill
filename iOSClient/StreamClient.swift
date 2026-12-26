@@ -935,6 +935,24 @@ final class StreamClient: ObservableObject {
     /// The next kind 25 or 27's token: strictly increasing for the life of the process, never reset,
     /// as the settings' are, so an answer can never be taken for one to an earlier connection's.
     private var menuToken = 1
+    #if os(iOS)
+    enum VoicePhase { case idle, starting, listening, waiting }
+    @Published private(set) var voicePhase: VoicePhase = .idle
+    private var voiceID: UUID?
+    private var voiceTarget: MenuTarget?
+    private var voiceAudio = SkyfallUtterance()
+    private var voiceCapture: IPadMicrophoneCapture?
+    private var voiceTimeout: DispatchWorkItem?
+    private var voiceSubmission: SessionLink.Submission?
+
+    private struct SkyfallReply: Decodable {
+        let requestID: UUID
+        let ok: Bool
+        let message: String
+    }
+
+    #endif
+
     private struct MenuTarget: Equatable {
         let peer: NWConnection
         let source: StreamSource
@@ -9027,21 +9045,6 @@ extension StreamClient {
     }
 
     #if os(iOS)
-    enum VoicePhase { case idle, starting, listening, waiting }
-    @Published private(set) var voicePhase: VoicePhase = .idle
-    private var voiceID: UUID?
-    private var voiceTarget: MenuTarget?
-    private var voiceAudio = SkyfallUtterance()
-    private var voiceCapture: IPadMicrophoneCapture?
-    private var voiceTimeout: DispatchWorkItem?
-    private var voiceSubmission: SessionLink.Submission?
-
-    private struct SkyfallReply: Decodable {
-        let requestID: UUID
-        let ok: Bool
-        let message: String
-    }
-
     @MainActor
     func startVoiceCommand() async {
         guard voicePhase == .idle else { return }
