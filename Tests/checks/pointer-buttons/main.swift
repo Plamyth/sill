@@ -89,6 +89,20 @@ struct Check {
                 tablet.send(.move, x: 0.75, y: 0.8)
                 tablet.send(up, x: 0, y: 0, rect: .null)
             }
+            let gone = Fixture()
+            gone.injector.tabletDevices.insert(gone.first)
+            let other = button == "left" ? "right" : "left"
+            expect("\(button) tablet disconnect with separate button positions", [
+                "\(button) mouse down (none) at 300,300", "\(button) mouse drag (none) at 400,360",
+                "\(other) mouse down (none) at 200,250",
+                "left mouse up (none) at " + (button == "left" ? "400,360" : "200,250"),
+                "right mouse up (none) at " + (button == "right" ? "400,360" : "200,250")]) {
+                gone.send(down)
+                gone.send(.move, x: 0.75, y: 0.8)
+                gone.send(button == "left" ? .rightDown : .leftDown, x: 0.25, y: 0.25)
+                gone.injector.tabletDevices.remove(gone.first)
+                gone.disconnect()
+            }
             #endif
             let f = Fixture()
             expect("\(button) drag disconnect", ["\(button) mouse down (none) at 300,300",

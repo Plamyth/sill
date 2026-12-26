@@ -142,14 +142,7 @@ final class InputInjector {
                 if let owner = other.owner, owner != device,
                    protectedScope != nil || other.presented { return }
             }
-            // An up can arrive before WindowServer has moved the hardware cursor. Use only
-            // this button's accepted down/drag point, never an unvalidated up coordinate.
-            var landing: CGPoint?
-            if rect.isNull && postingTablet && !isolatesPhysicalInput {
-                if action == .leftUp, left.owner == device { landing = left.sessionPoint }
-                if action == .rightUp, right.owner == device { landing = right.sessionPoint }
-            }
-            pointer(action, at: landing ?? point(x, y, in: rect), from: device)
+            pointer(action, at: point(x, y, in: rect), from: device)
             if action == .leftDown, left.owner == device { left.presented = protectedScope != nil }
             if action == .rightDown, right.owner == device { right.presented = protectedScope != nil }
         case .scroll(let x, let y, let dx, let dy):
@@ -165,7 +158,7 @@ final class InputInjector {
             if let owner = scrollScope {
                 guard let protectedScope, owner.matches(protectedScope), owner.isCurrent() else { return }
             }
-            scrollGesture(phase, at: point(x, y, in: rect))
+            scrollGesture(phase, at: point(x, y, in: rect), from: device)
         case .key(let hidUsage, let down, let modifiers):
             key(hidUsage: hidUsage, down: down, modifiers: modifiers, from: device)
         case .magnify(let phase, let x, let y, let amount):
@@ -209,6 +202,14 @@ final class InputInjector {
     // A paired tablet controls this Mac's login session, including button releases.
     var tabletDevices = Set<KeyStrokes.Device>()
     private var postingTablet = false
+
+    // Watchdog, repeat and disconnect callbacks run outside the original apply call.
+    private func post(_ event: CGEvent, tablet: Bool) -> Bool {
+        let previous = postingTablet
+        postingTablet = tablet
+        defer { postingTablet = previous }
+        return post(event)
+    }
     private var scrollScope: ProtectedPointerScope?
     private(set) var protectedScrollPending = false
 
@@ -346,6 +347,7 @@ final class InputInjector {
     private var pinchWatchdog: Task<Void, Never>?
     private var pinchScope: ProtectedPointerScope?
     private var pinchProtected = false
+    private var tabletPinch = false
     private var postedPinches: [PinchGestures.Kind: PinchGestures.Post] = [:]
     private var pinchFailed = false
 
@@ -357,6 +359,7 @@ final class InputInjector {
         } else {
             pinchScope = scope
             pinchProtected = isolatesPhysicalInput
+            tabletPinch = postingTablet && !pinchProtected
         }
         let previous = postingScope
         postingScope = pinchProtected ? pinchScope : nil
@@ -383,7 +386,7 @@ final class InputInjector {
         defer { postingScope = previous }
         watch?.sillMoved(to: p.at)
         lastPointerLocation = p.at
-        let attempted = post(event)
+        let attempted = post(event, tablet: tabletPinch)
         guard attempted || dryRun else { return false }
         if p.phase == .ended { postedPinches[p.kind] = nil }
         else { postedPinches[p.kind] = p }
@@ -413,7 +416,19 @@ final class InputInjector {
 
     // MARK: Pointer
 
-    private func pointer(_ action: PointerAction, at location: CGPoint, from device: KeyStrokes.Device) {
+    private func pointer(_ action: PointerAction, at requested: CGPoint, from device: KeyStrokes.Device) {
+        // A release can arrive before WindowServer updates the hardware cursor, or
+        // after the peer has left. Keep the accepted position and route of its own button.
+        var location = requested
+        let previousTablet = postingTablet
+        defer { postingTablet = previousTablet }
+        if !isolatesPhysicalInput && (action == .leftUp || action == .rightUp) {
+            let held = action == .leftUp ? left : right
+            if held.owner == device, let at = held.sessionPoint {
+                location = at
+                postingTablet = true
+            }
+        }
         let previousScope = postingScope
         defer { postingScope = previousScope }
         let type: CGEventType
@@ -525,6 +540,7 @@ final class InputInjector {
     private var penIdle: Task<Void, Never>?
     private var penScope: ProtectedPointerScope?
     private var penProtected = false
+    private var tabletPen = false
     private var penInProximity = false
     private var penFailed = false
     private var penLocation = CGPoint.zero
@@ -539,6 +555,7 @@ final class InputInjector {
             guard held.matches(scope), held.isCurrent(), !penFailed else { return }
         } else {
             penScope = scope; penProtected = isolatesPhysicalInput
+            tabletPen = tabletDevices.contains(device) && !penProtected
         }
         let previousScale = self.displayScale
         self.displayScale = displayScale
@@ -581,7 +598,7 @@ final class InputInjector {
         let previous = postingScope
         postingScope = penProtected ? scope : nil
         defer { postingScope = previous }
-        let attempted = post(event)
+        let attempted = post(event, tablet: tabletPen)
         guard attempted || dryRun else { return false }
         penInProximity = entering
         penLocation = location
@@ -614,7 +631,7 @@ final class InputInjector {
         postingScope = penProtected ? scope : nil
         defer { postingScope = previous }
         watch?.sillMoved(to: location)
-        let attempted = post(event)
+        let attempted = post(event, tablet: tabletPen)
         guard attempted || dryRun else { penButton = previousButton; return false }
         if action == .leftUp { penButton.owner = nil }
         penLocation = location
@@ -766,13 +783,15 @@ final class InputInjector {
     private static let gestureIdleTimeout: Double = 2
     private static let momentumIdleTimeout: Double = 0.5
 
-    private func scrollGesture(_ phase: ScrollPhase, at location: CGPoint) {
+    private var tabletScroll: KeyStrokes.Device?
+    private func scrollGesture(_ phase: ScrollPhase, at location: CGPoint, from device: KeyStrokes.Device) {
         Stats.shared.bump("in.scrollPhase")
         switch phase {
         case .began:
             closeScroll(at: location)   // defensive: anything still open ends first
             guard !protectedScrollPending else { return }
             scrollScope = postingScope
+            tabletScroll = postingTablet && !isolatesPhysicalInput ? device : nil
             scrollState = .gesture(begun: false)
             scrollRemainder = .zero
         case .ended:
@@ -793,6 +812,7 @@ final class InputInjector {
                 closeScroll(at: location)
             }
             guard !protectedScrollPending else { return }
+            tabletScroll = postingTablet && !isolatesPhysicalInput ? device : nil
             scrollState = .momentum(begun: false)
         case .momentumEnded:
             if case .momentum(begun: true) = scrollState {
@@ -800,6 +820,7 @@ final class InputInjector {
             }
             if !protectedScrollPending { scrollState = .idle; scrollScope = nil }
         }
+        if phase == .ended || phase == .momentumEnded { tabletScroll = nil }
         lastScrollLocation = location
         rearmScrollWatchdog()
     }
@@ -816,6 +837,7 @@ final class InputInjector {
         }
         if !protectedScrollPending {
             scrollState = .idle
+            tabletScroll = nil
             scrollScope = nil
         }
     }
@@ -888,10 +910,10 @@ final class InputInjector {
         let previous = postingScope
         if isolatesPhysicalInput || scrollScope != nil { postingScope = scrollScope }
         defer { postingScope = previous }
-        let attempted = post(event)
+        let ending = phase == .ended || momentum == .end
+        let attempted = post(event, tablet: ending ? tabletScroll != nil : postingTablet)
         if isolatesPhysicalInput || scrollScope != nil {
-            let terminal = phase == .ended || momentum == .end
-            if attempted { protectedScrollPending = !terminal && (phase != nil || momentum != nil) }
+            if attempted { protectedScrollPending = !ending && (phase != nil || momentum != nil) }
             if !protectedScrollPending && phase != .ended { scrollScope = nil }
         }
         return attempted
@@ -1013,6 +1035,7 @@ final class InputInjector {
         let name = NSRunningApplication(processIdentifier: pid)?.localizedName ?? "a process"
         print("Input: macOS's Secure Event Input is on, held by \(name) (pid \(pid)); keys a device types may not land until it lets go.")
     }
+    private var tabletKeys = Set<UInt16>()
     private var keyReleaseDebts: [UInt16: (owner: KeyStrokes.Device, stroke: KeyStroke)] = [:]
     private var keyOwners: [UInt16: KeyStrokes.Device] {
         Dictionary(uniqueKeysWithValues: keys.down.compactMap { usage, owner in
@@ -1047,9 +1070,12 @@ final class InputInjector {
             // A dry run reads no table: what it would hold is the last event's flags, none of them the Mac's own.
             let table = stroke.down && !dryRun && !isolatesPhysicalInput ? CGEventSource.flagsState(.hidSystemState).rawValue : lastKeyFlags
             let check = upCheck.posting(stroke, table: table, posted: lastKeyFlags)
-            let attempted = post(event)
+            let tablet = stroke.down ? postingTablet && !isolatesPhysicalInput : tabletKeys.contains(stroke.virtualKey)
+            let attempted = post(event, tablet: tablet)
             if attempted { Stats.shared.bump(letGo ? "in.keyLetGo" : "in.key") }
             if attempted || dryRun {
+                if stroke.down && tablet { tabletKeys.insert(stroke.virtualKey) }
+                else { tabletKeys.remove(stroke.virtualKey) }
                 if !stroke.down { keyReleaseDebts[stroke.virtualKey] = nil }
             }
             guard let check else { continue }
@@ -1070,7 +1096,7 @@ final class InputInjector {
         if right.lastDownDevice == device { right.lastDownDevice = nil }
         if penScope?.device == device { releasePen() }
         if pinchScope?.device == device { releasePinches() }
-        if scrollScope?.device == device { closeScroll(at: lastScrollLocation) }
+        if scrollScope?.device == device || tabletScroll == device { closeScroll(at: lastScrollLocation) }
         post(keyReleaseDebts.values.filter { $0.owner == device }.map {
             KeyStroke(virtualKey: $0.stroke.virtualKey, down: false, flags: keys.heldFlags)
         }, letGo: true)
@@ -1089,7 +1115,7 @@ final class InputInjector {
         releasePen()
         releasePinches()
         configuredCraftEgress?.releaseOwnedDebts()
-        if scrollScope != nil { closeScroll(at: lastScrollLocation) }
+        if scrollScope != nil || tabletScroll != nil { closeScroll(at: lastScrollLocation) }
         post(keyReleaseDebts.values.map {
             KeyStroke(virtualKey: $0.stroke.virtualKey, down: false, flags: keys.heldFlags)
         }, letGo: true)
@@ -1235,7 +1261,7 @@ final class InputInjector {
         guard let event = CGEvent(keyboardEventSource: source, virtualKey: virtualKey, keyDown: true) else { return }
         event.flags = CGEventFlags(rawValue: flags)
         event.setIntegerValueField(.keyboardEventAutorepeat, value: 1)
-        if post(event) { Stats.shared.bump("in.keyRepeat") }
+        if post(event, tablet: tabletKeys.contains(virtualKey)) { Stats.shared.bump("in.keyRepeat") }
     }
 
     // MARK: Gestures
