@@ -53,7 +53,7 @@ final class IPadAudioSession {
             try session.setCategory(.playAndRecord,mode:.default,
                                     options:[.defaultToSpeaker,.mixWithOthers,.allowBluetoothHFP,.allowBluetoothA2DP])
         } else {
-            try session.setCategory(.playback,mode:.default,options:PictureInPicture.exclusiveSession ? [] : [.mixWithOthers])
+            try session.setCategory(.playback,mode:.default,options:[.mixWithOthers])
         }
         try session.setActive(true)
     }

@@ -944,7 +944,6 @@ final class HEVCDisplayView: UIView {
 
     /// PiP 승인은 영상에만 사용한다. 입력 ticket은 전경 복귀 시 새로 발행한다.
     func setPictureInPictureActive(_ active: Bool) {
-        defer { PictureInPicture.trace("display: active \(active), renders \(rendersInPictureInPicture), admitted \(presentation.admitted != nil), layer frame \(nativeLayer?.frame ?? .zero) in \(bounds)") }
         if active {
             if let ticket = presentation.ticket { readPresentation(ticket) }
             guard pictureInPictureBinding == nil,
@@ -1021,8 +1020,7 @@ final class HEVCDisplayView: UIView {
         }
     }
 
-    private func invalidateNativeMedia(preservingRecovery: Bool = false, keepingReturnCover: Bool = false, line: Int = #line) {
-        if pictureInPictureOffered { PictureInPicture.trace("display: layer let go, line \(line)") }
+    private func invalidateNativeMedia(preservingRecovery: Bool = false, keepingReturnCover: Bool = false) {
         // 이전 layer와 observer 정리를 외부 callback보다 먼저 확정한다. 중첩 철회는 기존 barrier를 유지한다.
         let old = nativeLayer
         nativeLayer = nil
