@@ -31,6 +31,18 @@ func run(_ seconds: [S], from start: Int = Int.max, cap: Int = cap) -> RateGover
 }
 func repeated(_ s: S, _ n: Int) -> [S] { Array(repeating: s, count: n) }
 
+var plans: [RateGovernor.Plan] = []
+var tablet = RateGovernor.Tablet(cap: 150_000_000, fps: 60, start: 8_000_000) { plans.append($0) }
+var other = RateGovernor.Tablet(cap: 4_000_000, fps: 60, start: 8_000_000) { _ in }
+tablet.start()
+tablet.close(short(3200))
+tablet.close(short(3200))
+eq(plans.map(\.bitrate), [8_000_000, 2_240_000], "isolated tablet encoder takes its measured link budget")
+eq(other.plan.bitrate, 4_000_000, "other tablet stays under its own cap")
+for _ in 0..<5 { tablet.close(clean) }
+eq(plans.last?.bitrate, 3_360_000, "a recovered link starts sharpening again")
+check(plans.allSatisfy { $0.fps == 60 }, "tablet touch keeps its frame rate")
+
 // MARK: One device
 
 eq(run([clean]).target, cap, "a first device starts at the cap")

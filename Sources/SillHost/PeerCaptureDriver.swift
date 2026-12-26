@@ -192,6 +192,15 @@ final class NativePeerCaptureDriver: PeerCaptureDriver {
 
     func requestKeyframe() { encoder?.requestKeyframe() }
 
+    func tabletRate() -> RateGovernor.Tablet? {
+        guard let encoder, let plan else { return nil }
+        return RateGovernor.Tablet(cap: plan.bitrate, fps: software ? min(plan.fps, 60) : plan.fps,
+                                   start: QualityPreset.efficient.rawValue) { [weak encoder] target in
+            encoder?.setTarget(target)
+            print("Tablet stream: \(target.bitrate / 1000) kbps at up to \(target.fps) fps.")
+        }
+    }
+
     func currentBounds() -> CGRect? {
         guard let active else { return nil }
         if case .window(let id) = active.source {

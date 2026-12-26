@@ -77,6 +77,7 @@ final class SourcePublicationAdmission: @unchecked Sendable {
 final class StreamServer {
     private enum VideoLane: Equatable { case unassigned, legacy, peer }
     private final class PeerVideo {
+        var tabletRate: RateGovernor.Tablet?
         var admission = VideoEpochAdmission.stopped
         var publication: SourcePublicationAdmission?
         var capture: LockGate.PeerCapture?
@@ -1765,11 +1766,13 @@ final class StreamServer {
             client.withheldThisSecond = 0
             client.takenThisSecond = 0
             if let verdict = client.judge.close(second) { onClientLinkChanged?(client.connection, verdict) }
-            if rateCap > 0 {
-                let dead = second.taken == 0 && second.waiting > 0 && !second.heard
-                client.rate?.close(RateGovernor.Second(short: LinkJudge.isShort(second), withheld: second.withheld, dead: dead,
-                                                       carriedKbps: client.judge.carriedKbps, frameAgeMs: client.frameAgeThisSecond),
-                                   cap: rateCap)
+            let sample = RateGovernor.Second(short: LinkJudge.isShort(second), withheld: second.withheld,
+                dead: second.taken == 0 && second.waiting > 0 && !second.heard,
+                carriedKbps: client.judge.carriedKbps, frameAgeMs: client.frameAgeThisSecond)
+            if client.peerVideo.tabletRate != nil {
+                if client.peerVideo.streaming { client.peerVideo.tabletRate?.close(sample) }
+            } else if rateCap > 0 {
+                client.rate?.close(sample, cap: rateCap)
             }
             client.frameAgeThisSecond = nil
             guard !client.evicted else { continue }
@@ -2053,6 +2056,7 @@ final class StreamServer {
             case .stopped: return
             }
             guard epoch.id == expectedEpoch else { return }
+            client.peerVideo.tabletRate = nil
             client.peerVideo.admission = .stopped
             client.screenDemandIdentity = nil
             client.screenDemandExpiresAt = 0
@@ -2081,6 +2085,7 @@ final class StreamServer {
             admission.publish {
                 guard epoch.isValid, let client = clients[ObjectIdentifier(connection)],
                       client.connection === connection, connection.state == .ready, client.videoLane == .peer else { return }
+                client.peerVideo.tabletRate = nil
                 client.peerVideo.admission = .preparing(epoch)
                 client.peerVideo.capture = capture
                 client.screenDemandIdentity = nil
@@ -2102,6 +2107,7 @@ final class StreamServer {
 
     func commitPeerVideo(_ epoch: VideoEpoch, catalog: StreamMessage, admission: SourcePublicationAdmission,
                          screenDemandIdentity: RemoteScreenDemandObservation.Source? = nil,
+                         tabletRate: RateGovernor.Tablet? = nil,
                          to connection: NWConnection, requestKeyframe: @escaping () -> Void) {
         queue.async { [self] in
             admission.publish {
@@ -2113,6 +2119,8 @@ final class StreamServer {
                       list.videoEpoch == epoch, list.active == epoch.source,
                       list.inputGeneration == epoch.generation else { return }
                 client.peerVideo.admission = .committed(epoch)
+                client.peerVideo.tabletRate = tabletRate
+                tabletRate?.start()
                 client.screenDemandIdentity = screenDemandIdentity
                 client.screenDemandPending = false
                 client.screenDemandExpiresAt = ProcessInfo.processInfo.systemUptime + 5
@@ -2231,9 +2239,10 @@ final class StreamServer {
     }
 
     private func remoteKeyframeDue(_ now: TimeInterval, for client: Client) -> Bool {
-        client.videoLane == .peer
-            ? now - client.peerVideo.lastRemoteKeyframeRequest >= Self.remoteKeyframeSpacing
-            : remoteKeyframeDue(now)
+        guard client.videoLane == .peer else { return remoteKeyframeDue(now) }
+        let recovering = client.peerVideo.tabletRate != nil && client.needsKeyframe &&
+            client.keyframeWanted && client.pendingBytes <= Self.remoteIdleBytes
+        return now - client.peerVideo.lastRemoteKeyframeRequest >= (recovering ? 0.25 : Self.remoteKeyframeSpacing)
     }
 
     private func noteKeyframeRequest(_ now: TimeInterval, for client: Client) {
@@ -3254,7 +3263,7 @@ final class StreamServer {
     private func paceRemote(_ client: Client, message: StreamMessage, data: Data) -> Bool {
         var ask = false
         // Sized to the running stream and what this link carried (RateGovernor.pacing, H8).
-        let pacing = RateGovernor.pacing(ratePlan, carriedKbps: client.judge.carriedKbps)
+        let pacing = RateGovernor.pacing(client.peerVideo.tabletRate?.plan ?? ratePlan, carriedKbps: client.judge.carriedKbps)
         client.backlogFloor = min(client.backlogFloor, client.pendingBytes)
         if client.needsKeyframe {
             guard message.isKeyframe else {

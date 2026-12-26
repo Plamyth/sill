@@ -8315,7 +8315,7 @@ extension StreamCoordinator {
             guard let connection else { return }
             server?.sendPeerVideo(message, epoch: epoch, to: connection)
         }
-        lane.commit = { [weak self, weak connection, weak lane] epoch, admission, keyframe in
+        lane.commit = { [weak self, weak connection, weak lane, weak native] epoch, admission, keyframe in
             guard let self, let connection, let lane, self.peerStreams[id] === lane else { return }
             if self.virtualDesktopOwner == id, self.mayUseVirtualDesktop(id), epoch.source == .desktop,
                self.desktopLife.role == .virtualDesktop, let display = self.headlessDisplay,
@@ -8327,6 +8327,7 @@ extension StreamCoordinator {
             self.server.sentryAdmission.capture(epoch.id, for: id)
             self.server.commitPeerVideo(epoch, catalog: self.peerCatalog(to: connection, lane: lane),
                 admission: admission, screenDemandIdentity: lane.description?.screenDemandIdentity,
+                tabletRate: self.tablets.contains(id) ? native?.tabletRate() : nil,
                 to: connection, requestKeyframe: keyframe)
             self.server.setPeerStreaming(true, for: connection)
         }

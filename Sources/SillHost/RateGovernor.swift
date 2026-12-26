@@ -256,3 +256,28 @@ struct RateGovernor {
         return tenths % 10 == 0 ? "\(tenths / 10)" : "\(tenths / 10).\(tenths % 10)"
     }
 }
+
+extension RateGovernor {
+    struct Tablet {
+        private let cap: Int
+        private var governor: RateGovernor
+        private let apply: (Plan) -> Void
+        private(set) var plan: Plan
+
+        init(cap: Int, fps: Int, start: Int, apply: @escaping (Plan) -> Void) {
+            self.cap = cap
+            self.apply = apply
+            governor = RateGovernor(start: min(cap, start))
+            plan = Plan(fps: fps, bitrate: governor.target)
+        }
+
+        func start() { apply(plan) }
+
+        mutating func close(_ sample: Second) {
+            governor.close(sample, cap: cap)
+            guard governor.target != plan.bitrate else { return }
+            plan.bitrate = governor.target
+            apply(plan)
+        }
+    }
+}
