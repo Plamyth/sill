@@ -431,6 +431,17 @@ struct Checks {
         check(scopedPeer.state.display?.inventoryID == scoped.revision &&
               scopedPeer.epoch != repositioned && driver.starts == 3,
               "a second inventory change before the capture starts keeps the ticket's physical frame")
+        // A rotation can complete after the selection but before capture resolves.
+        driver.suspendResolve = true
+        scopedPeer.configurationChanged(); await settle()
+        target.bounds?.x = 0
+        driver.rect.origin.x = 0
+        refresh("other/now-main")
+        driver.suspendResolve = false
+        driver.resolveGate?.resume(); driver.resolveGate = nil
+        await settle()
+        check(scopedPeer.epoch?.geometry.x == 0 && scopedPeer.state.display?.inventoryID == scoped.revision,
+              "newly captured main display binds the verified post-rotation Dock frame")
         await scopedPeer.close()
 
         target.bounds?.x = 30

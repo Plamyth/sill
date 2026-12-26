@@ -278,13 +278,20 @@ final class PeerStreamSession {
               snapshot.infos.filter({ $0.id == id }).count == 1,
               let info = snapshot.infos.first(where: { $0.id == id }), info.role == original.role,
               info.role == nil || (info.role == "ipadExtendedDesktop" && info.isMain && original.isMain),
-              info.stableIdentity == original.stableIdentity, info.width == original.width, info.height == original.height,
-              let bounds = info.bounds, bounds.isValid, original.bounds == bounds,
+              info.stableIdentity == original.stableIdentity,
+              let bounds = info.bounds, bounds.isValid,
+              (original.bounds == bounds && info.width == original.width && info.height == original.height) ||
+                (info.role == nil && original.bounds != nil && original.bounds != bounds &&
+                 Double(info.width) == bounds.width && Double(info.height) == bounds.height),
               let epoch = state.epoch, epoch.source == .desktop, description?.displayID == id,
               epoch.geometry.x == bounds.x, epoch.geometry.y == bounds.y,
               epoch.geometry.width == bounds.width, epoch.geometry.height == bounds.height,
               inputRect(generation: epoch.generation, epoch: epoch.id) ==
                 CGRect(x: bounds.x, y: bounds.y, width: bounds.width, height: bounds.height) else { return }
+        // A physical screen can turn or become main between selection and
+        // capture. Only the current epoch AND the live driver can confirm that
+        // new frame. Never transfer this permission to another screen or role.
+        selectedPhysicalDisplay = info
         state.refreshDisplayInventory(revision)
     }
 
