@@ -608,7 +608,10 @@ package final class StreamCoordinator {
     /// identity, no TXT tag, no kind 18, no remote door, no `away` in kind 16: exactly the host
     /// as before.
     package let remote: RemoteAccess?
-    /// Each admitted connection's route (home and its origin, or the remote door's), from the server.
+    private let tabletRotation: TabletRotation?
+    private let tabletVoice = TabletVoice()
+    private var tablets = Set<ObjectIdentifier>()
+    /// Each admitted connection’s route from the server.
     private var routes: [ObjectIdentifier: ClientRoute] = [:]
     /// Connections the Mac no longer serves (StreamServer.closeSessions: a pairing removed, Remote
     /// Access or internet access off, Require pairing on), from the moment the server marks them until
@@ -777,6 +780,7 @@ package final class StreamCoordinator {
         self.dockKeeper = synthetic ? nil : dockKeeper
         // A record a crash or a force quit left (a device was connected): the Dock goes back as the user had it.
         self.dockKeeper?.applyNow(clients: 0)
+        tabletRotation = synthetic || !appKitLoop ? nil : TabletRotation()
         self.workScreen = synthetic || !appKitLoop ? nil : workScreen
         // The same for the displays: a record a crash left puts them back as the user had them.
         self.workScreen?.apply(virtual: nil).say()
@@ -1023,6 +1027,11 @@ package final class StreamCoordinator {
             }
         }
         catalog.ownedDesktopID = { [weak self] in self?.headlessDisplay?.displayID }
+        tabletRotation?.displaysTurning = { [weak self] in
+            guard let self else { return false }
+            return self.extendedDesktop.turnsDisplays || (self.tablets.isEmpty && self.extendedDesktop.holdsWorkScreen)
+        }
+        tabletRotation?.update(connected: false)
         catalog.onDisplaysChanged = { [weak self] in self?.displaysChanged() }
         if !synthetic { catalog.displaysTurning = { [weak self] in self?.extendedDesktop.turnsDisplays ?? false } }
         stage.onLost = { [weak self] in Task { @MainActor in await self?.stageLost() } }
@@ -1237,6 +1246,7 @@ package final class StreamCoordinator {
                 self.settingsArrivals[ObjectIdentifier(connection)] = nil
                 self.settingsIgnoredLineAt[ObjectIdentifier(connection)] = nil
                 let id = ObjectIdentifier(connection)
+                self.tabletLeft(id)
                 self.applicationActivation.disconnect(id)
                 self.extendedDesktop.release(id)
                 self.extendedDesktopEligible.remove(id)
@@ -1480,6 +1490,10 @@ package final class StreamCoordinator {
                 self.peerPenCaps[id] = hello.sourceInput == 1 && hello.presentationInput == 1
                 self.inputFence.negotiate(id, supportsScoped: hello.sourceInput == 1)
                 if let lane = self.peerStreams[id] { lane.supportsScopedInput = hello.sourceInput == 1 }
+                if TabletRotation.matches(name), self.isTrustedTabletConnection(connection) {
+                    self.tablets.insert(id)
+                    self.tabletRotation?.update(connected: true)
+                }
                 self.requestExtendedDesktop(for: connection, hello: hello)
                 guard !name.isEmpty else { return }
                 self.status.update {
@@ -2293,6 +2307,23 @@ package final class StreamCoordinator {
         // paired session at a locked screen, nobody off console), and from any other only the up of what
         // it holds down, where the pointer is. What the lock refuses wakes nothing either.
         let reading = LockPolicy.restrictive(arrived, lockReading)
+        if message.kind == .skyfallAudio {
+            guard !reading.locked, let participation = applicationActivationParticipation(connection) else { return }
+            let generation = peerStreams[peer]?.generation ?? inputGeneration
+            tabletVoice.accept(message.payload, from: peer, current: { [weak self, weak connection] in
+                guard let self, let connection else { return false }
+                return self.tablets.contains(peer) && self.isTrustedTabletConnection(connection) &&
+                    self.applicationActivationParticipation(connection) == participation &&
+                    (self.peerStreams[peer]?.generation ?? self.inputGeneration) == generation &&
+                    self.connections[peer] === connection && self.server.sentryAdmission.allowsActions(peer) &&
+                    !self.lockReading.locked && SessionLock.shared.unlocked
+            }, reply: { [weak self, weak connection] result in
+                guard let self, let connection else { return }
+                self.server.send(StreamMessage(kind: .skyfallResult, timestamp: Date().timeIntervalSince1970,
+                    isKeyframe: false, payload: Wire.encode(result)), to: connection)
+            })
+            return
+        }
         // A device's clipboard decoded once, for the lock and for HostClipboard: an image's is up to 11 MB of
         // JSON (#300's D7: it was decoded three times here, where every device's input is handled).
         let clip = message.kind == .clipboard ? Wire.decode(Clipboard.self, from: message.payload) : nil
@@ -2725,6 +2756,7 @@ package final class StreamCoordinator {
     /// streamed (`enforceLock`), whose window is remembered; unlocked (after the settle), the catalog
     /// looked at again and what streamed back (`afterUnlock`).
     private func lockChanged() async {
+        if lockReading.locked { tabletVoice.cancel() }
         // A lock Sill asked for (Lock this Mac when the last device leaves) is confirmed by the reading's change.
         privacy.readingChanged()
         // Darken this Mac's screen: a lock, the device's unlock or the Mac's own (taken back, rule 8).
@@ -4413,8 +4445,23 @@ package final class StreamCoordinator {
         for (id, route) in routes where matching(route) { markRevoked(id) }
     }
 
+    private func isTrustedTabletConnection(_ connection: NWConnection) -> Bool {
+        let id = ObjectIdentifier(connection)
+        guard !synthetic, appKitLoop, !shuttingDown, !revoked.contains(id),
+              let route = routes[id], route.encrypted, let key = route.fingerprint,
+              remote?.isPaired(key) == true, remote?.stillServes(route) == true else { return false }
+        return connection.state == .ready && server.connectionIsCurrent(connection)
+    }
+
+    private func tabletLeft(_ id: ObjectIdentifier) {
+        guard tablets.remove(id) != nil else { return }
+        tabletVoice.cancel(id)
+        tabletRotation?.update(connected: !tablets.isEmpty)
+    }
+
     private func markRevoked(_ id: ObjectIdentifier) {
         guard revoked.insert(id).inserted else { return }
+        tabletLeft(id)
         // Its transfer stops, its partial files deleted (docs/files-plan.md §11).
         files.stop(connection: id, .notPaired, tellPeer: true)
         // A menu choice or fetch of it still waiting for its turn is neither made nor read.
@@ -5524,6 +5571,8 @@ package final class StreamCoordinator {
         shuttingDown = true
         watchDockApplications(false)
         extendedDesktop.shutdown()
+        tabletVoice.cancel()
+        tabletRotation?.stop()
         extendedDesktopEligible.removeAll()
         extendedDesktopViewports.removeAll()
         privacy.quit()       // nothing locks this Mac from here on (a wait under way says so)
@@ -7089,6 +7138,7 @@ package final class StreamCoordinator {
     }
 
     private func displaysChanged() {
+        tabletRotation?.update(connected: !tablets.isEmpty)
         desktopGestureSelection?.state = .cancelled
         guard !synthetic else { return }
         if !peerStreams.isEmpty {

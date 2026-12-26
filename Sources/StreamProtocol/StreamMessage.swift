@@ -163,6 +163,8 @@ public enum StreamMessageKind: UInt8 {
     case configuredCraftActionState = 226
     case activateApplication = 227
     case applicationActivationResult = 228
+    case skyfallResult = 230
+    case skyfallAudio = 231
     case macState = 51       // host → device: JSON MacState — text focus and Accessibility Zoom, on connect and on change.
                              // Only to a device of a host whose list names the parts (MacParity); older devices skip it
     case screenshotRequest = 52 // device → host: JSON ScreenshotRequest — the display it streams, one picture of it
@@ -217,6 +219,8 @@ public struct StreamMessage {
     public static func clientPayloadLimit(for kind: StreamMessageKind) -> Int {
         switch kind {
         case .keyframeRequest: return 0
+        case .skyfallResult: return -1
+        case .skyfallAudio: return 384036
         case .activateApplication: return 4096
         case .applicationActivationResult: return -1
         case .microphoneControl: return 2048
@@ -239,6 +243,8 @@ public struct StreamMessage {
     public static func hostPayloadLimit(for kind: StreamMessageKind) -> Int {
         switch kind {
         case .keyframeRequest: return -1
+        case .skyfallResult: return 2048
+        case .skyfallAudio: return -1
         case .applicationActivationResult: return 4096
         case .activateApplication: return -1
         case .microphoneState, .microphoneReceipt, .sentryState: return 4096
