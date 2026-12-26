@@ -101,6 +101,13 @@ first.apply(connected: true)
 monitors.append(extra)
 first.apply(connected: false)
 precondition(!saved() && monitors == [portrait, left, extra])
+monitors = [portrait, left, extra]
+first.apply(connected: true)
+first.apply(connected: false, retainRecord: true)
+precondition(saved() && monitors == [portrait, left, extra])
+monitors = landscape
+driver().apply(connected: false)
+precondition(!saved() && monitors == [portrait, left, extra])
 print("Passed: tablet identification, reconnect, arrangement, previous landscape, absence, failures and relaunch")
 
 let landscapeRect = CGRect(x: -2560, y: -1139, width: 2560, height: 1440)

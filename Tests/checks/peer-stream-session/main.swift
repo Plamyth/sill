@@ -442,6 +442,10 @@ struct Checks {
         await settle()
         check(scopedPeer.epoch?.geometry.x == 0 && scopedPeer.state.display?.inventoryID == scoped.revision,
               "newly captured main display binds the verified post-rotation Dock frame")
+        let pickedIdentity = scoped.identity(of: 1)
+        scoped.invalidate()
+        check(pickedIdentity != nil && scoped.identity(of: 1) == nil && scopedPeer.displayIdentity == pickedIdentity,
+              "lock during topology change retains the original selection for validation after unlock")
         await scopedPeer.close()
 
         target.bounds?.x = 30

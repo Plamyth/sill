@@ -8413,8 +8413,10 @@ extension StreamCoordinator {
         if lockReading.locked && !(lockGate.offConsoleView && peerViewsOffConsole.contains(id)) {
             if peerBeforeLock[id] == nil {
                 let display = lane.state.pending?.display ?? lane.state.display
-                peerBeforeLock[id] = (lane.state.pending?.source ?? lane.source, display,
-                                      display.flatMap { snapshot.identity(of: $0.displayID) })
+                let identity = display.flatMap { pick in
+                    tablets.contains(id) ? lane.displayIdentity : snapshot.identity(of: pick.displayID)
+                }
+                peerBeforeLock[id] = (lane.state.pending?.source ?? lane.source, display, identity)
             }
             if lockReading == .screenLocked, lockAllowed.display, let revision = snapshot.revision,
                let main = snapshot.infos.first(where: { $0.isMain && ($0.role == nil || $0.role == "sillHeadless" || isWorkScreen($0)) }) {

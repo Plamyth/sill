@@ -51,7 +51,7 @@ final class TabletRotation {
     func stop() {
         stopped = true
         pending?.cancel()
-        if let driver { queue.sync { driver.applySession(connected: false, kzn: false) } }
+        if let driver { queue.sync { driver.applySession(connected: false, kzn: false, exiting: true) } }
     }
 
     struct Screen: Codable, Equatable {
@@ -71,17 +71,22 @@ final class TabletRotation {
 
         // With shared Spaces the native Dock belongs to the main display. Translate
         // the whole arrangement as a unit and undo this before restoring rotation.
-        func applySession(connected: Bool, kzn: Bool) {
+        func applySession(connected: Bool, kzn: Bool, exiting: Bool = false) {
             guard CGDisplayIsInMirrorSet(CGMainDisplayID()) == 0 else { return }
             let key = "CCRTabletPreviousMain.v1." + target
             let previous = defaults.string(forKey: key)
-            if !kzn, let previous {
-                if WorkScreen.key(of: CGMainDisplayID()) == target {
-                    guard TabletRotation.makeMain(previous) else { return }
-                }
-                if WorkScreen.key(of: CGMainDisplayID()) == previous { defaults.removeObject(forKey: key) }
+            // The virtual display can disappear after exit and WindowServer can
+            // reapply its last primary. Keep the receipt across that transition.
+            if let previous, WorkScreen.key(of: CGMainDisplayID()) == target,
+               !kzn || CGDisplayRotation(CGMainDisplayID()) != 0 {
+                guard TabletRotation.makeMain(previous) else { return }
             }
-            apply(connected: connected)
+            apply(connected: connected, retainRecord: exiting)
+            if !connected, !exiting, let previous, defaults.data(forKey: record) == nil,
+               WorkScreen.key(of: CGMainDisplayID()) == previous {
+                defaults.removeObject(forKey: key)
+                defaults.synchronize()
+            }
             guard connected, kzn, defaults.data(forKey: record) != nil,
                   CGDisplayIsInMirrorSet(CGMainDisplayID()) == 0, let current = WorkScreen.key(of: CGMainDisplayID()), current != target,
                   previous == nil || previous == current,
@@ -94,7 +99,7 @@ final class TabletRotation {
             _ = TabletRotation.makeMain(target)
         }
 
-        func apply(connected: Bool) {
+        func apply(connected: Bool, retainRecord: Bool = false) {
             let saved = defaults.data(forKey: record)
             guard connected || saved != nil else { return }
             let screens = read()
@@ -159,7 +164,7 @@ final class TabletRotation {
                     return
                 }
             }
-            if !connected {
+            if !connected && !retainRecord {
                 defaults.removeObject(forKey: record)
                 defaults.synchronize()
             }

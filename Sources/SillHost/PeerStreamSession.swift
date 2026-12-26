@@ -14,7 +14,9 @@ final class PeerStreamSession {
     private var worker: Task<Void, Never>?
     private var desired: PeerStreamState.Ticket?
     private var transportEpoch: UUID?
-    private var displayIdentity: String?
+    // Keep the identity selected by this lane while the catalog is rebuilding.
+    // Restoring it still requires a fresh, matching inventory after unlock.
+    private(set) var displayIdentity: String?
     private var selectedPhysicalDisplay: DisplayInfo?
     private var recoveryAttempted = false
     /// A resolve or a start that threw is tried again, `startRetryLimit` times `startRetryDelay` apart: for some seconds
